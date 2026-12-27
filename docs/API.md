@@ -252,6 +252,30 @@ ace_error_t ace_device_sync(ace_device_t dev);
 
 ---
 
+### 跨后端运行时契约
+
+运行时扩展 API（`ace_runtime.h`）在后端间遵循统一约定，上层代码不需要按设备分支：
+
+- **设备属性**（`ace_device_props`）：`name` / `vendor` / `arch` / `total_memory` /
+  `max_threads` / `compute_units` / `max_shared_memory` 在所有后端均有效；
+  `warp_size` 给出确定的 wave 宽度（无跨线程 shuffle 的后端或退化路径为 `1`，不会为 `0`）。
+  未知的可选字段为 `0` / 空串。
+- **设备能力编译宏**（`ACE_DEVICE_MAX_SHARED_MEMORY` / `ACE_DEVICE_MAX_THREADS` /
+  `ACE_DEVICE_COMPUTE_UNITS` / `ACE_DEVICE_WARP_SIZE`）：GPU 后端按设备实际值注入，
+  与 `ace_device_props` 一致；CPU 为静态编译，`ACE_DEVICE_COMPUTE_UNITS` 是保守下界（`1`）。
+- **流与事件**：`ace_stream_*` 在所有后端可用；`ace_event_*`（含 `query` / `elapsed_time`）
+  在 CPU / CUDA / HIP / OpenCL 均提供。`ace_event_query` 未完成返回
+  `ACE_ERROR_NOT_READY`；禁用计时（flags bit0）的事件调用 `elapsed_time` 返回
+  `ACE_ERROR_INVALID`。图捕获（`ace_graph_*`）仅在 CUDA/HIP 提供，其余后端返回
+  `ACE_ERROR_NOT_SUPPORTED`。
+- **异步内核调用**：`ace_kernel_invoke_async` / `ace_kernel_launch_async` 在所有后端可用；
+  没有原生异步入口的后端（如 CPU）退化为同步启动，随后 `ace_stream_sync` 仍成功。
+- **缓冲区包装**：`ace_buffer_wrap_native` 生成的包装对象不拥有原生内存，
+  `ace_buffer_free` 只释放包装对象本身；后端不支持原生包装时返回
+  `ACE_ERROR_NOT_SUPPORTED`，不会产生损坏的缓冲区。
+
+---
+
 ## 宏
 
 ### ACE_KERNEL
@@ -583,6 +607,9 @@ CPU 侧复杂原语（混合精度转换、`k_dot4_i8`、`k_fma`、原子操作�
 #define ACE_ERROR_BACKEND  -7   /* 后端错误 */
 #define ACE_ERROR_NOT_FOUND -8  /* 未找到 */
 #define ACE_ERROR_INVALID   -9  /* 无效参数 */
+#define ACE_ERROR_NOT_SUPPORTED -10 /* 后端未实现该能力（可选扩展 API 的统一回退信号） */
+#define ACE_ERROR_NO_PEER   -11 /* 设备间不支持 P2P 访问 */
+#define ACE_ERROR_NOT_READY -12 /* 流/事件查询时尚未完成（非错误） */
 ```
 
 **错误处理：**

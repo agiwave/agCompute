@@ -19,10 +19,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_DEVICE_LIBS 64
+#define DEVICE_LIBS_INIT_CAP 64
+#define DEVICE_LIBS_MAX_CAP  (1 << 20)
 
-static char* g_devlibs[MAX_DEVICE_LIBS];
+static char** g_devlibs = NULL;
 static int g_devlib_count = 0;
+static int g_devlib_cap = 0;
 static int g_devlib_version = 0;
 
 void ace_device_lib_register(const char* src) {
@@ -31,8 +33,17 @@ void ace_device_lib_register(const char* src) {
     for (int i = 0; i < g_devlib_count; i++) {
         if (strcmp(g_devlibs[i], src) == 0) return;
     }
-    if (g_devlib_count >= MAX_DEVICE_LIBS) return;
-    g_devlibs[g_devlib_count++] = strdup(src);
+    if (g_devlib_count >= g_devlib_cap) {
+        if (g_devlib_cap >= DEVICE_LIBS_MAX_CAP) return;
+        int new_cap = g_devlib_cap ? g_devlib_cap * 2 : DEVICE_LIBS_INIT_CAP;
+        char** grown = (char**)realloc(g_devlibs, (size_t)new_cap * sizeof(char*));
+        if (!grown) return;
+        g_devlibs = grown;
+        g_devlib_cap = new_cap;
+    }
+    char* copy = strdup(src);
+    if (!copy) return;
+    g_devlibs[g_devlib_count++] = copy;
     g_devlib_version++;
 }
 

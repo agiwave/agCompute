@@ -297,16 +297,26 @@ static const char* OCL_WARP_REDUCE_FALLBACK =
 
 /* 固定宽度 subgroup 归约：与 CUDA/HIP 的 XOR butterfly 语义一致，
  * 使用端 v 为私有局部变量（与 OCL_WARP_REDUCE 同样的语句表达式约定）。
- * fallback 下 K_SHUFFLE_XOR_W 为恒等，归约退化为单 lane 恒等。 */
-static const char* OCL_SUBGROUP_REDUCE =
-    "#define _ACEG_OCL_SGRED(OP, FULL) ({ __typeof__(v) _acesg = (v); "
-    "if ((w) <= k_wave_size()) { "
-    "if ((w) == k_wave_size()) _acesg = (FULL); "
-    "else for (int _aceo = (w) >> 1; _aceo > 0; _aceo >>= 1) { "
-    "__typeof__(v) _acet = K_SHUFFLE_XOR_W(_acesg, _aceo, (w)); _acesg = (OP); } } _acesg; })\n"
-    "#define k_subgroup_reduce_sum(v, w) _ACEG_OCL_SGRED(_acesg + _acet, sub_group_reduce_add(v))\n"
-    "#define k_subgroup_reduce_max(v, w) _ACEG_OCL_SGRED(_acet > _acesg ? _acet : _acesg, sub_group_reduce_max(v))\n"
-    "#define k_subgroup_reduce_min(v, w) _ACEG_OCL_SGRED(_acet < _acesg ? _acet : _acesg, sub_group_reduce_min(v))\n";
+ * 宽度 w 作为宏参数显式传入（不能依赖调用点的变量名），并保证只求值一次：
+ *  - w == k_wave_size()：走 subgroup 内建（整子组一次归约）；
+ *  - w <  k_wave_size()：XOR butterfly 只在子组内交换；
+ *  - w >  k_wave_size()：按五端统一约定退化为恒等。 */
+static const char* OCL_SUBGROUP_REDUCE_NATIVE =
+    "#define _ACEG_OCL_SGRED(V, W, OP, FULL) ({ __typeof__(V) _acesg = (V); int _acew = (int)(W); "
+    "if (_acew <= k_wave_size()) { "
+    "if (_acew == k_wave_size()) _acesg = (FULL); "
+    "else for (int _aceo = _acew >> 1; _aceo > 0; _aceo >>= 1) { "
+    "__typeof__(V) _acet = K_SHUFFLE_XOR_W(_acesg, _aceo, _acew); _acesg = (OP); } } _acesg; })\n"
+    "#define k_subgroup_reduce_sum(v, w) _ACEG_OCL_SGRED(v, w, _acesg + _acet, sub_group_reduce_add(v))\n"
+    "#define k_subgroup_reduce_max(v, w) _ACEG_OCL_SGRED(v, w, _acet > _acesg ? _acet : _acesg, sub_group_reduce_max(v))\n"
+    "#define k_subgroup_reduce_min(v, w) _ACEG_OCL_SGRED(v, w, _acet < _acesg ? _acet : _acesg, sub_group_reduce_min(v))\n";
+
+/* 无 subgroup 能力（或驱动 subgroup 内建不可用）时的 fallback：
+ * wave=1，子组归约按统一约定退化为恒等（不触碰未定义的内建/跨 lane 交换）。 */
+static const char* OCL_SUBGROUP_REDUCE_FALLBACK =
+    "#define k_subgroup_reduce_sum(v, w) ((void)(w), (v))\n"
+    "#define k_subgroup_reduce_max(v, w) ((void)(w), (v))\n"
+    "#define k_subgroup_reduce_min(v, w) ((void)(w), (v))\n";
 
 char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* src,
                          ace_dtype_t dtype, ace_dtype_t dtype2) {
@@ -315,9 +325,11 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
 
     /* 部分实现（如 Intel UHD 630 的 cl_khr_subgroups）声明支持扩展，但其
      * sub_group_* 内建在 clBuildProgram 时触发驱动段错误。默认使用可移植的
-     * workgroup fallback（wave=1，语义正确），ACE_OCL_SUBGROUPS=1 可强制启用。 */
-    int use_subgroups = dev->dtype_table.exts.has_subgroups &&
-                        getenv("ACE_OCL_SUBGROUPS") != NULL;
+     * workgroup fallback（wave=1，语义正确），ACE_OCL_SUBGROUPS=1 可强制启用。
+     * 判定与 ocl_effective_warp_size / ACE_DEVICE_WARP_SIZE 共用同一 helper。 */
+    int use_subgroups = ocl_use_subgroups(dev);
+    const char* sg_macros = use_subgroups ? OCL_SUBGROUP_REDUCE_NATIVE
+                                          : OCL_SUBGROUP_REDUCE_FALLBACK;
     
     const char* body_start = strchr(src, '{');
     const char* body_end = strrchr(src, '}');
@@ -330,8 +342,8 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
     }
 
     /* 切分源码中的函数定义：辅助函数编译为 inline，入口函数为 __kernel */
-    ace_src_func_t funcs[16];
-    int nfuncs = ace_split_functions(src, funcs, 16);
+    ace_src_func_t funcs[64];
+    int nfuncs = ace_split_functions(src, funcs, 64);
     int entry_idx = -1;
     ace_find_entry_func(funcs, nfuncs, name, &entry_idx);
 
@@ -386,14 +398,12 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
         }
         strcat(helpers, "\n");
     }
-    /* 注入全局设备函数库（跨 ACE_KERNEL 复用的公共 helper） */
-    ace_device_lib_emit("inline ", helpers + strlen(helpers), helpers_len - strlen(helpers));
 
     /* 构建基础代码框架 */
     size_t body_len = (size_t)(body_end - body_start);
     size_t total_len = strlen(name) + body_len + strlen(helpers) + 24576 +
                        strlen(type->extension) + strlen(type2->extension) + strlen(type->k_zero) +
-                       strlen(OCL_VECTOR_PREFIX) + strlen(OCL_SUBGROUP_REDUCE);
+                       strlen(OCL_VECTOR_PREFIX) + strlen(OCL_SUBGROUP_REDUCE_NATIVE);
     char* out = (char*)malloc(total_len);
 
     char conv_macros[1024];
@@ -477,7 +487,7 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
         use_subgroups ? OCL_WAVE_PREFIX_NATIVE : OCL_WAVE_PREFIX_FALLBACK,
         OCL_MIXED_PREFIX,
         use_subgroups ? OCL_WARP_REDUCE_NATIVE : OCL_WARP_REDUCE_FALLBACK,
-        OCL_SUBGROUP_REDUCE,
+        sg_macros,
         OCL_VECTOR_PREFIX,
         helpers
     );

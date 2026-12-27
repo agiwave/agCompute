@@ -661,8 +661,8 @@ static void vk_replace_ident(const char* src, const char* ident, const char* rep
 /* 把多函数内核拆成入口函数源码 + 翻译好的 GLSL helper 函数集合。 */
 static char* vk_split_and_translate_helpers(const char* src, const char* name,
                                             char** entry_out, char** helpers_out) {
-    ace_src_func_t funcs[16];
-    int nfuncs = ace_split_functions(src, funcs, 16);
+    ace_src_func_t funcs[64];
+    int nfuncs = ace_split_functions(src, funcs, 64);
     int entry_idx = -1;
     ace_find_entry_func(funcs, nfuncs, name, &entry_idx);
     if (nfuncs <= 1 || entry_idx < 0) return NULL;

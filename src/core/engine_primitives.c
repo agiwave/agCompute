@@ -240,6 +240,24 @@ unsigned short ace_cpu_f32_to_bf16(float f) {
     return (unsigned short)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
 }
 
+/* ---------- 主机侧 16 位浮点转换公共 API（导出符号，语义同设备侧原语） ---------- */
+
+ace_float16_t ace_float_to_float16(float f) {
+    return (ace_float16_t)ace_cpu_f32_to_f16(f);
+}
+
+float ace_float16_to_float(ace_float16_t h) {
+    return ace_cpu_f16_to_f32((unsigned short)h);
+}
+
+ace_bfloat16_t ace_float_to_bfloat16(float f) {
+    return (ace_bfloat16_t)ace_cpu_f32_to_bf16(f);
+}
+
+float ace_bfloat16_to_float(ace_bfloat16_t h) {
+    return ace_cpu_bf16_to_f32((unsigned short)h);
+}
+
 /* ---------- int8x4 点积累加 / 融合乘加 ---------- */
 
 int ace_cpu_dot4_i8(int a, int b, int c) {

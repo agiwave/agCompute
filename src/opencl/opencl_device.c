@@ -10,7 +10,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef CL_DEVICE_SUB_GROUP_SIZES_INTEL
+#define CL_DEVICE_SUB_GROUP_SIZES_INTEL 0x4108
+#endif
+#ifndef CL_DEVICE_MAX_NUM_SUB_GROUPS
+#define CL_DEVICE_MAX_NUM_SUB_GROUPS 0x1055
+#endif
+
 cl_platform_id g_opencl_platform;
+
+/* 与 opencl_type_utils.c 中的 use_subgroups 判定保持一致 */
+int ocl_use_subgroups(const ocl_device_t* dev) {
+    if (!dev) return 0;
+    return dev->dtype_table.exts.has_subgroups && getenv("ACE_OCL_SUBGROUPS") != NULL;
+}
+
+int ocl_effective_warp_size(const ocl_device_t* dev) {
+    if (!dev) return 1;
+    if (!ocl_use_subgroups(dev)) return 1;
+    return dev->subgroup_size > 0 ? dev->subgroup_size : 32;
+}
 
 /* 检查设备扩展支持 */
 static void check_device_extensions(cl_device_id device, ocl_device_extensions_t* exts) {
@@ -89,6 +108,7 @@ ace_error_t ocl_device_get(int idx, void** dev) {
     d->device = devices[idx];
 
     clGetDeviceInfo(d->device, CL_DEVICE_NAME, sizeof(d->name), d->name, NULL);
+    clGetDeviceInfo(d->device, CL_DEVICE_VENDOR, sizeof(d->vendor), d->vendor, NULL);
 
     cl_ulong mem;
     clGetDeviceInfo(d->device, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(mem), &mem, NULL);
@@ -106,23 +126,68 @@ ace_error_t ocl_device_get(int idx, void** dev) {
     clGetDeviceInfo(d->device, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(local_mem), &local_mem, NULL);
     d->max_shared_memory = (size_t)local_mem;
 
+    cl_uint mhz = 0;
+    if (clGetDeviceInfo(d->device, CL_DEVICE_MAX_CLOCK_FREQUENCY, sizeof(mhz), &mhz, NULL) == CL_SUCCESS)
+        d->clock_rate_khz = (int)mhz * 1000;
+
     d->context = clCreateContext(NULL, 1, &d->device, NULL, NULL, &err);
     if (err != CL_SUCCESS) {
         free(d);
         return ACE_ERROR_DEVICE;
     }
 
-    d->queue = clCreateCommandQueue(d->context, d->device, 0, &err);
-    if (err != CL_SUCCESS) {
-        clReleaseContext(d->context);
-        free(d);
-        return ACE_ERROR_DEVICE;
+    /* 启用 profiling 以支持事件计时（elapsed_time）；2.0 API 失败时回退 1.x */
+    {
+        cl_command_queue q = NULL;
+#ifdef CL_VERSION_2_0
+        cl_queue_properties qprops[] = { CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0 };
+        q = clCreateCommandQueueWithProperties(d->context, d->device, qprops, &err);
+#endif
+        if (!q || err != CL_SUCCESS) {
+            q = clCreateCommandQueue(d->context, d->device, CL_QUEUE_PROFILING_ENABLE, &err);
+        }
+        if (err != CL_SUCCESS || !q) {
+            if (q) clReleaseCommandQueue(q);
+            clReleaseContext(d->context);
+            free(d);
+            return ACE_ERROR_DEVICE;
+        }
+        d->queue = q;
+    }
+
+    /* 事件记录用的极小拷贝缓冲（提供带 profiling 时间戳的排队命令） */
+    {
+        cl_int e1 = CL_SUCCESS, e2 = CL_SUCCESS;
+        d->event_src = clCreateBuffer(d->context, CL_MEM_READ_WRITE, 16, NULL, &e1);
+        d->event_dst = clCreateBuffer(d->context, CL_MEM_READ_WRITE, 16, NULL, &e2);
+        if (e1 != CL_SUCCESS || e2 != CL_SUCCESS) {
+            if (d->event_src) { clReleaseMemObject(d->event_src); d->event_src = NULL; }
+            if (d->event_dst) { clReleaseMemObject(d->event_dst); d->event_dst = NULL; }
+        }
     }
 
     /* 检查设备扩展支持并初始化类型表 */
     ocl_device_extensions_t exts;
     check_device_extensions(d->device, &exts);
     ocl_dtype_table_init(&d->dtype_table, &exts);
+
+    /* 子组宽度：优先查询厂商扩展给出的可选宽度集合（取最大值），
+     * 无扩展查询但声明支持子组时按常见 32 处理；不支持子组时为 1。 */
+    d->subgroup_size = exts.has_subgroups ? 32 : 1;
+    if (exts.has_subgroups) {
+        size_t sizes[16];
+        size_t ret = 0;
+        if (clGetDeviceInfo(d->device, CL_DEVICE_SUB_GROUP_SIZES_INTEL,
+                            sizeof(sizes), sizes, &ret) == CL_SUCCESS &&
+            ret >= sizeof(size_t)) {
+            size_t n = ret / sizeof(size_t);
+            size_t best = 0;
+            for (size_t i = 0; i < n; i++) {
+                if (sizes[i] > best && sizes[i] <= 128) best = sizes[i];
+            }
+            if (best > 0) d->subgroup_size = (int)best;
+        }
+    }
 
     /* 初始化内核缓存 */
     memset(&d->kernel_cache, 0, sizeof(d->kernel_cache));
@@ -146,6 +211,8 @@ void ocl_device_release(void* dev) {
                 k = next;
             }
         }
+        if (d->event_src) clReleaseMemObject(d->event_src);
+        if (d->event_dst) clReleaseMemObject(d->event_dst);
         if (d->queue) clReleaseCommandQueue(d->queue);
         if (d->context) clReleaseContext(d->context);
         free(d);
@@ -160,14 +227,16 @@ ace_error_t ocl_device_props(void* dev, void* props) {
     memset(p, 0, sizeof(*p));
     p->type = ACE_BACKEND_DEVICE_OPENCL;
     strncpy(p->name, d->name, sizeof(p->name) - 1);
-    strcpy(p->vendor, "OpenCL");
+    strncpy(p->vendor, d->vendor[0] ? d->vendor : "OpenCL", sizeof(p->vendor) - 1);
+    strcpy(p->arch, "opencl");
     p->total_memory = d->total_mem;
     p->max_threads = d->max_threads;
     p->compute_units = d->compute_units;
     p->max_shared_memory = d->max_shared_memory;
     p->max_shared_memory_optin = d->max_shared_memory;
     p->max_shared_memory_per_cu = d->max_shared_memory;
-    p->warp_size = 0;
+    p->warp_size = (size_t)ocl_effective_warp_size(d);
+    p->clock_rate_khz = d->clock_rate_khz;
     cl_bool unified = CL_FALSE;
     if (clGetDeviceInfo(d->device, CL_DEVICE_HOST_UNIFIED_MEMORY, sizeof(unified), &unified, NULL) == CL_SUCCESS)
         p->integrated = unified ? 1 : 0;

@@ -31,8 +31,12 @@ extern "C" {
  * 扩展错误码
  * ============================================================================ */
 
+#ifndef ACE_ERROR_NOT_SUPPORTED
 #define ACE_ERROR_NOT_SUPPORTED -10  /* 后端未实现该扩展能力 */
+#endif
+#ifndef ACE_ERROR_NO_PEER
 #define ACE_ERROR_NO_PEER       -11  /* 设备间不支持 P2P 访问 */
+#endif
 
 /* ============================================================================
  * Stream - 异步执行队列

@@ -124,7 +124,7 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
 
     ace_launch_config_t cfg = ace_launch_1d(n, 256);
     ace_error_t err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def, &cfg, processed_args, arg_sizes, nargs);
-    if (err != ACE_OK) {
+    if (err != ACE_OK && getenv("ACE_DEBUG")) {
         printf("[ACE] kernel_launch failed: err=%d dtype=%d\n", err, dtype);
     }
     return err;

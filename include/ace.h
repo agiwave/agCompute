@@ -122,6 +122,12 @@ typedef int ace_error_t;
 #define ACE_ERROR_BACKEND  -7
 #define ACE_ERROR_NOT_FOUND -8
 #define ACE_ERROR_INVALID   -9
+#ifndef ACE_ERROR_NOT_SUPPORTED
+#define ACE_ERROR_NOT_SUPPORTED -10  /* 后端未实现该能力（可选扩展 API 的统一回退信号） */
+#endif
+#ifndef ACE_ERROR_NO_PEER
+#define ACE_ERROR_NO_PEER       -11  /* 设备间不支持 P2P 访问 */
+#endif
 #ifndef ACE_ERROR_NOT_READY
 #define ACE_ERROR_NOT_READY -12  /* 流/事件查询时尚未完成（非错误） */
 #endif
@@ -236,47 +242,19 @@ static inline size_t ace_quant_byte_size(const ace_quant_layout_t* layout, size_
  * AI 数据类型转换辅助函数
  * ============================================================================ */
 
-/* FP16 (float16) 转换辅助函数 */
+/* FP16 (float16) 转换辅助函数（由 ace_core 导出实现，语义与五端设备侧原语
+ * k_f16_to_f32 / k_f32_to_f16 保持一致：RNE 舍入、次正规数逐位正确、
+ * NaN 规范化为 quiet NaN 0x7E00）。 */
 typedef uint16_t ace_float16_t;
 
-static inline ace_float16_t ace_float_to_float16(float f) {
-    union { float f; uint32_t u; } u = {f};
-    uint32_t sign = (u.u >> 16) & 0x8000;
-    int32_t exp = ((u.u >> 23) & 0xff) - 127 + 15;
-    uint32_t frac = (u.u >> 13) & 0x3ff;
+ACE_API ace_float16_t ace_float_to_float16(float f);
+ACE_API float ace_float16_to_float(ace_float16_t h);
 
-    if (exp <= 0) return (ace_float16_t)sign;
-    if (exp >= 31) return (ace_float16_t)(sign | 0x7c00);
-    return (ace_float16_t)(sign | (exp << 10) | frac);
-}
-
-static inline float ace_float16_to_float(ace_float16_t h) {
-    uint32_t sign = (h & 0x8000) << 16;
-    uint32_t exp = ((h & 0x7c00) >> 10);
-    uint32_t frac = (h & 0x03ff) << 13;
-
-    if (exp == 0) exp = 0;
-    else if (exp == 31) exp = 255;
-    else exp += 127 - 15;
-
-    union { float f; uint32_t u; } u;
-    u.u = sign | (exp << 23) | frac;
-    return u.f;
-}
-
-/* BF16 (bfloat16) 转换辅助函数 */
+/* BF16 (bfloat16) 转换辅助函数（RNE 舍入，与设备侧 k_f32_to_bf16 一致） */
 typedef uint16_t ace_bfloat16_t;
 
-static inline ace_bfloat16_t ace_float_to_bfloat16(float f) {
-    union { float f; uint32_t u; } u = {f};
-    return (ace_bfloat16_t)(u.u >> 16);
-}
-
-static inline float ace_bfloat16_to_float(ace_bfloat16_t h) {
-    union { float f; uint32_t u; } u;
-    u.u = (uint32_t)h << 16;
-    return u.f;
-}
+ACE_API ace_bfloat16_t ace_float_to_bfloat16(float f);
+ACE_API float ace_bfloat16_to_float(ace_bfloat16_t h);
 
 /* ============================================================================
  * 设备属性
@@ -378,7 +356,9 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 
 /* 设备能力编译宏规范：GPU 后端按设备实际值注入并参与 JIT 编译，
  * 内核可用 #if ACE_DEVICE_MAX_SHARED_MEMORY >= ... 选择 tile/缓冲形态。
- * CPU 后端为静态编译，这里给出其运行时实际共享内存池大小。 */
+ * CPU 后端为静态编译，这里给出其运行时实际共享内存池大小。
+ * ACE_DEVICE_WARP_SIZE 表示内核可依赖的有效 wave 宽度（无跨线程 shuffle
+ * 的后端/退化路径为 1），与 ace_device_props_t.warp_size 一致。 */
 #ifndef ACE_DEVICE_MAX_SHARED_MEMORY
 #define ACE_DEVICE_MAX_SHARED_MEMORY 262144
 #endif
@@ -1148,6 +1128,8 @@ static inline const char* ace_error_string(ace_error_t err) {
         case ACE_ERROR_BACKEND:   return "Backend error";
         case ACE_ERROR_NOT_FOUND: return "Not found";
         case ACE_ERROR_INVALID:   return "Invalid argument";
+        case ACE_ERROR_NOT_SUPPORTED: return "Not supported";
+        case ACE_ERROR_NO_PEER:   return "Peer access not supported";
         case ACE_ERROR_NOT_READY: return "Not ready";
         default:                  return "Unknown error";
     }

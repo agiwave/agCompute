@@ -324,13 +324,8 @@ static int run_attention_flash_split(ace_device_t dev, const q4_cfg_t* cfg,
                    0, 0, 0, 0, 0, 0};
     ace_launch_config_t lcfg;
     ace_kernel_t kern;
-    if (M <= 4) {
-        lcfg = q4_launch((size_t)H, (size_t)((M + 3) / 4), (size_t)nsplit, 512, 1, 1);
-        kern = _ace_get_q4_attention_flash_split();
-    } else {
-        lcfg = q4_attention_tile_launch(M, H, Hkv, nsplit);
-        kern = _ace_get_q4_attention_flash_tile();
-    }
+    ACE_TEST_CHECK(q4_attention_flash_pick(dev, M, H, Hkv, nsplit,
+                                           &kern, &lcfg) == ACE_OK);
     ACE_TEST_CHECK(ace_kernel_launch(dev, kern, cfg->dtype,
                                      &lcfg, args, sizes, 15) == ACE_OK);
 
@@ -950,7 +945,7 @@ static int run_gemv_quant_4rows(ace_device_t dev, const q4_cfg_t* cfg) {
         if (sbytes) ACE_TEST_CHECK(upload(dev, sbytes, hw + wbytes, &bs) == ACE_TEST_PASS);
         ACE_TEST_CHECK(ace_buffer_alloc(dev, ybytes, &bo) == ACE_OK);
 
-        int arg_M = M, arg_N = N, arg_K = K;
+        int arg_M = M, arg_N = N, arg_K = K, arg_fmt = 0;
         void* args[7];
         int sizes[7];
         int nargs;
@@ -964,7 +959,7 @@ static int run_gemv_quant_4rows(ace_device_t dev, const q4_cfg_t* cfg) {
             nargs = 7;
         } else {
             /* 5 种 GGUF 格式共用一个入口内核，fmt 选择格式解码 helper */
-            int arg_fmt = fmt - 1;
+            arg_fmt = fmt - 1;
             kern = _ace_get_q4_gemv_gguf_4rows();
             args[0] = &arg_M; args[1] = &arg_N; args[2] = &arg_K; args[3] = &arg_fmt;
             args[4] = bx; args[5] = bw; args[6] = bo;

@@ -1,0 +1,286 @@
+/**
+ * @file test_runtime.c
+ * @brief 跨后端运行时契约测试（设备属性 / 能力宏 / 流与事件 / 异步调用 / 包装所有权）
+ *
+ * 目标：同一份上层代码在 CPU / CUDA / OpenCL 等后端上获得一致的可观察语义，
+ * 用户无需按设备类型分支。所有用例通过 ace_test_run_devices 在每个可用设备上运行。
+ */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "ace.h"
+#include "ace_runtime.h"
+#include "ace_test.h"
+
+/* ============================================================================
+ * Kernels
+ * ============================================================================ */
+
+/* 写入 out[0..n) = val */
+ACE_KERNEL(rt_fill,
+    void rt_fill(T* out, int n, T val) {
+        int i = GID;
+        if (i < n) out[i] = val;
+    }
+)
+
+/* 导出设备能力编译宏取值，供与运行时 props 对照 */
+ACE_KERNEL(rt_caps,
+    void rt_caps(int* out) {
+        if (GID == 0) {
+            out[0] = (int)ACE_DEVICE_MAX_SHARED_MEMORY;
+            out[1] = (int)ACE_DEVICE_MAX_THREADS;
+            out[2] = (int)ACE_DEVICE_COMPUTE_UNITS;
+            out[3] = (int)ACE_DEVICE_WARP_SIZE;
+        }
+    }
+)
+
+/* ============================================================================
+ * 1. 设备属性契约：跨后端统一字段必须有效且自洽
+ * ============================================================================ */
+
+static int test_device_props_contract(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    ace_device_props_t p;
+    memset(&p, 0, sizeof(p));
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+
+    ACE_TEST_CHECK_MSG(p.name[0] != '\0', "empty device name");
+    ACE_TEST_CHECK_MSG(p.vendor[0] != '\0', "empty device vendor");
+    ACE_TEST_CHECK_MSG(p.arch[0] != '\0', "empty device arch");
+    ACE_TEST_CHECK_MSG(p.total_memory > 0, "total_memory must be > 0");
+    ACE_TEST_CHECK_MSG(p.max_threads > 0, "max_threads must be > 0");
+    ACE_TEST_CHECK_MSG(p.compute_units > 0, "compute_units must be > 0");
+    ACE_TEST_CHECK_MSG(p.max_shared_memory > 0, "max_shared_memory must be > 0");
+    ACE_TEST_CHECK_MSG(p.integrated == 0 || p.integrated == 1,
+                       "integrated must be 0 or 1, got %d", p.integrated);
+
+    /* warp_size：0 表示未知，运行时统一契约要求给出确定值（无 shuffle 时为 1） */
+    ACE_TEST_CHECK_MSG(p.warp_size >= 1, "warp_size must be >= 1, got %zu", p.warp_size);
+    ACE_TEST_CHECK_MSG((p.warp_size & (p.warp_size - 1)) == 0,
+                       "warp_size must be a power of two, got %zu", p.warp_size);
+
+    /* optin 为 0 表示“同 max_shared_memory”，否则不得小于默认上限 */
+    ACE_TEST_CHECK_MSG(p.max_shared_memory_optin == 0 ||
+                       p.max_shared_memory_optin >= p.max_shared_memory,
+                       "optin shared memory %zu < default %zu",
+                       p.max_shared_memory_optin, p.max_shared_memory);
+
+    /* 若报告了每 CU 上限，则不得小于每工作组上限 */
+    if (p.max_threads_per_cu > 0) {
+        ACE_TEST_CHECK_MSG((size_t)p.max_threads_per_cu >= p.max_threads,
+                           "max_threads_per_cu %d < max_threads %zu",
+                           p.max_threads_per_cu, p.max_threads);
+    }
+    if (p.clock_rate_khz > 0) {
+        ACE_TEST_CHECK_MSG(p.clock_rate_khz >= 1000 && p.clock_rate_khz <= 10000000,
+                           "implausible clock_rate_khz %d", p.clock_rate_khz);
+    }
+    return ACE_TEST_PASS;
+}
+
+/* ============================================================================
+ * 2. 能力编译宏与运行时设备属性一致
+ * ============================================================================ */
+
+static int test_capability_macros(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    ace_device_props_t p;
+    memset(&p, 0, sizeof(p));
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+
+    ace_buffer_t out = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, 16, &out) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_memset(out, 0, 0xFF, 16) == ACE_OK);
+
+    int args_dummy = 0;
+    void* args[] = { out };
+    int sizes[] = { 0 };
+    (void)args_dummy;
+    ace_error_t err = ace_kernel_invoke(dev, _ace_get_rt_caps(), ACE_DTYPE_FLOAT32,
+                                        1, args, sizes, 1);
+    ACE_TEST_CHECK_MSG(err == ACE_OK, "rt_caps invoke failed: %s", ace_error_string(err));
+
+    int vals[4] = {0, 0, 0, 0};
+    ACE_TEST_CHECK(ace_buffer_read(out, vals, sizeof(vals)) == ACE_OK);
+    ace_buffer_free(out);
+
+    ACE_TEST_CHECK_MSG(vals[0] > 0, "ACE_DEVICE_MAX_SHARED_MEMORY must be > 0");
+    ACE_TEST_CHECK_MSG((size_t)vals[0] == p.max_shared_memory,
+                       "ACE_DEVICE_MAX_SHARED_MEMORY=%d != props.max_shared_memory=%zu",
+                       vals[0], p.max_shared_memory);
+    ACE_TEST_CHECK_MSG(vals[1] > 0 && (size_t)vals[1] == p.max_threads,
+                       "ACE_DEVICE_MAX_THREADS=%d != props.max_threads=%zu",
+                       vals[1], p.max_threads);
+    /* CPU 为静态编译，ACE_DEVICE_COMPUTE_UNITS 是保守下界；GPU 后端与 props 相等 */
+    ACE_TEST_CHECK_MSG(vals[2] >= 1 && vals[2] <= p.compute_units,
+                       "ACE_DEVICE_COMPUTE_UNITS=%d not in [1, props.compute_units=%d]",
+                       vals[2], p.compute_units);
+    ACE_TEST_CHECK_MSG(vals[3] >= 1 && (size_t)vals[3] == p.warp_size,
+                       "ACE_DEVICE_WARP_SIZE=%d != props.warp_size=%zu",
+                       vals[3], p.warp_size);
+    return ACE_TEST_PASS;
+}
+
+/* ============================================================================
+ * 3. 流 / 事件生命周期：create -> record -> sync -> query -> elapsed_time
+ * ============================================================================ */
+
+static int test_event_lifecycle(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    ace_stream_t stream = NULL;
+    ACE_TEST_CHECK(ace_stream_create(dev, &stream) == ACE_OK);
+    ACE_TEST_CHECK(stream != NULL);
+
+    ACE_TEST_CHECK(ace_stream_query(stream) == ACE_OK);
+    int capturing = -1;
+    ace_error_t cap_err = ace_stream_is_capturing(stream, &capturing);
+    if (cap_err == ACE_OK) ACE_TEST_CHECK(capturing == 0);
+
+    ace_event_t e0 = NULL, e1 = NULL;
+    ACE_TEST_CHECK(ace_event_create(dev, 0, &e0) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_create(dev, 0, &e1) == ACE_OK);
+
+    ACE_TEST_CHECK(ace_event_record(stream, e0) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_sync(e0) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_query(e0) == ACE_OK);
+
+    ACE_TEST_CHECK(ace_event_record(stream, e1) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_sync(e1) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_query(e1) == ACE_OK);
+
+    float ms = -1.0f;
+    ace_error_t er = ace_event_elapsed_time(e0, e1, &ms);
+    ACE_TEST_CHECK_MSG(er == ACE_OK, "elapsed_time failed: %s", ace_error_string(er));
+    ACE_TEST_CHECK_MSG(ms >= 0.0f && ms < 1.0e6f, "implausible elapsed_time %g ms", ms);
+
+    /* 流等待事件 + 事件重复记录（覆盖旧记录，不得泄漏/失败） */
+    ACE_TEST_CHECK(ace_event_record(stream, e0) == ACE_OK);
+    ACE_TEST_CHECK(ace_stream_wait_event(stream, e0, 0) == ACE_OK);
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_query(e0) == ACE_OK);
+
+    /* 禁用计时的事件：elapsed_time 应拒绝 */
+    ace_event_t e_nt = NULL;
+    ACE_TEST_CHECK(ace_event_create(dev, 1, &e_nt) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_record(stream, e_nt) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_sync(e_nt) == ACE_OK);
+    ACE_TEST_CHECK(ace_event_elapsed_time(e0, e_nt, &ms) != ACE_OK);
+
+    /* 非法参数 */
+    ACE_TEST_CHECK(ace_event_elapsed_time(NULL, e1, &ms) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_event_elapsed_time(e0, e1, NULL) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_event_create(dev, 0, NULL) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_stream_wait_event(stream, NULL, 0) == ACE_ERROR_INVALID);
+
+    ace_event_destroy(e_nt);
+    ace_event_destroy(e0);
+    ace_event_destroy(e1);
+    ace_stream_destroy(stream);
+    return ACE_TEST_PASS;
+}
+
+/* ============================================================================
+ * 4. ace_kernel_invoke_async：所有后端（含无原生异步入口的 CPU）都可用
+ * ============================================================================ */
+
+static int test_invoke_async(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    enum { N = 1024 };
+    float val = 7.25f;
+
+    ace_buffer_t out = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, N * sizeof(float), &out) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_memset(out, 0, 0, N * sizeof(float)) == ACE_OK);
+
+    ace_stream_t stream = NULL;
+    ACE_TEST_CHECK(ace_stream_create(dev, &stream) == ACE_OK);
+
+    int n = N;
+    void* args[] = { out, &n, &val };
+    size_t sizes[] = { 0, sizeof(int), sizeof(float) };
+    ace_error_t err = ace_kernel_invoke_async(dev, _ace_get_rt_fill(), ACE_DTYPE_FLOAT32,
+                                              N, args, sizes, 3, stream);
+    ACE_TEST_CHECK_MSG(err == ACE_OK, "invoke_async failed: %s", ace_error_string(err));
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+
+    float host[N];
+    memset(host, 0, sizeof(host));
+    ACE_TEST_CHECK(ace_buffer_read(out, host, sizeof(host)) == ACE_OK);
+    for (int i = 0; i < N; i++) {
+        ACE_TEST_CHECK_MSG(host[i] == val, "invoke_async mismatch at %d: %g != %g",
+                           i, host[i], val);
+    }
+
+    /* 参数校验 */
+    ACE_TEST_CHECK(ace_kernel_invoke_async(NULL, _ace_get_rt_fill(), ACE_DTYPE_FLOAT32,
+                                           N, args, sizes, 3, stream) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_kernel_invoke_async(dev, _ace_get_rt_fill(), ACE_DTYPE_FLOAT32,
+                                           N, args, sizes, 3, NULL) == ACE_ERROR_INVALID);
+
+    ace_stream_destroy(stream);
+    ace_buffer_free(out);
+    return ACE_TEST_PASS;
+}
+
+/* ============================================================================
+ * 5. ace_buffer_wrap_native 所有权：释放包装不得释放原生内存
+ * ============================================================================ */
+
+static int test_wrap_native_ownership(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    ace_buffer_t buf = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, 64, &buf) == ACE_OK);
+
+    void* native = NULL;
+    ace_error_t perr = ace_buffer_native_ptr(buf, &native);
+    if (perr == ACE_ERROR_NOT_SUPPORTED) {
+        ace_buffer_free(buf);
+        return ACE_TEST_SKIP;
+    }
+    ACE_TEST_CHECK_MSG(perr == ACE_OK && native != NULL,
+                       "buffer_native_ptr failed: %s", ace_error_string(perr));
+
+    ace_buffer_t wrap = NULL;
+    ace_error_t werr = ace_buffer_wrap_native(dev, native, 64, &wrap);
+    if (werr == ACE_ERROR_NOT_SUPPORTED) {
+        ace_buffer_free(buf);
+        return ACE_TEST_SKIP;
+    }
+    ACE_TEST_CHECK_MSG(werr == ACE_OK && wrap != NULL,
+                       "wrap_native failed: %s", ace_error_string(werr));
+
+    float data[4] = {1.5f, -2.25f, 3.75f, 4.0f};
+    ACE_TEST_CHECK(ace_buffer_write(wrap, data, sizeof(data)) == ACE_OK);
+
+    float out[4] = {0, 0, 0, 0};
+    ACE_TEST_CHECK(ace_buffer_read(buf, out, sizeof(out)) == ACE_OK);
+    for (int i = 0; i < 4; i++) {
+        ACE_TEST_CHECK_MSG(out[i] == data[i], "wrap write mismatch at %d", i);
+    }
+
+    /* 释放包装对象后，原缓冲区的内存与数据仍须有效 */
+    ace_buffer_free(wrap);
+    memset(out, 0, sizeof(out));
+    ACE_TEST_CHECK(ace_buffer_read(buf, out, sizeof(out)) == ACE_OK);
+    for (int i = 0; i < 4; i++) {
+        ACE_TEST_CHECK_MSG(out[i] == data[i], "native memory corrupted after wrap free at %d", i);
+    }
+
+    ace_buffer_free(buf);
+    return ACE_TEST_PASS;
+}
+
+int main(void) {
+    ace_test_case_t cases[] = {
+        {"device_props_contract", test_device_props_contract, NULL},
+        {"capability_macros", test_capability_macros, NULL},
+        {"event_lifecycle", test_event_lifecycle, NULL},
+        {"invoke_async", test_invoke_async, NULL},
+        {"wrap_native_ownership", test_wrap_native_ownership, NULL},
+    };
+    return ace_test_run_devices("Runtime Contract Tests", cases,
+                                sizeof(cases) / sizeof(cases[0]));
+}

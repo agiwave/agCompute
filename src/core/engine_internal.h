@@ -52,6 +52,8 @@ struct ace_buffer_ {
     ace_device_t dev;
     void* ptr;
     size_t size;
+    int owned;   /* 1 = 由 ace_buffer_alloc 分配，free 时需调用后端 mem_free；
+                    0 = 包装的外部原生指针（ace_buffer_wrap_native），只释放包装对象 */
 };
 
 struct backend_entry_s {
@@ -118,6 +120,12 @@ static inline int ace_2d_bounds_ok(size_t buf_size, size_t offset, size_t pitch,
  * ============================================================================ */
 
 void engine_ensure_mutex(void);
+
+/* 经主机暂存拷贝任意区间（支持偏移；跨设备/无 P2P 时的通用回退）。
+ * 定义在 engine_runtime.c，供 engine_memory.c 的跨设备 2D 拷贝复用。 */
+ace_error_t ace_copy_range_staged(ace_buffer_t dst, size_t dst_offset,
+                                  ace_buffer_t src, size_t src_offset,
+                                  size_t size);
 void engine_load_backend(const char* path);
 void engine_scan_dir(const char* dir);
 void engine_auto_init(void);

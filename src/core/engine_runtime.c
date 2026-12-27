@@ -166,56 +166,57 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
     if (!dev || !kernel || !stream) return ACE_ERROR_INVALID;
     if (stream->dev != dev) return ACE_ERROR_INVALID;
     if (!dev->backend) return ACE_ERROR_BACKEND;
+    if (!dev->backend->ops.kernel_launch_async && !dev->backend->ops.kernel_launch)
+        return ACE_ERROR_NOT_SUPPORTED;
 
-    /* Prefer the backend's native async launch when available.
-     * Marshalling contract: mirror ace_kernel_invoke's argument processing —
-     * for pointer args (sizes[i] <= 0) unwrap ace_buffer_t to its ptr field
-     * (which holds the backend buffer object), and auto-select the device
-     * from the first buffer so cross-device launches still work. */
-    if (dev->backend->ops.kernel_launch_async) {
-        kernel_template_t* tmpl = engine_get_template(kernel);
-        if (!tmpl) return ACE_ERROR_COMPILE;
+    /* 优先使用后端原生异步启动；没有异步入口的后端（例如 CPU）退化为
+     * 同步启动（语义等价，调用方 sync 仍会成功），使上层代码无需区分设备。
+     * 参数编组与 ace_kernel_invoke 一致：指针参数（sizes[i] <= 0）解包
+     * ace_buffer_t 为后端缓冲对象，并以第一个缓冲区所属设备为准。 */
+    kernel_template_t* tmpl = engine_get_template(kernel);
+    if (!tmpl) return ACE_ERROR_COMPILE;
 
-        if (nargs < 0 || nargs > 32) return ACE_ERROR_INVALID;
-        if (nargs > 0 && (!args || !sizes)) return ACE_ERROR_INVALID;
+    if (nargs < 0 || nargs > MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
+    if (nargs > 0 && (!args || !sizes)) return ACE_ERROR_INVALID;
 
-        void* processed_args[32];
-        size_t arg_sizes[32];
-        ace_device_t actual_dev = dev;
+    void* processed_args[MAX_INVOKE_ARGS];
+    size_t arg_sizes[MAX_INVOKE_ARGS];
+    ace_device_t actual_dev = dev;
 
-        for (int i = 0; i < nargs; i++) {
-            if (sizes[i] <= 0) {
-                struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
-                processed_args[i] = buf ? buf->ptr : NULL;
-                arg_sizes[i] = 0;
-                if (buf && buf->dev && actual_dev == dev) {
-                    actual_dev = buf->dev;
-                }
-            } else {
-                processed_args[i] = args[i];
-                arg_sizes[i] = (size_t)sizes[i];
+    for (int i = 0; i < nargs; i++) {
+        if (sizes[i] <= 0) {
+            struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
+            processed_args[i] = buf ? buf->ptr : NULL;
+            arg_sizes[i] = 0;
+            if (buf && buf->dev && actual_dev == dev) {
+                actual_dev = buf->dev;
             }
+        } else {
+            processed_args[i] = args[i];
+            arg_sizes[i] = (size_t)sizes[i];
         }
+    }
 
-        ace_kernel_def_t kernel_def;
-        kernel_def.id = (int)(intptr_t)kernel;
-        kernel_def.name = tmpl->name;
-        kernel_def.src = tmpl->src;
-        kernel_def.dtype = (int)dtype;
-        kernel_def.dtype2 = (int)dtype; /* ace_kernel_invoke_async 为单类型 1D 入口 */
-        kernel_def.cpu_launch = tmpl->cpu_launch;
-        /* 与同步 ace_kernel_invoke 保持一致：传递编译配置。
-         * 缺少此初始化会让后端读到栈上野指针 config，在 NVRTC 编译时崩溃。 */
-        kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
+    ace_kernel_def_t kernel_def;
+    kernel_def.id = (int)(intptr_t)kernel;
+    kernel_def.name = tmpl->name;
+    kernel_def.src = tmpl->src;
+    kernel_def.dtype = (int)dtype;
+    kernel_def.dtype2 = (int)dtype; /* ace_kernel_invoke_async 为单类型 1D 入口 */
+    kernel_def.cpu_launch = tmpl->cpu_launch;
+    /* 与同步 ace_kernel_invoke 保持一致：传递编译配置。
+     * 缺少此初始化会让后端读到栈上野指针 config，在 NVRTC 编译时崩溃。 */
+    kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
-        ace_launch_config_t cfg = ace_launch_1d(n, 256);
+    ace_launch_config_t cfg = ace_launch_1d(n, 256);
+    if (actual_dev->backend->ops.kernel_launch_async) {
         return actual_dev->backend->ops.kernel_launch_async(actual_dev->handle, &kernel_def, &cfg,
                                                             processed_args, arg_sizes, nargs,
                                                             stream->handle);
     }
-
-    /* Fallback: synchronous launch (semantic degradation, not an error). */
-    return ACE_ERROR_NOT_SUPPORTED;
+    if (!actual_dev->backend->ops.kernel_launch) return ACE_ERROR_NOT_SUPPORTED;
+    return actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def, &cfg,
+                                                  processed_args, arg_sizes, nargs);
 }
 
 ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
@@ -269,6 +270,7 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
                                                              nargs, stream->handle);
     }
     /* 后端无异步入口（例如 CPU 后端）：退化为同步启动，语义等价 */
+    if (!actual_dev->backend->ops.kernel_launch) return ACE_ERROR_NOT_SUPPORTED;
     return actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def,
                                                   cfg, processed_args, arg_sizes, nargs);
 }
@@ -282,6 +284,7 @@ ace_error_t ace_buffer_wrap_native(ace_device_t dev, void* native_ptr,
     if (!b) return ACE_ERROR_MEM;
     b->dev = dev;
     b->size = size;
+    b->owned = 0;   /* 包装外部原生内存：释放时只释放包装对象 */
 
     if (dev->backend->ops.mem_ext && dev->backend->ops.mem_ext->wrap_native) {
         ace_error_t err = dev->backend->ops.mem_ext->wrap_native(dev->handle, native_ptr,
@@ -291,9 +294,10 @@ ace_error_t ace_buffer_wrap_native(ace_device_t dev, void* native_ptr,
             return err;
         }
     } else {
-        /* 无原生缓冲对象后端的通用路径（CPU 后端）：缓冲区对象即裸指针本身。
-         * 调用方负责保证该包装对象不被 ace_buffer_free 释放宿主内存。 */
-        b->ptr = native_ptr;
+        /* 后端没有原生缓冲对象包装能力：无法安全地把裸指针当作后端缓冲对象使用
+         * （内核参数路径期望的是后端对象），明确返回 NOT_SUPPORTED。 */
+        free(b);
+        return ACE_ERROR_NOT_SUPPORTED;
     }
     *buf = b;
     return ACE_OK;
@@ -377,6 +381,13 @@ static ace_device_t gw_bind_device(void) {
         if (!s) continue;
         if (strstr(s, "hip") || strstr(s, "HIP")) { env_type = ACE_DEVICE_HIP; break; }
         if (strstr(s, "cuda") || strstr(s, "CUDA")) { env_type = ACE_DEVICE_CUDA; break; }
+        if (strstr(s, "opencl") || strstr(s, "OPENCL") || strstr(s, "OpenCL")) {
+            env_type = ACE_DEVICE_OPENCL; break;
+        }
+        if (strstr(s, "vulkan") || strstr(s, "VULKAN") || strstr(s, "Vulkan")) {
+            env_type = ACE_DEVICE_VULKAN; break;
+        }
+        if (strstr(s, "metal") || strstr(s, "METAL")) { env_type = ACE_DEVICE_METAL; break; }
         if (strstr(s, "cpu") || strstr(s, "CPU")) { env_type = ACE_DEVICE_CPU; break; }
     }
 
@@ -392,6 +403,7 @@ static ace_device_t gw_bind_device(void) {
     order[n++] = ACE_DEVICE_HIP;
     order[n++] = ACE_DEVICE_CUDA;
     order[n++] = ACE_DEVICE_OPENCL;
+    order[n++] = ACE_DEVICE_VULKAN;
     order[n++] = ACE_DEVICE_METAL;
     order[n++] = ACE_DEVICE_CPU;
 
@@ -464,8 +476,11 @@ ace_error_t ace_gateway_register_kernel(const void* native_func,
     return ACE_OK;
 }
 
-/* 宿主原始设备指针 -> 零拷贝 ace_buffer_t（owned=0，缓存复用，不释放宿主内存） */
-static ace_buffer_t gw_buffer_for(ace_device_t dev, void* raw_ptr) {
+/* 宿主原始设备指针 -> 零拷贝 ace_buffer_t（owned=0，缓存复用，不释放宿主内存）。
+ * 缓存表开放寻址 8 探针已满时返回临时包装并置 *ephemeral=1，
+ * 由调用方在启动后释放包装对象（不释放宿主内存），避免泄漏与无界增长。 */
+static ace_buffer_t gw_buffer_for(ace_device_t dev, void* raw_ptr, int* ephemeral) {
+    if (ephemeral) *ephemeral = 0;
     if (!raw_ptr) return NULL;
     unsigned base = gw_hash_ptr(raw_ptr) & (ACE_GATEWAY_BUF_SLOTS - 1);
     for (unsigned p = 0; p < 8; p++) {
@@ -480,12 +495,15 @@ static ace_buffer_t gw_buffer_for(ace_device_t dev, void* raw_ptr) {
         }
     }
     ace_buffer_t b = NULL;
-    ace_buffer_wrap_native(dev, raw_ptr, 0, &b);
+    if (ace_buffer_wrap_native(dev, raw_ptr, 0, &b) != ACE_OK) return NULL;
+    if (ephemeral) *ephemeral = 1;
     return b;
 }
 
-/* 宿主原生流 -> 零拷贝 ace_stream_t（owned=0，缓存复用，默认流用 NULL 键） */
-static ace_stream_t gw_stream_for(ace_device_t dev, void* native_stream) {
+/* 宿主原生流 -> 零拷贝 ace_stream_t（owned=0，缓存复用，默认流用 NULL 键）。
+ * 溢出策略同 gw_buffer_for。 */
+static ace_stream_t gw_stream_for(ace_device_t dev, void* native_stream, int* ephemeral) {
+    if (ephemeral) *ephemeral = 0;
     unsigned base = gw_hash_ptr(native_stream) & (ACE_GATEWAY_STR_SLOTS - 1);
     for (unsigned p = 0; p < 8; p++) {
         gw_stream_slot_t* s = &g_gw_streams[(base + p) & (ACE_GATEWAY_STR_SLOTS - 1)];
@@ -499,7 +517,8 @@ static ace_stream_t gw_stream_for(ace_device_t dev, void* native_stream) {
         }
     }
     ace_stream_t st = NULL;
-    ace_stream_wrap_native(dev, native_stream, &st);
+    if (ace_stream_wrap_native(dev, native_stream, &st) != ACE_OK) return NULL;
+    if (ephemeral) *ephemeral = 1;
     return st;
 }
 
@@ -532,13 +551,16 @@ static ace_error_t gw_launch_hot(const void* func,
             (dev->backend->ops.kernel_launch_async || dev->backend->ops.kernel_launch) &&
             hot.nargs <= MAX_INVOKE_ARGS) {
             ace_stream_t st = ae_stream;
+            int st_ephemeral = 0;
             if (!stream_is_ace) {
                 GW_LOCK();
-                st = gw_stream_for(dev, native_stream);
+                st = gw_stream_for(dev, native_stream, &st_ephemeral);
                 GW_UNLOCK();
             }
             void* processed[MAX_INVOKE_ARGS];
             int sizes[MAX_INVOKE_ARGS];
+            ace_buffer_t eph_bufs[MAX_INVOKE_ARGS];
+            int n_eph_bufs = 0;
             int ok = (st != NULL);
             for (int i = 0; ok && i < hot.nargs; i++) {
                 if (hot.arg_sizes[i] > 0) {
@@ -547,29 +569,39 @@ static ace_error_t gw_launch_hot(const void* func,
                 } else {
                     /* 指针参数以 &ptr 传入 */
                     void* raw = args[i] ? *(void**)args[i] : NULL;
-                    processed[i] = gw_buffer_for(dev, raw);
+                    int eph = 0;
+                    GW_LOCK();
+                    ace_buffer_t wrapped = gw_buffer_for(dev, raw, &eph);
+                    GW_UNLOCK();
+                    processed[i] = wrapped;
                     sizes[i] = 0;
-                    if (raw && !processed[i]) ok = 0;
+                    if (raw && !wrapped) ok = 0;
+                    else if (eph && wrapped) eph_bufs[n_eph_bufs++] = wrapped;
                 }
             }
 
+            ace_error_t e = ACE_ERROR_NOT_SUPPORTED;
             if (ok) {
                 ace_launch_config_t cfg;
                 cfg.grid[0]   = grid[0];   cfg.grid[1]   = grid[1];   cfg.grid[2]   = grid[2];
                 cfg.block[0]  = block[0];  cfg.block[1]  = block[1];  cfg.block[2]  = block[2];
                 cfg.shared_mem = shared_mem;
                 cfg.dtype2    = ACE_DTYPE_AUTO;
-                ace_error_t e = ace_kernel_launch_async(dev, hot.kernel, hot.dtype,
-                                                        &cfg, processed, sizes, hot.nargs, st);
+                e = ace_kernel_launch_async(dev, hot.kernel, hot.dtype,
+                                            &cfg, processed, sizes, hot.nargs, st);
                 if (e == ACE_OK) {
                     GW_INC(g_gw_ace_kernels);
-                    return ACE_OK;
+                } else if (getenv("ACE_GATEWAY_DEBUG")) {
+                    fprintf(stderr, "[ACE gateway] ACE kernel launch failed: %s\n",
+                            ace_error_string(e));
                 }
-                if (getenv("ACE_GATEWAY_DEBUG"))
-                    fprintf(stderr, "[ACE gateway] ACE kernel launch failed: %s\n", ace_error_string(e));
             } else if (getenv("ACE_GATEWAY_DEBUG")) {
                 fprintf(stderr, "[ACE gateway] hot-kernel marshalling failed\n");
             }
+            /* 释放溢出路径的临时包装（仅释放包装对象，不触碰宿主原生内存/流） */
+            for (int k = 0; k < n_eph_bufs; k++) ace_buffer_free(eph_bufs[k]);
+            if (st_ephemeral && st) ace_stream_destroy(st);
+            if (e == ACE_OK) return ACE_OK;
         } else if (getenv("ACE_GATEWAY_DEBUG")) {
             fprintf(stderr, "[ACE gateway] async launch unavailable for hot kernel\n");
         }
@@ -798,6 +830,53 @@ ace_error_t ace_buffer_read_async(ace_buffer_t buf, void* data,
 }
 
 /* 流上区间拷贝核心：同设备直拷、跨设备 peer 优先、最后主机暂存 */
+/* 经主机暂存拷贝任意区间（支持非零偏移）。无 P2P 的跨设备拷贝或后端缺少
+ * 区间拷贝接口时的通用回退：偏移拷贝通过临时设备缓冲 + mem_copy 实现。 */
+ace_error_t ace_copy_range_staged(ace_buffer_t dst, size_t dst_offset,
+                                  ace_buffer_t src, size_t src_offset,
+                                  size_t size) {
+    if (!dst || !src || !dst->dev || !src->dev) return ACE_ERROR_INVALID;
+    if (!dst->dev->backend || !src->dev->backend) return ACE_ERROR_BACKEND;
+    const ace_backend_ops_t* sops = &src->dev->backend->ops;
+    const ace_backend_ops_t* dops = &dst->dev->backend->ops;
+    if (!sops->mem_read || !dops->mem_write) return ACE_ERROR_BACKEND;
+
+    unsigned char* tmp = (unsigned char*)malloc(size ? size : 1);
+    if (!tmp) return ACE_ERROR_MEM;
+
+    ace_error_t err = ACE_OK;
+    void* sdev_tmp = NULL;
+    void* ddev_tmp = NULL;
+
+    if (src_offset != 0) {
+        if (!sops->mem_copy || !sops->mem_alloc) { err = ACE_ERROR_NOT_SUPPORTED; goto done; }
+        err = sops->mem_alloc(src->dev->handle, size, &sdev_tmp);
+        if (err != ACE_OK) goto done;
+        err = sops->mem_copy(src->dev->handle, sdev_tmp, src->ptr, 0, src_offset, size);
+        if (err != ACE_OK) goto done;
+    }
+    err = sops->mem_read(src->dev->handle, tmp,
+                         src_offset != 0 ? sdev_tmp : src->ptr, size);
+    if (err != ACE_OK) goto done;
+
+    if (dst_offset != 0) {
+        if (!dops->mem_copy || !dops->mem_alloc) { err = ACE_ERROR_NOT_SUPPORTED; goto done; }
+        err = dops->mem_alloc(dst->dev->handle, size, &ddev_tmp);
+        if (err != ACE_OK) goto done;
+        err = dops->mem_write(dst->dev->handle, ddev_tmp, tmp, size);
+        if (err != ACE_OK) goto done;
+        err = dops->mem_copy(dst->dev->handle, dst->ptr, ddev_tmp, dst_offset, 0, size);
+    } else {
+        err = dops->mem_write(dst->dev->handle, dst->ptr, tmp, size);
+    }
+
+done:
+    if (sdev_tmp && sops->mem_free) sops->mem_free(src->dev->handle, sdev_tmp);
+    if (ddev_tmp && dops->mem_free) dops->mem_free(dst->dev->handle, ddev_tmp);
+    free(tmp);
+    return err;
+}
+
 static ace_error_t ace_copy_async_range(ace_buffer_t dst, size_t dst_offset,
                                         ace_buffer_t src, size_t src_offset,
                                         size_t size, ace_stream_t stream) {
@@ -827,20 +906,8 @@ static ace_error_t ace_copy_async_range(ace_buffer_t dst, size_t dst_offset,
             src->dev->handle, src->ptr, src_offset, size, stream->handle);
     }
 
-    /* 最后回退：经主机暂存（同步路径；仅支持整缓冲起始偏移） */
-    if (dst_offset != 0 || src_offset != 0) return ACE_ERROR_NOT_SUPPORTED;
-    if (!src->dev->backend->ops.mem_read || !dst->dev->backend->ops.mem_write)
-        return ACE_ERROR_BACKEND;
-
-    unsigned char* tmp = (unsigned char*)malloc(size);
-    if (!tmp) return ACE_ERROR_MEM;
-
-    ace_error_t err = src->dev->backend->ops.mem_read(src->dev->handle, tmp, src->ptr, size);
-    if (err == ACE_OK) {
-        err = dst->dev->backend->ops.mem_write(dst->dev->handle, dst->ptr, tmp, size);
-    }
-    free(tmp);
-    return err;
+    /* 最后回退：经主机暂存（同步路径，支持任意偏移） */
+    return ace_copy_range_staged(dst, dst_offset, src, src_offset, size);
 }
 
 ace_error_t ace_buffer_copy_async(ace_buffer_t dst, size_t dst_offset,
@@ -959,6 +1026,7 @@ ace_error_t ace_buffer_alloc_managed(ace_device_t dev, size_t size, ace_buffer_t
     }
     b->dev = dev;
     b->size = size;
+    b->owned = 1;
     *buf = b;
 
     /* Mirror ace_buffer_alloc: if the core layer has no mem_free hook but
@@ -979,6 +1047,7 @@ ace_error_t ace_buffer_alloc_async(ace_device_t dev, size_t size, ace_buffer_t* 
     if (!b) return ACE_ERROR_MEM;
     b->dev = dev;
     b->size = size;
+    b->owned = 1;
 
     ace_error_t err = dev->backend->ops.mem_ext->alloc_async(dev->handle, size, &b->ptr,
                                                              stream->handle);

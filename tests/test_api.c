@@ -158,6 +158,18 @@ static int test_quant_layout(ace_device_t dev, void* user_data) {
     return ACE_TEST_PASS;
 }
 
+static float bits_to_float(uint32_t u) {
+    union { uint32_t u; float f; } x;
+    x.u = u;
+    return x.f;
+}
+
+static uint32_t float_to_bits(float f) {
+    union { uint32_t u; float f; } x;
+    x.f = f;
+    return x.u;
+}
+
 static int test_dtype_conversions(ace_device_t dev, void* user_data) {
     (void)dev;
     (void)user_data;
@@ -172,6 +184,47 @@ static int test_dtype_conversions(ace_device_t dev, void* user_data) {
         ACE_TEST_CHECK_MSG(fabsf(b - v) < 1e-2f,
                            "BF16 roundtrip failed for %g: got %g", v, b);
     }
+
+    /* 主机侧转换与设备侧原语语义对齐：RNE 舍入、次正规、溢出、NaN 规范化 */
+    ACE_TEST_CHECK(ace_float_to_float16(0.0f) == 0x0000u);
+    ACE_TEST_CHECK(ace_float_to_float16(-0.0f) == 0x8000u);
+    ACE_TEST_CHECK(ace_float_to_float16(1.0f) == 0x3C00u);
+    ACE_TEST_CHECK(ace_float_to_float16(-2.0f) == 0xC000u);
+    ACE_TEST_CHECK(ace_float_to_float16(65504.0f) == 0x7BFFu);
+    ACE_TEST_CHECK_MSG(ace_float_to_float16(65520.0f) == 0x7C00u,
+                       "FP16 overflow should round to +inf, got 0x%04x",
+                       (unsigned)ace_float_to_float16(65520.0f));
+    ACE_TEST_CHECK(ace_float_to_float16(bits_to_float(0x7F800000u)) == 0x7C00u);
+    ACE_TEST_CHECK(ace_float_to_float16(bits_to_float(0x7FC00000u)) == 0x7E00u);
+    ACE_TEST_CHECK(ace_float_to_float16(bits_to_float(0xFFC00000u)) == 0xFE00u);
+
+    /* 次正规：最小次正规数逐位可逆；2^-25 按 RNE 舍入到 0，稍大者入 0x0001 */
+    ACE_TEST_CHECK(ace_float16_to_float(0x0001u) == bits_to_float(0x33800000u));
+    ACE_TEST_CHECK(ace_float_to_float16(bits_to_float(0x33800000u)) == 0x0001u);
+    ACE_TEST_CHECK(ace_float_to_float16(bits_to_float(0x33000000u)) == 0x0000u);
+    ACE_TEST_CHECK(ace_float_to_float16(bits_to_float(0x33000001u)) == 0x0001u);
+    ACE_TEST_CHECK(ace_float16_to_float(0x0001u) == 5.9604644775390625e-8f);
+    /* FP16 NaN -> F32：保留符号与载荷并静默化（按位比较，NaN != NaN） */
+    ACE_TEST_CHECK(float_to_bits(ace_float16_to_float(0x7C01u)) == 0x7FC02000u);
+    ACE_TEST_CHECK(float_to_bits(ace_float16_to_float(0x7C00u)) == 0x7F800000u);
+
+    /* RNE tie：1+2^-11 位于 0x3C00/0x3C01 中点 -> 偶数 0x3C00；
+     * 1+3*2^-11 位于 0x3C01/0x3C02 中点 -> 偶数 0x3C02 */
+    ACE_TEST_CHECK_MSG(ace_float_to_float16(bits_to_float(0x3F801000u)) == 0x3C00u,
+                       "FP16 tie-to-even down failed: got 0x%04x",
+                       (unsigned)ace_float_to_float16(bits_to_float(0x3F801000u)));
+    ACE_TEST_CHECK_MSG(ace_float_to_float16(bits_to_float(0x3F803000u)) == 0x3C02u,
+                       "FP16 tie-to-even up failed: got 0x%04x",
+                       (unsigned)ace_float_to_float16(bits_to_float(0x3F803000u)));
+
+    /* BF16：RNE 与 NaN 规范化 */
+    ACE_TEST_CHECK(ace_float_to_bfloat16(1.0f) == 0x3F80u);
+    ACE_TEST_CHECK(ace_float_to_bfloat16(-1.0f) == 0xBF80u);
+    ACE_TEST_CHECK(ace_bfloat16_to_float(0x3F80u) == 1.0f);
+    ACE_TEST_CHECK(ace_float_to_bfloat16(bits_to_float(0x3F808000u)) == 0x3F80u);
+    ACE_TEST_CHECK(ace_float_to_bfloat16(bits_to_float(0x3F818000u)) == 0x3F82u);
+    ACE_TEST_CHECK(ace_float_to_bfloat16(bits_to_float(0x7FC00000u)) == 0x7FC0u);
+    ACE_TEST_CHECK(ace_float_to_bfloat16(bits_to_float(0x7F800000u)) == 0x7F80u);
     return ACE_TEST_PASS;
 }
 

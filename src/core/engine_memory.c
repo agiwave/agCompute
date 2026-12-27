@@ -14,6 +14,7 @@ ace_error_t ace_buffer_alloc(ace_device_t dev, size_t size, ace_buffer_t* buf) {
 
     b->dev = dev;
     b->size = size;
+    b->owned = 1;
 
     if (dev->backend && dev->backend->ops.mem_alloc) {
         ace_error_t err = dev->backend->ops.mem_alloc(dev->handle, size, &b->ptr);
@@ -29,7 +30,8 @@ ace_error_t ace_buffer_alloc(ace_device_t dev, size_t size, ace_buffer_t* buf) {
 
 void ace_buffer_free(ace_buffer_t buf) {
     if (!buf) return;
-    if (buf->dev && buf->dev->backend && buf->dev->backend->ops.mem_free) {
+    /* 仅释放自己分配的设备内存；包装的外部原生缓冲区只释放包装对象 */
+    if (buf->owned && buf->dev && buf->dev->backend && buf->dev->backend->ops.mem_free) {
         buf->dev->backend->ops.mem_free(buf->dev->handle, buf->ptr);
     }
     free(buf);
@@ -132,7 +134,13 @@ ace_error_t ace_buffer_copy_2d(ace_buffer_t dst, size_t dst_offset, size_t dst_p
         if (ops->streams->destroy) ops->streams->destroy(stream);
         return err;
     }
-    return ACE_ERROR_NOT_SUPPORTED;
+    /* 无 P2P（或跨后端）：经主机暂存逐行拷贝（支持任意偏移） */
+    for (size_t r = 0; r < height; r++) {
+        ace_error_t err = ace_copy_range_staged(dst, dst_offset + r * dst_pitch,
+                                                src, src_offset + r * src_pitch, width);
+        if (err != ACE_OK) return err;
+    }
+    return ACE_OK;
 }
 
 ace_error_t ace_device_sync(ace_device_t dev) {

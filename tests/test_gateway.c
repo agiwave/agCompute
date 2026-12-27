@@ -51,10 +51,18 @@ static ace_error_t do_launch(const void* tag, float* out, int n, float val) {
     return ace_gateway_launch(tag, grid, block, args, 0, NULL, mock_native_launch);
 }
 
+static int set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    return _putenv_s(name, value);
+#else
+    return setenv(name, value, 1);
+#endif
+}
+
 int main(void) {
     /* 在 CPU 后端上做确定性路径验证 */
-    setenv("ACE_GATEWAY_DEVICE", "cpu", 1);
-    setenv("ACE_BACKEND_DIR", ACE_TEST_BACKEND_DIR, 1);
+    set_env("ACE_GATEWAY_DEVICE", "cpu");
+    set_env("ACE_BACKEND_DIR", ACE_TEST_BACKEND_DIR);
 
     const int N = 128;
     float* out = (float*)calloc(N, sizeof(float));

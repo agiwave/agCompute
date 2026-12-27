@@ -107,34 +107,44 @@ make -j4
 
 ```bash
 cd build
-ctest --output-on-failure      # 所有测试（9 项）
-ctest -L Core                  # 仅核心测试（API/内存/内核/数据类型/LLM/多设备）
-ctest -R LLM_Kernel_Test       # 单个测试
+ctest --output-on-failure      # 所有测试
+ctest -L Core                  # 仅核心测试
+ctest -R Runtime_Test          # 单个测试
 ./bin/benchmark                # 性能基准测试（手动运行）
 ```
 
 ### 测试体系
 
-测试按职责划分为 6 个核心可执行文件和 3 个示例测试：
+测试按职责划分为以下核心可执行文件（另含 `bench_*` 手动基准）：
 
 | 测试 | 说明 | 设备覆盖 |
 |------|------|----------|
-| `API_Test` | C API 约定：设备枚举、dtype 辅助函数、错误字符串、内存/内核参数校验 | 全局 |
-| `Memory_Test` | 1B~1MB 读写、部分读写、多 buffer 隔离、分配复用、缓冲区拷贝与越界检查 | 每设备 |
-| `Kernel_Test` | 二元运算、标量参数、fill/copy、激活/数学函数、边界 guard、自定义 launch、缓存重复调用、2D/3D 索引一致性、共享内存/屏障归约 | 每设备 |
-| `Data_Type_Test` | 9 种 dtype × 15 种操作（算术、比较、SCALE 等）矩阵 | 每设备 |
+| `API_Test` | C API 约定：设备枚举、dtype 辅助函数（含 FP16/BF16 RNE/次正规/NaN 边界）、错误字符串、内存/内核参数校验 | 全局 |
+| `Memory_Test` | 读写、部分读写、多 buffer 隔离、拷贝/2D 拷贝、memset、主机内存注册、异步流 | 每设备 |
+| `Kernel_Test` | 二元运算、标量参数、fill/copy、激活/数学函数、边界 guard、自定义 launch、2D/3D 索引、共享内存/屏障归约 | 每设备 |
+| `Data_Type_Test` | 9 种 dtype × 15 种操作矩阵 | 每设备 |
 | `LLM_Kernel_Test` | RMSNorm、SwiGLU、softmax、行向量线性层；FLOAT32/FLOAT16/BFLOAT16 | 每设备 |
 | `MultiDevice_Test` | 跨设备缓冲区拷贝、各设备内核执行、设备间数据互操作 | 全局（多设备） |
-| `Example_DeviceEnum` | 设备枚举示例 | 全局 |
-| `Example_UserKernels` | 用户内核示例 | 每设备 |
-| `Demo_CPP` | C++ 示例 | 每设备 |
+| `Portability_Test` | warp/subgroup 原语、固定宽度子组归约、原子操作、`k_*` 可移植原语 | 每设备 |
+| `Qwen4_Kernel_Test` | Q4/Q8 量化 GEMV、Flash Attention、RoPE/RMSNorm/SwiGLU、GDN 等内核回归 | 每设备 |
+| `Mixed_Dtype_Test` | `ACE_KERNEL_MIXED` 双类型内核 | 每设备 |
+| `Device_Lib_Test` | `ACE_DEVICE_LIB` 设备函数库复用 | 每设备 |
+| `Gateway_Test` | 统一启动网关热算子路由、原生回退与统计 | 全局 |
+| `Runtime_Test` | 跨后端运行时契约：设备属性、能力宏、流/事件生命周期、异步调用回退、原生包装所有权 | 每设备 |
+| `Native_Interop_Test` | 原生流/指针包装与自定义异步启动（HIP，条件构建） | HIP |
 
-当前环境（CPU + NVIDIA CUDA + HIP + OpenCL + Vulkan）已验证 **9/9 通过**：
-- `API_Test`：6/6
-- `Memory_Test`：40/40
-- `Kernel_Test`：80/80
-- `Data_Type_Test`：72/72
-- `LLM_Kernel_Test`：24/24
+当前环境（CPU + NVIDIA CUDA + OpenCL）已验证全部通过：
+- `API_Test`：7/7
+- `Memory_Test`：27/27
+- `Kernel_Test`：30/30
+- `Data_Type_Test`：27/27
+- `LLM_Kernel_Test`：9/9
+- `Portability_Test`：69/69
+- `Qwen4_Kernel_Test`：9/9
+- `Mixed_Dtype_Test`：3/3
+- `Device_Lib_Test`：9/9
+- `Gateway_Test`：PASS
+- `Runtime_Test`：15/15（CPU / CUDA / OpenCL）
 - `MultiDevice_Test`：1/1
 
 ## 示例程序

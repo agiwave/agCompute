@@ -65,15 +65,17 @@ static ace_error_t ocl_stream_create(void* dev, void** stream) {
     ocl_device_t* d = (ocl_device_t*)dev;
     if (!d || !stream) return ACE_ERROR_DEVICE;
 
-    cl_int err;
+    cl_int err = CL_SUCCESS;
     cl_command_queue q = NULL;
 #ifdef CL_VERSION_2_0
-    cl_queue_properties props[] = { 0 };
+    cl_queue_properties props[] = { CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0 };
     q = clCreateCommandQueueWithProperties(d->context, d->device, props, &err);
-#else
-    q = clCreateCommandQueue(d->context, d->device, 0, &err);
 #endif
+    if (!q || err != CL_SUCCESS) {
+        q = clCreateCommandQueue(d->context, d->device, CL_QUEUE_PROFILING_ENABLE, &err);
+    }
     if (err != CL_SUCCESS || !q) {
+        if (q) clReleaseCommandQueue(q);
         printf("[OpenCL] clCreateCommandQueue failed: %d\n", err);
         return ACE_ERROR_LAUNCH;
     }
@@ -94,91 +96,188 @@ static ace_error_t ocl_stream_sync(void* stream) {
     return ACE_OK;
 }
 
+/* 事件句柄：内部持排队 cl_event 与设备指针（用于 profiling 记录缓冲） */
+typedef struct ocl_event_s {
+    ocl_device_t* dev;
+    cl_event marker;
+    int disable_timing;
+} ocl_event_t;
+
+static ace_error_t ocl_stream_wait_event(void* stream, void* event, unsigned int flags) {
+    (void)flags;
+    cl_command_queue q = (cl_command_queue)stream;
+    ocl_event_t* e = (ocl_event_t*)event;
+    if (!q || !e) return ACE_ERROR_INVALID;
+    if (!e->marker) return ACE_OK;
+    cl_int err = clEnqueueBarrierWithWaitList(q, 1, &e->marker, NULL);
+    if (err != CL_SUCCESS) {
+        printf("[OpenCL] clEnqueueBarrierWithWaitList failed: %d\n", err);
+        return ACE_ERROR_LAUNCH;
+    }
+    return ACE_OK;
+}
+
+/* 非阻塞查询流是否完成：入队一个空 marker 并查询其状态 */
+static ace_error_t ocl_stream_query(void* stream) {
+    cl_command_queue q = (cl_command_queue)stream;
+    if (!q) return ACE_ERROR_INVALID;
+    cl_event m = NULL;
+    cl_int err = clEnqueueMarkerWithWaitList(q, 0, NULL, &m);
+    if (err != CL_SUCCESS || !m) return ACE_ERROR_LAUNCH;
+    cl_int status = 0;
+    err = clGetEventInfo(m, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, NULL);
+    clReleaseEvent(m);
+    if (err != CL_SUCCESS) return ACE_ERROR_LAUNCH;
+    if (status == CL_COMPLETE) return ACE_OK;
+    if (status == CL_QUEUED || status == CL_SUBMITTED || status == CL_RUNNING)
+        return ACE_ERROR_NOT_READY;
+    return ACE_ERROR_LAUNCH;
+}
+
+static ace_error_t ocl_stream_is_capturing(void* stream, int* capturing) {
+    (void)stream;
+    if (!capturing) return ACE_ERROR_INVALID;
+    *capturing = 0;
+    return ACE_OK;
+}
+
+typedef struct {
+    void (*fn)(void*);
+    void* user_data;
+} ocl_host_box_t;
+
+static void CL_CALLBACK ocl_host_cb(cl_event ev, cl_int status, void* data) {
+    (void)ev;
+    ocl_host_box_t* box = (ocl_host_box_t*)data;
+    if (box) {
+        if (status == CL_COMPLETE && box->fn) box->fn(box->user_data);
+        free(box);
+    }
+}
+
+static ace_error_t ocl_stream_launch_host_func(void* stream, void (*fn)(void*), void* user_data) {
+    cl_command_queue q = (cl_command_queue)stream;
+    if (!q || !fn) return ACE_ERROR_INVALID;
+    cl_event m = NULL;
+    cl_int err = clEnqueueMarkerWithWaitList(q, 0, NULL, &m);
+    if (err != CL_SUCCESS || !m) return ACE_ERROR_LAUNCH;
+    ocl_host_box_t* box = (ocl_host_box_t*)malloc(sizeof(*box));
+    if (!box) { clReleaseEvent(m); return ACE_ERROR_MEM; }
+    box->fn = fn;
+    box->user_data = user_data;
+    err = clSetEventCallback(m, CL_COMPLETE, ocl_host_cb, box);
+    if (err != CL_SUCCESS) {
+        free(box);
+        clReleaseEvent(m);
+        return ACE_ERROR_LAUNCH;
+    }
+    clReleaseEvent(m); /* 排队中的命令保持事件存活，回调仍会被调用 */
+    return ACE_OK;
+}
+
 static const ace_stream_ops_t g_ocl_stream_ops = {
     .create  = ocl_stream_create,
     .destroy = ocl_stream_destroy,
     .sync    = ocl_stream_sync,
+    .wait_event = ocl_stream_wait_event,
+    .query   = ocl_stream_query,
+    .is_capturing = ocl_stream_is_capturing,
+    .launch_host_func = ocl_stream_launch_host_func,
 };
 
 /* ============================================================================
- * Event ops  (event handle == cl_event, user event)
+ * Event ops  (event handle == ocl_event_t*, 内部持 cl_event 排队命令)
  *
  * record(stream, event):
- *   1. enqueue a marker on the stream, capturing its cl_event
- *   2. attach clSetEventCallback on the marker: when the marker completes
- *      (all prior work done), set the user event to CL_COMPLETE
- * sync(event): clWaitForEvents on the user event.
+ *   在流上入队一个 16 字节内部缓冲拷贝（带 profiling 时间戳），其 cl_event
+ *   按队列顺序在所有先前工作之后完成。
+ * sync(event): clWaitForEvents。
+ * query(event): 查询排队命令执行状态（CL_COMPLETE -> OK, 否则 NOT_READY）。
+ * elapsed_time(start, end): 读取两个事件的 CL_PROFILING_COMMAND_END（ns -> ms）。
  * ============================================================================ */
-
-typedef struct {
-    cl_event user_event;
-} ocl_event_box_t;
-
-static void CL_CALLBACK ocl_marker_done(cl_event marker, cl_int status,
-                                        void* user_data) {
-    (void)marker;
-    ocl_event_box_t* box = (ocl_event_box_t*)user_data;
-    if (box && box->user_event) {
-        clSetUserEventStatus(box->user_event,
-                             status == CL_COMPLETE ? CL_COMPLETE : CL_COMPLETE);
-    }
-}
 
 static ace_error_t ocl_event_create(void* dev, int flags, void** event) {
     ocl_device_t* d = (ocl_device_t*)dev;
-    (void)flags;
     if (!d || !event) return ACE_ERROR_DEVICE;
-
-    cl_int err;
-    cl_event e = clCreateUserEvent(d->context, &err);
-    if (err != CL_SUCCESS || !e) {
-        printf("[OpenCL] clCreateUserEvent failed: %d\n", err);
-        return ACE_ERROR_LAUNCH;
-    }
-    *event = (void*)e;
+    ocl_event_t* e = (ocl_event_t*)calloc(1, sizeof(*e));
+    if (!e) return ACE_ERROR_MEM;
+    e->dev = d;
+    e->disable_timing = (flags & 1) ? 1 : 0;
+    *event = e;
     return ACE_OK;
 }
 
 static void ocl_event_destroy(void* event) {
-    if (event) clReleaseEvent((cl_event)event);
+    ocl_event_t* e = (ocl_event_t*)event;
+    if (!e) return;
+    if (e->marker) clReleaseEvent(e->marker);
+    free(e);
 }
 
 static ace_error_t ocl_event_record(void* stream, void* event) {
     cl_command_queue q = (cl_command_queue)stream;
-    cl_event user_event = (cl_event)event;
-    if (!q || !user_event) return ACE_ERROR_DEVICE;
+    ocl_event_t* e = (ocl_event_t*)event;
+    if (!q || !e) return ACE_ERROR_DEVICE;
 
     cl_event marker = NULL;
-    cl_int err = clEnqueueMarkerWithWaitList(q, 0, NULL, &marker);
+    cl_int err = CL_INVALID_VALUE;
+    /* 优先入队带 profiling 时间戳的 4B 拷贝命令；设备内部缓冲不可用时退化为 marker */
+    if (e->dev && e->dev->event_src && e->dev->event_dst) {
+        err = clEnqueueCopyBuffer(q, e->dev->event_src, e->dev->event_dst,
+                                  0, 0, 4, 0, NULL, &marker);
+    }
     if (err != CL_SUCCESS || !marker) {
-        printf("[OpenCL] clEnqueueMarkerWithWaitList failed: %d\n", err);
+        marker = NULL;
+        err = clEnqueueMarkerWithWaitList(q, 0, NULL, &marker);
+    }
+    if (err != CL_SUCCESS || !marker) {
+        printf("[OpenCL] event record enqueue failed: %d\n", err);
         return ACE_ERROR_LAUNCH;
     }
-
-    ocl_event_box_t* box = (ocl_event_box_t*)malloc(sizeof(*box));
-    if (!box) { clReleaseEvent(marker); return ACE_ERROR_MEM; }
-    box->user_event = user_event;
-
-    err = clSetEventCallback(marker, CL_COMPLETE, ocl_marker_done, box);
-    if (err != CL_SUCCESS) {
-        printf("[OpenCL] clSetEventCallback failed: %d\n", err);
-        free(box);
-        clReleaseEvent(marker);
-        return ACE_ERROR_LAUNCH;
-    }
-    /* Note: the box is leaked per-record by design; a production version
-     * would pool these. Event records are rare relative to kernel launches. */
+    if (e->marker) clReleaseEvent(e->marker);
+    e->marker = marker;
     return ACE_OK;
 }
 
 static ace_error_t ocl_event_sync(void* event) {
-    cl_event e = (cl_event)event;
+    ocl_event_t* e = (ocl_event_t*)event;
     if (!e) return ACE_ERROR_INVALID;
-    cl_int err = clWaitForEvents(1, &e);
+    if (!e->marker) return ACE_OK;
+    cl_int err = clWaitForEvents(1, &e->marker);
     if (err != CL_SUCCESS) {
         printf("[OpenCL] clWaitForEvents failed: %d\n", err);
         return ACE_ERROR_LAUNCH;
     }
+    return ACE_OK;
+}
+
+static ace_error_t ocl_event_query(void* event) {
+    ocl_event_t* e = (ocl_event_t*)event;
+    if (!e) return ACE_ERROR_INVALID;
+    if (!e->marker) return ACE_ERROR_NOT_READY;
+    cl_int status = 0;
+    cl_int err = clGetEventInfo(e->marker, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                                sizeof(status), &status, NULL);
+    if (err != CL_SUCCESS) return ACE_ERROR_LAUNCH;
+    if (status == CL_COMPLETE) return ACE_OK;
+    if (status == CL_QUEUED || status == CL_SUBMITTED || status == CL_RUNNING)
+        return ACE_ERROR_NOT_READY;
+    return ACE_ERROR_LAUNCH;
+}
+
+static ace_error_t ocl_event_elapsed_time(void* start, void* end, float* ms) {
+    if (!start || !end || !ms) return ACE_ERROR_INVALID;
+    ocl_event_t* s = (ocl_event_t*)start;
+    ocl_event_t* e = (ocl_event_t*)end;
+    if (s->disable_timing || e->disable_timing) return ACE_ERROR_INVALID;
+    if (!s->marker || !e->marker) return ACE_ERROR_NOT_READY;
+    cl_ulong t0 = 0, t1 = 0;
+    cl_int r0 = clGetEventProfilingInfo(s->marker, CL_PROFILING_COMMAND_END,
+                                        sizeof(t0), &t0, NULL);
+    cl_int r1 = clGetEventProfilingInfo(e->marker, CL_PROFILING_COMMAND_END,
+                                        sizeof(t1), &t1, NULL);
+    if (r0 != CL_SUCCESS || r1 != CL_SUCCESS) return ACE_ERROR_NOT_SUPPORTED;
+    *ms = (float)((double)((long long)t1 - (long long)t0) / 1.0e6);
     return ACE_OK;
 }
 
@@ -187,6 +286,8 @@ static const ace_event_ops_t g_ocl_event_ops = {
     .destroy = ocl_event_destroy,
     .record  = ocl_event_record,
     .sync    = ocl_event_sync,
+    .query   = ocl_event_query,
+    .elapsed_time = ocl_event_elapsed_time,
 };
 
 /* ============================================================================
@@ -366,6 +467,17 @@ static ace_error_t ocl_buffer_native_ptr(void* buf_ptr, void** native) {
     return ACE_ERROR_NOT_SUPPORTED;
 }
 
+static ace_error_t ocl_wrap_native(void* dev, void* native_ptr, size_t size, void** buf_out) {
+    (void)dev;
+    if (!native_ptr || !buf_out) return ACE_ERROR_INVALID;
+    ocl_buffer_t* buf = (ocl_buffer_t*)calloc(1, sizeof(*buf));
+    if (!buf) return ACE_ERROR_MEM;
+    buf->mem = (cl_mem)native_ptr;
+    buf->size = size;
+    *buf_out = buf;
+    return ACE_OK;
+}
+
 static const ace_mem_ext_ops_t g_ocl_mem_ext_ops = {
     .write_async          = ocl_write_async,
     .read_async           = ocl_read_async,
@@ -379,6 +491,7 @@ static const ace_mem_ext_ops_t g_ocl_mem_ext_ops = {
     .prefetch             = ocl_prefetch,
     .device_native_handle = ocl_device_native_handle,
     .buffer_native_ptr    = ocl_buffer_native_ptr,
+    .wrap_native          = ocl_wrap_native,
 };
 
 /* ============================================================================

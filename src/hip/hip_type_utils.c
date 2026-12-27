@@ -162,8 +162,8 @@ char* hip_translate_code(const hip_device_t* dev, const char* name, const char* 
     }
 
     /* 切分源码中的函数定义：辅助函数编译为 __device__ inline，入口函数为 kernel */
-    ace_src_func_t funcs[16];
-    int nfuncs = ace_split_functions(src, funcs, 16);
+    ace_src_func_t funcs[64];
+    int nfuncs = ace_split_functions(src, funcs, 64);
     int entry_idx = -1;
     ace_find_entry_func(funcs, nfuncs, name, &entry_idx);
 

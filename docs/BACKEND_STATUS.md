@@ -145,7 +145,13 @@
   - FLOAT16 通过 `cl_khr_fp16` 扩展检测
   - BFLOAT16 使用 `ushort` 存储 + 转换函数
   - 自动为指针参数添加 `__global` 限定符
-- **注意**: 某些设备可能不支持 `cl_khr_fp16` 扩展
+  - 设备属性完整填充：`vendor`/`arch="opencl"`/`warp_size`/`clock_rate_khz`/`l2_cache_size`/`integrated`；
+    子组宽度优先取 `CL_DEVICE_SUB_GROUP_SIZES_INTEL`，默认 fallback 路径 `warp_size=1`，
+    `ACE_OCL_SUBGROUPS=1` 启用 native subgroup 时与 `ACE_DEVICE_WARP_SIZE` 一致
+  - 流扩展：`wait_event` / `query` / `is_capturing` / `launch_host_func`；事件支持
+    `query` 与 `elapsed_time`（流以 `CL_QUEUE_PROFILING_ENABLE` 创建，事件记录入队带 profiling 的排队命令）
+  - 内存扩展：`wrap_native`（包装外部 `cl_mem`，`owned=0`）；图捕获无原生 API，返回 `ACE_ERROR_NOT_SUPPORTED`
+- **注意**: 某些设备可能不支持 `cl_khr_fp16` 扩展；部分驱动的 `cl_khr_subgroups` 内建不可用，默认走 workgroup fallback
 
 ### Vulkan ✅
 - **编译方式**: SPIR-V 编译（shaderc）
@@ -172,18 +178,27 @@
 - **限制**: 块级模式每个 block 创建 `BSIZE` 个线程，应使用合理块大小；未启用 OpenMP 时共享内存内核返回 `ACE_ERROR_BACKEND`；`GID` 按 `x + nx*(y + ny*z)` 线性化，与 GPU 后端的 1D `GID` 约定在 1D 启动下一致
 - **使用方式**: 与其他后端完全一致；定义 `ACE_KERNEL` 的源文件需按 C++ 编译
 - **支持**: 全部数据类型、标量参数、内存读写和同步；`test_kernel`、`test_dtype`、`test_memory` 均把 CPU 作为真实设备逐一运行
+- **运行时扩展**: 流（`create`/`destroy`/`sync`/`query`/`wait_event`/`is_capturing`/`launch_host_func`）、
+  事件（`record`/`sync`/`query`/`elapsed_time`，主机单调时钟计时）、异步内存与主机内存注册；
+  无原生 `kernel_launch_async` 时核心层退化为同步启动，`ace_kernel_invoke_async` 同样可用；
+  图捕获（`ace_graph_*`）返回 `ACE_ERROR_NOT_SUPPORTED`
 
 ## 测试状态
 
-当前环境（CPU + NVIDIA CUDA 13.1 + AMD HIP/ROCm + OpenCL）运行 `ctest`：
-**9/9 测试通过**，核心用例按设备统计如下：
-- `API_Test`：6/6 通过
-- `Memory_Test`：20/20 通过（5 用例 × 4 设备，含拷贝与越界检查）
-- `Kernel_Test`：40/40 通过（10 用例 × 4 设备，含 2D/3D 索引一致性、共享内存/屏障归约）
-- `Data_Type_Test`：36/36 通过（9 dtype × 4 设备，540 个 dtype/操作组合）
-- `LLM_Kernel_Test`：12/12 通过（RMSNorm/SwiGLU/softmax/matvec × FLOAT32/FLOAT16/BFLOAT16 × 4 设备）
-- `MultiDevice_Test`：1/1 通过（CPU/CUDA/OpenCL/HIP 跨设备拷贝与内核执行）
-- 示例测试：`Example_DeviceEnum`、`Example_UserKernels`、`Demo_CPP` 均通过
+当前环境（CPU + NVIDIA CUDA + OpenCL）运行测试：
+核心 CTest 全部通过，按设备统计如下：
+- `API_Test`：7/7 通过
+- `Memory_Test`：27/27 通过
+- `Kernel_Test`：30/30 通过
+- `Data_Type_Test`：27/27 通过
+- `LLM_Kernel_Test`：9/9 通过
+- `Portability_Test`：69/69 通过
+- `Qwen4_Kernel_Test`：9/9 通过
+- `Mixed_Dtype_Test`：3/3 通过
+- `Device_Lib_Test`：9/9 通过
+- `Runtime_Test`：15/15 通过（设备属性/能力宏/事件/异步调用/原生包装 × CPU/CUDA/OpenCL）
+- `Gateway_Test`：PASS
+- `MultiDevice_Test`：1/1 通过（CPU/CUDA/OpenCL 跨设备拷贝与内核执行）
 
 > Vulkan 后端已在当前环境构建并验证：9/9 测试通过（使用本地安装的 `libvulkan-dev` + `libshaderc-dev`；官方 apt 包同样适用）。
 

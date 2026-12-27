@@ -38,10 +38,15 @@ typedef struct {
     cl_context context;
     cl_command_queue queue;
     char name[256];
+    char vendor[128];
     size_t total_mem;
     int compute_units;
     int max_threads;
     size_t max_shared_memory;
+    int clock_rate_khz;      /* 计算单元最高时钟（kHz）；0=未知 */
+    int subgroup_size;       /* 设备最大子组宽度；无子组能力时 1 */
+    cl_mem event_src;        /* 事件记录用 16B 拷贝缓冲（带 profiling） */
+    cl_mem event_dst;
     ocl_kernel_cache_t kernel_cache;
     ocl_dtype_table_t dtype_table;  /* 设备级别的类型表 */
 } ocl_device_t;
@@ -86,6 +91,12 @@ ace_error_t ocl_device_count(int* count);
 ace_error_t ocl_device_get(int idx, void** dev);
 void ocl_device_release(void* dev);
 ace_error_t ocl_device_props(void* dev, void* props);
+
+/* 是否启用 native subgroup 内建（设备支持且 ACE_OCL_SUBGROUPS 显式开启）；
+ * 与 k_wave_size() / ACE_DEVICE_WARP_SIZE 的取值保持一致。 */
+int ocl_use_subgroups(const ocl_device_t* dev);
+/* 有效 wave 宽度：fallback=1（无跨线程 shuffle），native=设备子组宽度 */
+int ocl_effective_warp_size(const ocl_device_t* dev);
 
 /* ============================================================================
  * Memory management (opencl_memory.c)

@@ -863,6 +863,10 @@ ACE_KERNEL(q4_attention_flash_split,
         int h = BID_X;
         int mbase = BID_Y * 4;
         int split = BID_Z;
+        /* 线程块大小自适应：支持 BSIZE ∈ [128, 512] 且为 4 的倍数。
+         * BSIZE < 512（如 256 线程设备）时用多次 pass 覆盖 128 个 KV 槽位；
+         * BSIZE < 4*D 时 PV 阶段退化为每列线程顺序累加全部 token，语义一致。 */
+        if (BSIZE < 128 || BSIZE > 512 || (BSIZE & 3) != 0) return;
         if (h < H && mbase < M) {
             int gq = H / Hkv;
             int hk = h / gq;
@@ -900,10 +904,10 @@ ACE_KERNEL(q4_attention_flash_split,
                     if (rh > hi_max) hi_max = rh;
                 }
             }
-            if (LID < D) {
+            for (int c = LID; c < D; c += BSIZE) {
                 for (int tq = 0; tq < tq_count; tq++) {
                     int qbase = ((mbase + tq) * H + h) * D;
-                    qv[tq * 128 + LID] = k_to_float(Q[qbase + LID]);
+                    qv[tq * 128 + c] = k_to_float(Q[qbase + c]);
                 }
             }
             BARRIER();
@@ -929,70 +933,80 @@ ACE_KERNEL(q4_attention_flash_split,
             }
             int lane4 = LID & 3;
             int slot4 = LID >> 2;
+            int nslots = BSIZE >> 2;
+            int npass = (128 + nslots - 1) / nslots;
+            int fast_pv = (BSIZE >= 4 * D);
+            int pcol = LID;
+            int pgroup = 0;
+            if (fast_pv) {
+                if (LID >= D) { pcol -= D; pgroup = 1; }
+                if (LID >= 2 * D) { pcol -= D; pgroup = 2; }
+                if (LID >= 3 * D) { pcol -= D; pgroup = 3; }
+            }
             int dchunk = (D + 3) / 4;
             int dlo = lane4 * dchunk;
             int dhi = dlo + dchunk;
             if (dhi > D) dhi = D;
-            int pcol = LID;
-            int pgroup = 0;
-            if (LID >= D) { pcol -= D; pgroup = 1; }
-            if (LID >= 2 * D) { pcol -= D; pgroup = 2; }
-            if (LID >= 3 * D) { pcol -= D; pgroup = 3; }
             for (int t0 = slo; t0 < shi; t0 += 128) {
                 int cnt = shi - t0;
                 if (cnt > 128) cnt = 128;
-                int local = slot4;
-                int n = t0 + local;
-                float parts[4];
-                for (int tq = 0; tq < 4; tq++) parts[tq] = 0.0f;
-                if (n < shi && local < 128) {
-                    int kvbase = (n * Hkv + hk) * D;
-                    if (dlo < dhi) {
-                        int d = dlo;
-                        for (; d + 3 < dhi; d += 4) {
-                            float k0 = (float)Kq[kvbase + d];
-                            float k1 = (float)Kq[kvbase + d + 1];
-                            float k2 = (float)Kq[kvbase + d + 2];
-                            float k3 = (float)Kq[kvbase + d + 3];
-                            parts[0] += qv[d] * k0 + qv[d + 1] * k1 +
-                                        qv[d + 2] * k2 + qv[d + 3] * k3;
-                            if (tq_count > 1)
-                                parts[1] += qv[128 + d] * k0 + qv[129 + d] * k1 +
-                                            qv[130 + d] * k2 + qv[131 + d] * k3;
-                            if (tq_count > 2)
-                                parts[2] += qv[256 + d] * k0 + qv[257 + d] * k1 +
-                                            qv[258 + d] * k2 + qv[259 + d] * k3;
-                            if (tq_count > 3)
-                                parts[3] += qv[384 + d] * k0 + qv[385 + d] * k1 +
-                                            qv[386 + d] * k2 + qv[387 + d] * k3;
-                        }
-                        for (; d < dhi; d++) {
-                            float kv = (float)Kq[kvbase + d];
-                            parts[0] += qv[d] * kv;
-                            if (tq_count > 1) parts[1] += qv[128 + d] * kv;
-                            if (tq_count > 2) parts[2] += qv[256 + d] * kv;
-                            if (tq_count > 3) parts[3] += qv[384 + d] * kv;
+                for (int pass = 0; pass < npass; pass++) {
+                    int loc = slot4 + pass * nslots;
+                    int n = t0 + loc;
+                    float parts[4];
+                    for (int tq = 0; tq < 4; tq++) parts[tq] = 0.0f;
+                    if (loc < 128 && n < shi) {
+                        int kvbase = (n * Hkv + hk) * D;
+                        if (dlo < dhi) {
+                            int d = dlo;
+                            for (; d + 3 < dhi; d += 4) {
+                                float k0 = (float)Kq[kvbase + d];
+                                float k1 = (float)Kq[kvbase + d + 1];
+                                float k2 = (float)Kq[kvbase + d + 2];
+                                float k3 = (float)Kq[kvbase + d + 3];
+                                parts[0] += qv[d] * k0 + qv[d + 1] * k1 +
+                                            qv[d + 2] * k2 + qv[d + 3] * k3;
+                                if (tq_count > 1)
+                                    parts[1] += qv[128 + d] * k0 + qv[129 + d] * k1 +
+                                                qv[130 + d] * k2 + qv[131 + d] * k3;
+                                if (tq_count > 2)
+                                    parts[2] += qv[256 + d] * k0 + qv[257 + d] * k1 +
+                                                qv[258 + d] * k2 + qv[259 + d] * k3;
+                                if (tq_count > 3)
+                                    parts[3] += qv[384 + d] * k0 + qv[385 + d] * k1 +
+                                                qv[386 + d] * k2 + qv[387 + d] * k3;
+                            }
+                            for (; d < dhi; d++) {
+                                float kv = (float)Kq[kvbase + d];
+                                parts[0] += qv[d] * kv;
+                                if (tq_count > 1) parts[1] += qv[128 + d] * kv;
+                                if (tq_count > 2) parts[2] += qv[256 + d] * kv;
+                                if (tq_count > 3) parts[3] += qv[384 + d] * kv;
+                            }
                         }
                     }
-                }
-                for (int tq = 0; tq < tq_count; tq++)
-                    red[tq * 512 + LID] = parts[tq];
-                BARRIER();
-                if (lane4 == 0 && local < 128) {
-                    for (int tq = 0; tq < tq_count; tq++) {
-                        int ridx = tq * 512 + LID;
-                        float s = red[ridx] + red[ridx + 1] + red[ridx + 2] + red[ridx + 3];
-                        if (n < shi && n >= rlo[tq] && n < rhi[tq])
-                            score_buf[tq * 128 + local] = s * Ksc[n * Hkv + hk] * scale;
-                        else
-                            score_buf[tq * 128 + local] = -1e30f;
+                    for (int tq = 0; tq < tq_count; tq++)
+                        red[tq * 512 + LID] = parts[tq];
+                    BARRIER();
+                    if (lane4 == 0 && loc < 128) {
+                        for (int tq = 0; tq < tq_count; tq++) {
+                            int ridx = tq * 512 + LID;
+                            float s = red[ridx] + red[ridx + 1] + red[ridx + 2] + red[ridx + 3];
+                            if (n < shi && n >= rlo[tq] && n < rhi[tq])
+                                score_buf[tq * 128 + loc] = s * Ksc[n * Hkv + hk] * scale;
+                            else
+                                score_buf[tq * 128 + loc] = -1e30f;
+                        }
                     }
+                    BARRIER();
                 }
-                BARRIER();
                 for (int tq = 0; tq < tq_count; tq++) {
-                    float sc = -1e30f;
-                    if (LID < 128) sc = score_buf[tq * 128 + LID];
-                    k_reduce_max(sc, work_max);
+                    float lmax = -1e30f;
+                    for (int pos = LID; pos < 128; pos += BSIZE) {
+                        float sv = score_buf[tq * 128 + pos];
+                        if (sv > lmax) lmax = sv;
+                    }
+                    k_reduce_max(lmax, work_max);
                     float tilemax = work_max[0];
                     float nmx = mx[tq];
                     float alpha = 1.0f;
@@ -1000,43 +1014,81 @@ ACE_KERNEL(q4_attention_flash_split,
                         if (tilemax > nmx) nmx = tilemax;
                         alpha = kexp(mx[tq] - nmx);
                     }
-                    float pv = 0.0f;
-                    if (LID < 128) {
-                        if (tilemax > -1e29f && score_buf[tq * 128 + LID] > -1e29f)
-                            pv = kexp(score_buf[tq * 128 + LID] - nmx);
-                        score_buf[tq * 128 + LID] = pv;
+                    float lsum = 0.0f;
+                    for (int pos = LID; pos < 128; pos += BSIZE) {
+                        float pv = 0.0f;
+                        if (tilemax > -1e29f && score_buf[tq * 128 + pos] > -1e29f)
+                            pv = kexp(score_buf[tq * 128 + pos] - nmx);
+                        score_buf[tq * 128 + pos] = pv;
+                        lsum += pv;
                     }
-                    k_reduce_sum(pv, work_sum);
+                    k_reduce_sum(lsum, work_sum);
                     den[tq] = den[tq] * alpha + work_sum[0];
                     mx[tq] = nmx;
                     alpha_arr[tq] = alpha;
                 }
-                if (LID < 4 * D) {
+                if (fast_pv) {
+                    if (LID < 4 * D) {
+                        for (int tq = 0; tq < tq_count; tq++)
+                            acc[tq] = acc[tq] * alpha_arr[tq];
+                        int i = pgroup;
+                        for (; i + 12 < cnt; i += 16) {
+                            int na = t0 + i;
+                            int nb = na + 4;
+                            int nc = na + 8;
+                            int nd = na + 12;
+                            float va = (float)Vq[(na * Hkv + hk) * D + pcol] * Vsc[na * Hkv + hk];
+                            float vb = (float)Vq[(nb * Hkv + hk) * D + pcol] * Vsc[nb * Hkv + hk];
+                            float vc = (float)Vq[(nc * Hkv + hk) * D + pcol] * Vsc[nc * Hkv + hk];
+                            float vd = (float)Vq[(nd * Hkv + hk) * D + pcol] * Vsc[nd * Hkv + hk];
+                            acc[0] += score_buf[i] * va + score_buf[i + 4] * vb +
+                                      score_buf[i + 8] * vc + score_buf[i + 12] * vd;
+                            if (tq_count > 1)
+                                acc[1] += score_buf[128 + i] * va + score_buf[132 + i] * vb +
+                                          score_buf[136 + i] * vc + score_buf[140 + i] * vd;
+                            if (tq_count > 2)
+                                acc[2] += score_buf[256 + i] * va + score_buf[260 + i] * vb +
+                                          score_buf[264 + i] * vc + score_buf[268 + i] * vd;
+                            if (tq_count > 3)
+                                acc[3] += score_buf[384 + i] * va + score_buf[388 + i] * vb +
+                                          score_buf[392 + i] * vc + score_buf[396 + i] * vd;
+                        }
+                        for (; i < cnt; i += 4) {
+                            int nn = t0 + i;
+                            int kvbase = (nn * Hkv + hk) * D;
+                            float vv = (float)Vq[kvbase + pcol] * Vsc[nn * Hkv + hk];
+                            acc[0] += score_buf[i] * vv;
+                            if (tq_count > 1) acc[1] += score_buf[128 + i] * vv;
+                            if (tq_count > 2) acc[2] += score_buf[256 + i] * vv;
+                            if (tq_count > 3) acc[3] += score_buf[384 + i] * vv;
+                        }
+                    }
+                } else if (LID < D) {
                     for (int tq = 0; tq < tq_count; tq++)
                         acc[tq] = acc[tq] * alpha_arr[tq];
-                    int i = pgroup;
-                    for (; i + 12 < cnt; i += 16) {
+                    int i = 0;
+                    for (; i + 3 < cnt; i += 4) {
                         int na = t0 + i;
-                        int nb = na + 4;
-                        int nc = na + 8;
-                        int nd = na + 12;
+                        int nb = na + 1;
+                        int nc = na + 2;
+                        int nd = na + 3;
                         float va = (float)Vq[(na * Hkv + hk) * D + pcol] * Vsc[na * Hkv + hk];
                         float vb = (float)Vq[(nb * Hkv + hk) * D + pcol] * Vsc[nb * Hkv + hk];
                         float vc = (float)Vq[(nc * Hkv + hk) * D + pcol] * Vsc[nc * Hkv + hk];
                         float vd = (float)Vq[(nd * Hkv + hk) * D + pcol] * Vsc[nd * Hkv + hk];
-                        acc[0] += score_buf[i] * va + score_buf[i + 4] * vb +
-                                  score_buf[i + 8] * vc + score_buf[i + 12] * vd;
+                        acc[0] += score_buf[i] * va + score_buf[i + 1] * vb +
+                                  score_buf[i + 2] * vc + score_buf[i + 3] * vd;
                         if (tq_count > 1)
-                            acc[1] += score_buf[128 + i] * va + score_buf[132 + i] * vb +
-                                      score_buf[136 + i] * vc + score_buf[140 + i] * vd;
+                            acc[1] += score_buf[128 + i] * va + score_buf[129 + i] * vb +
+                                      score_buf[130 + i] * vc + score_buf[131 + i] * vd;
                         if (tq_count > 2)
-                            acc[2] += score_buf[256 + i] * va + score_buf[260 + i] * vb +
-                                      score_buf[264 + i] * vc + score_buf[268 + i] * vd;
+                            acc[2] += score_buf[256 + i] * va + score_buf[257 + i] * vb +
+                                      score_buf[258 + i] * vc + score_buf[259 + i] * vd;
                         if (tq_count > 3)
-                            acc[3] += score_buf[384 + i] * va + score_buf[388 + i] * vb +
-                                      score_buf[392 + i] * vc + score_buf[396 + i] * vd;
+                            acc[3] += score_buf[384 + i] * va + score_buf[385 + i] * vb +
+                                      score_buf[386 + i] * vc + score_buf[387 + i] * vd;
                     }
-                    for (; i < cnt; i += 4) {
+                    for (; i < cnt; i++) {
                         int nn = t0 + i;
                         int kvbase = (nn * Hkv + hk) * D;
                         float vv = (float)Vq[kvbase + pcol] * Vsc[nn * Hkv + hk];
@@ -1049,7 +1101,7 @@ ACE_KERNEL(q4_attention_flash_split,
                 BARRIER();
             }
             for (int tq = 0; tq < tq_count; tq++) {
-                if (LID < 4 * D && pgroup > 0)
+                if (fast_pv && LID < 4 * D && pgroup > 0)
                     acc_hi[(pgroup - 1) * 128 + pcol] = acc[tq];
                 BARRIER();
                 int mrow = mbase + tq;
@@ -1062,7 +1114,8 @@ ACE_KERNEL(q4_attention_flash_split,
                         scratch[pbase + 1] = den[tq];
                     }
                     if (LID < D) {
-                        float a = acc[tq] + acc_hi[LID] + acc_hi[128 + LID] + acc_hi[256 + LID];
+                        float a = acc[tq];
+                        if (fast_pv) a += acc_hi[LID] + acc_hi[128 + LID] + acc_hi[256 + LID];
                         scratch[pbase + 2 + LID] = a;
                     }
                 }
@@ -1994,5 +2047,34 @@ ACE_KERNEL(q4_gdn_step,
         }
     }
 )
+
+/* flash attention 自适应选择：优先 512 线程的 tiled 内核（M > 4 且设备支持
+ * 512 线程块时），否则用 block 自适应的 flash_split；block 按设备
+ * max_threads 夹紧到 [128, 512] 且为 128 的倍数（128/256/512）。
+ * 返回 ACE_OK 并写出 kernel 与 config；设备线程块上限 < 128 时返回错误。 */
+static inline ace_error_t q4_attention_flash_pick(ace_device_t dev, int M, int H,
+                                                  int Hkv, int nsplit,
+                                                  ace_kernel_t* kern,
+                                                  ace_launch_config_t* cfg) {
+    ace_device_props_t p;
+    if (!dev || !kern || !cfg) return ACE_ERROR_INVALID;
+    if (ace_device_props(dev, &p) != ACE_OK) return ACE_ERROR_DEVICE;
+    int block = 512;
+    if (p.max_threads > 0 && (int)p.max_threads < block) {
+        block = (int)p.max_threads;
+        if (block >= 256) block = 256;
+        else if (block >= 128) block = 128;
+        else return ACE_ERROR_NOT_SUPPORTED;
+    }
+    if (M > 4 && block >= 512) {
+        *cfg = q4_attention_tile_launch(M, H, Hkv, nsplit);
+        *kern = _ace_get_q4_attention_flash_tile();
+    } else {
+        *cfg = q4_launch((size_t)H, (size_t)((M + 3) / 4), (size_t)nsplit,
+                         (size_t)block, 1, 1);
+        *kern = _ace_get_q4_attention_flash_split();
+    }
+    return ACE_OK;
+}
 
 #endif /* ACE_QWEN4_KERNELS_H */
