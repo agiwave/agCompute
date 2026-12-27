@@ -59,7 +59,7 @@ static const char* CUDA_WAVE_PREFIX =
     "#define K_SHUFFLE_XOR_W(v, m, w) __shfl_xor_sync(0xffffffffu, (v), (m), (w))\n"
     /* 小写别名：与 CPU 后端 k_* 函数命名统一，DSL 内核可跨后端写同一份代码 */
     "#define k_wave_size() K_WAVE_SIZE\n"
-    "#define k_lane_id() ((int)(threadIdx.x) & 31)\n"
+    "#define k_lane_id() ((int)(threadIdx.x + threadIdx.y * blockDim.x + threadIdx.z * blockDim.x * blockDim.y) & 31)\n"
     "#define k_wave_active_mask() K_WAVE_ACTIVE_MASK()\n"
     "#define k_shuffle(v, lane) K_SHUFFLE(v, lane)\n"
     "#define k_shuffle_up(v, d) K_SHUFFLE_UP(v, d)\n"
