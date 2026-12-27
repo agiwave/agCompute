@@ -33,9 +33,11 @@ set_source_files_properties(
     test_device_lib.c
     test_gateway.c
     test_runtime.c
+    test_profile.c
     test_native_interop.c
     bench_qwen4.c
     bench_vec_gemv.c
+    bench_backends.c
     PROPERTIES LANGUAGE CXX
 )
 
@@ -187,6 +189,17 @@ endif()
 add_test(NAME Runtime_Test COMMAND test_runtime)
 set_tests_properties(Runtime_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
 
+# Kernel profiling callback contract test: host-side immediate records,
+# device-side async timing (graceful degradation), callback disable.
+add_executable(test_profile test_profile.c)
+if(WIN32)
+    target_link_libraries(test_profile PRIVATE ace_core ace_test)
+else()
+    target_link_libraries(test_profile PRIVATE ace_core ace_test m)
+endif()
+add_test(NAME Profile_Test COMMAND test_profile)
+set_tests_properties(Profile_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+
 # Native interop test (HIP): verify external stream/pointer wrapping and async custom launch.
 find_path(_TEST_HIP_INCLUDE hip/hip_runtime.h HINTS /opt/rocm /usr/local /usr PATH_SUFFIXES include)
 find_library(_TEST_HIP_RT amdhip64 HINTS /opt/rocm/lib /usr/local/lib /usr/lib)
@@ -220,6 +233,14 @@ else()
     target_link_libraries(bench_attention PRIVATE ace_core m)
 endif()
 
+# 跨后端逐段性能对比基准（launch/event/mem/compute/compile/gateway/cross-device）
+add_executable(bench_backends bench_backends.c)
+if(WIN32)
+    target_link_libraries(bench_backends PRIVATE ace_core)
+else()
+    target_link_libraries(bench_backends PRIVATE ace_core m)
+endif()
+
 # =============================================================================
 # Custom targets
 # =============================================================================
@@ -234,7 +255,7 @@ add_custom_target(test-all
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
     DEPENDS test_api test_memory test_kernel test_dtype test_llm_kernels test_multidevice
             test_portability test_qwen4_kernels test_mixed_dtype test_device_lib
-            test_gateway test_runtime
+            test_gateway test_runtime test_profile
     COMMENT "Running all tests..."
 )
 if(TARGET test_native_interop)
@@ -248,6 +269,7 @@ add_custom_target(test-benchmark
     COMMAND bench_qwen4
     COMMAND bench_vec_gemv
     COMMAND bench_attention
-    DEPENDS benchmark bench_gemm bench_gemv_quant bench_qwen4 bench_vec_gemv bench_attention
+    COMMAND bench_backends
+    DEPENDS benchmark bench_gemm bench_gemv_quant bench_qwen4 bench_vec_gemv bench_attention bench_backends
     COMMENT "Running benchmarks..."
 )

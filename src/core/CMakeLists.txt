@@ -8,6 +8,7 @@ add_library(ace_core SHARED
     engine_memory.c
     engine_kernel.c
     engine_runtime.c
+    engine_profile.c
     engine_cpu.c
     engine_primitives.c
     engine_device_lib.c

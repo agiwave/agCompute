@@ -221,8 +221,9 @@ static ace_error_t ocl_event_record(void* stream, void* event) {
 
     cl_event marker = NULL;
     cl_int err = CL_INVALID_VALUE;
-    /* 优先入队带 profiling 时间戳的 4B 拷贝命令；设备内部缓冲不可用时退化为 marker */
-    if (e->dev && e->dev->event_src && e->dev->event_dst) {
+    /* 禁用计时时直接入队轻量 marker；否则入队带 profiling 时间戳的 4B 拷贝命令，
+     * 设备内部缓冲不可用时退化为 marker。 */
+    if (!e->disable_timing && e->dev && e->dev->event_src && e->dev->event_dst) {
         err = clEnqueueCopyBuffer(q, e->dev->event_src, e->dev->event_dst,
                                   0, 0, 4, 0, NULL, &marker);
     }
@@ -691,8 +692,13 @@ static ace_error_t ocl_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_d
     size_t local[3] = { (size_t)cfg->block[0], (size_t)cfg->block[1],
                         (size_t)cfg->block[2] };
 
-    cl_int cerr = clEnqueueNDRangeKernel(q, k, 3, NULL, global, local, 0, NULL, NULL);
+    cl_uint dim = 3; /* 与同步路径一致 */
+
+    cl_int cerr = clEnqueueNDRangeKernel(q, k, dim, NULL, global, local, 0, NULL, NULL);
     /* Async: no clFinish. Caller must sync the stream before reading. */
+    if (cerr != CL_SUCCESS && getenv("ACE_DEBUG")) {
+        printf("[OpenCL] Async launch %s failed: %d\n", kernel_def->name, (int)cerr);
+    }
     return (cerr == CL_SUCCESS) ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 

@@ -264,15 +264,22 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
 
     ace_launch_config_t default_cfg = ace_launch_1d(1, 1);
     ace_launch_config_t* cfg = config ? config : &default_cfg;
+    ace_profile_ctx_t pc;
+    ace_profile_begin(actual_dev, kernel, NULL, dtype, cfg, stream, &pc);
+    ace_error_t err;
     if (actual_dev->backend->ops.kernel_launch_async) {
-        return actual_dev->backend->ops.kernel_launch_async(actual_dev->handle, &kernel_def,
+        err = actual_dev->backend->ops.kernel_launch_async(actual_dev->handle, &kernel_def,
                                                              cfg, processed_args, arg_sizes,
                                                              nargs, stream->handle);
+    } else if (actual_dev->backend->ops.kernel_launch) {
+        /* 后端无异步入口（例如 CPU 后端）：退化为同步启动，语义等价 */
+        err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def,
+                                                     cfg, processed_args, arg_sizes, nargs);
+    } else {
+        err = ACE_ERROR_NOT_SUPPORTED;
     }
-    /* 后端无异步入口（例如 CPU 后端）：退化为同步启动，语义等价 */
-    if (!actual_dev->backend->ops.kernel_launch) return ACE_ERROR_NOT_SUPPORTED;
-    return actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def,
-                                                  cfg, processed_args, arg_sizes, nargs);
+    ace_profile_end(&pc, err);
+    return err;
 }
 
 ace_error_t ace_buffer_wrap_native(ace_device_t dev, void* native_ptr,
@@ -351,6 +358,16 @@ static unsigned long long g_gw_native_kernels = 0;
 
 #define GW_LOCK()   do { engine_ensure_mutex(); ACE_MUTEX_LOCK(g_engine.mutex); } while (0)
 #define GW_UNLOCK() ACE_MUTEX_UNLOCK(g_engine.mutex)
+
+/* 调试开关缓存：避免每次网关启动重复调用 getenv（热路径 CRT 开销） */
+static int gw_debug_enabled(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("ACE_GATEWAY_DEBUG");
+        v = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return v;
+}
 
 #if defined(__GNUC__) || defined(__clang__)
 #define GW_LOAD_PTR(p)    __atomic_load_n(&(p), __ATOMIC_ACQUIRE)
@@ -591,25 +608,32 @@ static ace_error_t gw_launch_hot(const void* func,
                                             &cfg, processed, sizes, hot.nargs, st);
                 if (e == ACE_OK) {
                     GW_INC(g_gw_ace_kernels);
-                } else if (getenv("ACE_GATEWAY_DEBUG")) {
+                } else if (gw_debug_enabled()) {
                     fprintf(stderr, "[ACE gateway] ACE kernel launch failed: %s\n",
                             ace_error_string(e));
                 }
-            } else if (getenv("ACE_GATEWAY_DEBUG")) {
+            } else if (gw_debug_enabled()) {
                 fprintf(stderr, "[ACE gateway] hot-kernel marshalling failed\n");
             }
             /* 释放溢出路径的临时包装（仅释放包装对象，不触碰宿主原生内存/流） */
             for (int k = 0; k < n_eph_bufs; k++) ace_buffer_free(eph_bufs[k]);
             if (st_ephemeral && st) ace_stream_destroy(st);
             if (e == ACE_OK) return ACE_OK;
-        } else if (getenv("ACE_GATEWAY_DEBUG")) {
+        } else if (gw_debug_enabled()) {
             fprintf(stderr, "[ACE gateway] async launch unavailable for hot kernel\n");
         }
         /* 热算子 ACE 路径不可用（编译失败/设备未就绪）时安全回退原生内核 */
     }
 
+    char native_name[48];
+    snprintf(native_name, sizeof(native_name), "native:%p", func ? func : (const void*)0);
+    ace_profile_ctx_t pc;
+    ace_profile_begin(stream_is_ace ? ae_stream->dev : ace_gateway_device(),
+                      NULL, native_name, ACE_DTYPE_AUTO, NULL,
+                      stream_is_ace ? ae_stream : NULL, &pc);
     ace_error_t err = native ? native(func, grid, block, args, shared_mem, filter_stream)
                              : ACE_ERROR_NOT_SUPPORTED;
+    ace_profile_end(&pc, err);
     if (err == ACE_OK) GW_INC(g_gw_native_kernels);
     return err;
 }
@@ -841,7 +865,7 @@ ace_error_t ace_copy_range_staged(ace_buffer_t dst, size_t dst_offset,
     const ace_backend_ops_t* dops = &dst->dev->backend->ops;
     if (!sops->mem_read || !dops->mem_write) return ACE_ERROR_BACKEND;
 
-    unsigned char* tmp = (unsigned char*)malloc(size ? size : 1);
+    unsigned char* tmp = ace_host_staging(size);
     if (!tmp) return ACE_ERROR_MEM;
 
     ace_error_t err = ACE_OK;
@@ -873,7 +897,7 @@ ace_error_t ace_copy_range_staged(ace_buffer_t dst, size_t dst_offset,
 done:
     if (sdev_tmp && sops->mem_free) sops->mem_free(src->dev->handle, sdev_tmp);
     if (ddev_tmp && dops->mem_free) dops->mem_free(dst->dev->handle, ddev_tmp);
-    free(tmp);
+    if (size > 64u * 1024u * 1024u) free(tmp);
     return err;
 }
 

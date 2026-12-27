@@ -111,12 +111,14 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
         size_t shared_size = cfg->shared_mem ? cfg->shared_mem : (size_t)256 * 1024;
         void* shared = calloc(1, shared_size);
         if (!shared) return ACE_ERROR_MEM;
-        int bsize_i = (int)g.bsize;
         ace_error_t result = ACE_OK;
 
         /* 一次创建 bsize 个线程的常驻 team，循环遍历所有 block，
-         * 避免为每个 block 重复 fork/join OpenMP team（后者在多 block 内核上开销极大）。
-         * 每个 block 结束时插入 barrier，保证共享内存在下一个 block 前完成读写。 */
+         * 避免为每个 block 重复 fork/join OpenMP team。
+         * 注意：不能把 team 缩到硬件核数再做软件 SIMT 分批——k_reduce_sum /
+         * k_prefix_scan 等块级归约要求全部 BSIZE 个逻辑线程同时参与障碍同步，
+         * 分批会破坏结果（语义一致性优先于 CPU 端调度开销优化）。 */
+        int bsize_i = (int)g.bsize;
         int team_ok = 1;
         #pragma omp parallel num_threads(bsize_i)
         {

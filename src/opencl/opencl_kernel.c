@@ -115,26 +115,56 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
         cached = k;
     }
 
-    /* 设置参数 */
+    /* 设置参数：按值比对缓存，仅在参数变化时调用 clSetKernelArg。
+     * OpenCL 规范要求同一 cl_kernel 的设参串行化，因此用设备级锁保护
+     * 缓存与驱动调用（对齐 cuda_kernel_launch_async 的多流安全语义）。 */
+    if (n > OCL_ARG_CACHE_MAX) return ACE_ERROR_INVALID;
+    OCL_MUTEX_LOCK(d->arg_mutex);
     cl_int err = CL_SUCCESS;
-    for (int i = 0; i < n; i++) {
-        cl_int arg_err;
+    int i = 0;
+    for (; i < n; i++) {
+        unsigned char val[OCL_ARG_VALUE_MAX];
+        size_t sz;
+        const void* src;
         if (sizes[i] <= 0) {
+            /* cl_mem 句柄不可按值缓存：旧缓冲释放后运行时可能复用同一句柄地址，
+             * 缓存命中会把内核留在已释放对象上（导致写入丢失/越界）。每次都设参。 */
             ocl_buffer_t* buf = (ocl_buffer_t*)args[i];
             if (!buf || !buf->mem) {
-                return ACE_ERROR_LAUNCH;
+                err = CL_INVALID_MEM_OBJECT;
+                break;
             }
-            arg_err = clSetKernelArg(cached->kernel, i, sizeof(cl_mem), &buf->mem);
-        } else {
-            /* 根据参数大小传递正确的值 */
-            arg_err = clSetKernelArg(cached->kernel, i, sizes[i], args[i]);
+            err = clSetKernelArg(cached->kernel, i, sizeof(cl_mem), &buf->mem);
+            if (err != CL_SUCCESS) break;
+            if (i < cached->arg_count) cached->arg_sizes[i] = SIZE_MAX;
+            continue;
         }
-        if (arg_err != CL_SUCCESS) {
-            err = arg_err;
-            break;
+        sz = sizes[i];
+        if (sz > sizeof(val)) {
+            err = clSetKernelArg(cached->kernel, i, sz, args[i]);
+            if (i < cached->arg_count) cached->arg_sizes[i] = SIZE_MAX;
+            if (err != CL_SUCCESS) break;
+            continue;
         }
+        memcpy(val, args[i], sz);
+        if (i < cached->arg_count && cached->arg_sizes[i] == sz &&
+            memcmp(cached->arg_values[i], val, sz) == 0) {
+            continue;
+        }
+        err = clSetKernelArg(cached->kernel, i, sz, val);
+        if (err != CL_SUCCESS) break;
+        cached->arg_sizes[i] = sz;
+        memcpy(cached->arg_values[i], val, sz);
+        if (i >= cached->arg_count) cached->arg_count = i + 1;
     }
-    if (err != CL_SUCCESS) return ACE_ERROR_LAUNCH;
+    OCL_MUTEX_UNLOCK(d->arg_mutex);
+    if (err != CL_SUCCESS) {
+        if (getenv("ACE_DEBUG")) {
+            printf("[OpenCL] clSetKernelArg(%s, arg=%d) failed: %d\n",
+                   kernel_def->name, i, (int)err);
+        }
+        return ACE_ERROR_LAUNCH;
+    }
 
     *kernel_out = cached->kernel;
     return ACE_OK;
@@ -157,13 +187,19 @@ ace_error_t ocl_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
     size_t local[3] = { (size_t)cfg->block[0], (size_t)cfg->block[1],
                         (size_t)cfg->block[2] };
 
-    cl_int cerr = clEnqueueNDRangeKernel(d->queue, k, 3, NULL, global, local, 0, NULL, NULL);
+    cl_uint dim = 3; /* 保持 3D NDRange：GID/LID/BID 宏按 3D 展开 */
+
+    cl_int cerr = clEnqueueNDRangeKernel(d->queue, k, dim, NULL, global, local, 0, NULL, NULL);
 
     /* 同步等待内核执行完成，确保与 CUDA 后端行为一致 */
     if (cerr == CL_SUCCESS) {
         cerr = clFinish(d->queue);
     }
 
+    if (cerr != CL_SUCCESS && getenv("ACE_DEBUG")) {
+        printf("[OpenCL] Launch %s failed: clEnqueueNDRangeKernel/clFinish=%d\n",
+               kernel_def->name, (int)cerr);
+    }
     return (cerr == CL_SUCCESS) ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 

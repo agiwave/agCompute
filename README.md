@@ -111,6 +111,7 @@ ctest --output-on-failure      # 所有测试
 ctest -L Core                  # 仅核心测试
 ctest -R Runtime_Test          # 单个测试
 ./bin/benchmark                # 性能基准测试（手动运行）
+./bin/bench_backends           # 跨后端逐段性能对比（启动/带宽/算力/编译/网关）
 ```
 
 ### 测试体系
@@ -131,6 +132,7 @@ ctest -R Runtime_Test          # 单个测试
 | `Device_Lib_Test` | `ACE_DEVICE_LIB` 设备函数库复用 | 每设备 |
 | `Gateway_Test` | 统一启动网关热算子路由、原生回退与统计 | 全局 |
 | `Runtime_Test` | 跨后端运行时契约：设备属性、能力宏、流/事件生命周期、异步调用回退、原生包装所有权 | 每设备 |
+| `Profile_Test` | 内核剖析回调：宿主侧即时计时、设备侧异步计时与优雅降级、关闭零回调 | 每设备 |
 | `Native_Interop_Test` | 原生流/指针包装与自定义异步启动（HIP，条件构建） | HIP |
 
 当前环境（CPU + NVIDIA CUDA + OpenCL）已验证全部通过：
@@ -145,7 +147,11 @@ ctest -R Runtime_Test          # 单个测试
 - `Device_Lib_Test`：9/9
 - `Gateway_Test`：PASS
 - `Runtime_Test`：15/15（CPU / CUDA / OpenCL）
-- `MultiDevice_Test`：1/1
+- `Profile_Test`：9/9（CPU / CUDA / OpenCL）
+- `MultiDevice_Test`：2/2
+
+跨后端逐段性能分析与实测对比见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)；
+内核深度调优可使用 `ace_kernel_profile_set` 回调机制（见 `docs/API.md`）。
 
 ## 示例程序
 

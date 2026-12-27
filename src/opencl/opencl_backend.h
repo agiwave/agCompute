@@ -15,17 +15,38 @@
 #include <CL/cl.h>
 #include <CL/cl_ext.h>
 
+#ifdef _WIN32
+    #include <windows.h>
+    typedef CRITICAL_SECTION ocl_mutex_t;
+    #define OCL_MUTEX_INIT(m)    InitializeCriticalSection(&(m))
+    #define OCL_MUTEX_LOCK(m)    EnterCriticalSection(&(m))
+    #define OCL_MUTEX_UNLOCK(m)  LeaveCriticalSection(&(m))
+    #define OCL_MUTEX_DESTROY(m) DeleteCriticalSection(&(m))
+#else
+    #include <pthread.h>
+    typedef pthread_mutex_t ocl_mutex_t;
+    #define OCL_MUTEX_INIT(m)    pthread_mutex_init(&(m), NULL)
+    #define OCL_MUTEX_LOCK(m)    pthread_mutex_lock(&(m))
+    #define OCL_MUTEX_UNLOCK(m)  pthread_mutex_unlock(&(m))
+    #define OCL_MUTEX_DESTROY(m) pthread_mutex_destroy(&(m))
+#endif
+
 /* ============================================================================
  * Internal structures
  * ============================================================================ */
 
 #define KERNEL_CACHE_SIZE 256
+#define OCL_ARG_CACHE_MAX 32
+#define OCL_ARG_VALUE_MAX 64
 
 typedef struct ocl_kernel_s {
     int id;                /* 内核 ID */
     cl_kernel kernel;
     cl_program program;
     char* name;
+    int arg_count;         /* 已设置参数个数（缓存有效范围） */
+    size_t arg_sizes[OCL_ARG_CACHE_MAX];
+    unsigned char arg_values[OCL_ARG_CACHE_MAX][OCL_ARG_VALUE_MAX];
     struct ocl_kernel_s* next;
 } ocl_kernel_t;
 
@@ -47,6 +68,7 @@ typedef struct {
     int subgroup_size;       /* 设备最大子组宽度；无子组能力时 1 */
     cl_mem event_src;        /* 事件记录用 16B 拷贝缓冲（带 profiling） */
     cl_mem event_dst;
+    ocl_mutex_t arg_mutex;   /* clSetKernelArg + 参数缓存保护（OpenCL 要求同一 kernel 串行设参） */
     ocl_kernel_cache_t kernel_cache;
     ocl_dtype_table_t dtype_table;  /* 设备级别的类型表 */
 } ocl_device_t;

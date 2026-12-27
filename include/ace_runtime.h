@@ -150,6 +150,46 @@ ACE_API void ace_gateway_stats(unsigned long long* launches,
                                unsigned long long* native_kernels);
 
 /* ============================================================================
+ * 内核剖析回调（可选；默认关闭）
+ * ============================================================================
+ * 面向需要深度调优单个内核的调用方：注册后在每次内核启动时收到一条记录，
+ * 包含内核名、设备、dtype、grid/block、宿主侧启动耗时与（可选）设备侧执行耗时。
+ *
+ * 语义约定（跨后端一致）：
+ *   - 回调不会因为获取设备侧耗时而阻塞启动流：host_us 在启动时即时回报，
+ *     device_ms 由事件对在流执行完成后异步回报（后续启动自动轮询，或调用
+ *     ace_kernel_profile_flush() 显式排空）。
+ *   - ACE_PROFILE_DEVICE 需要后端支持计时事件；不支持时 device_ms = -1.0，
+ *     仍回报 host_us，不产生错误。
+ *   - 进程级单一回调槽；再次调用替换旧回调，cb = NULL 关闭剖析。
+ *     关闭时启动热路径只有一次指针判空。
+ *   - 覆盖 ace_kernel_invoke / ace_kernel_launch / ace_kernel_launch_async
+ *     以及网关（含回退到原生内核的启动）。
+ * ============================================================================ */
+#define ACE_PROFILE_HOST   0x1u   /* 回报宿主侧启动耗时（微秒） */
+#define ACE_PROFILE_DEVICE 0x2u   /* 附加设备侧执行耗时（毫秒），异步回报 */
+
+typedef struct ace_kernel_profile_record_s {
+    char kernel_name[64];          /* 内核名（值拷贝；原生回退为 "native:0x..."） */
+    ace_device_t device;
+    ace_dtype_t dtype;
+    size_t grid[3];
+    size_t block[3];
+    double host_us;                /* 本次启动 API 的宿主侧耗时（微秒） */
+    double device_ms;              /* 设备侧执行耗时（毫秒）；未启用/不支持为 -1.0 */
+    unsigned long long seq;        /* 单调序号 */
+    int status;                    /* ACE_OK 或启动错误码 */
+} ace_kernel_profile_record_t;
+
+typedef void (*ace_kernel_profile_cb)(const ace_kernel_profile_record_t* record,
+                                      void* user_data);
+
+ACE_API void ace_kernel_profile_set(ace_kernel_profile_cb cb, unsigned int flags,
+                                    void* user_data);
+/* 排空尚未回报的设备侧计时记录（阻塞等待事件完成，按启动顺序派发回调） */
+ACE_API void ace_kernel_profile_flush(void);
+
+/* ============================================================================
  * Event - 流间同步点
  * ============================================================================ */
 

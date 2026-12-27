@@ -123,9 +123,17 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
     ace_launch_config_t cfg = ace_launch_1d(n, 256);
+    ace_profile_ctx_t pc;
+    ace_profile_begin(actual_dev, kernel, NULL, dtype, &cfg, NULL, &pc);
     ace_error_t err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def, &cfg, processed_args, arg_sizes, nargs);
-    if (err != ACE_OK && getenv("ACE_DEBUG")) {
-        printf("[ACE] kernel_launch failed: err=%d dtype=%d\n", err, dtype);
+    ace_profile_end(&pc, err);
+    if (err != ACE_OK) {
+        static int debug_enabled = -1;
+        if (debug_enabled < 0) {
+            const char* e = getenv("ACE_DEBUG");
+            debug_enabled = (e && e[0] && e[0] != '0') ? 1 : 0;
+        }
+        if (debug_enabled) printf("[ACE] kernel_launch failed: err=%d dtype=%d\n", err, dtype);
     }
     return err;
 }
@@ -176,12 +184,17 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
     kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
     ace_launch_config_t default_cfg = ace_launch_1d(1, 1);
-    return actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def,
-                                            config ? config : &default_cfg,
-                                            processed_args, arg_sizes, nargs);
+    ace_launch_config_t* launch_cfg = config ? config : &default_cfg;
+    ace_profile_ctx_t pc;
+    ace_profile_begin(actual_dev, kernel, NULL, dtype, launch_cfg, NULL, &pc);
+    ace_error_t err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def,
+                                            launch_cfg, processed_args, arg_sizes, nargs);
+    ace_profile_end(&pc, err);
+    return err;
 }
 
 void ace_cleanup(void) {
+    ace_host_staging_release();
     /* 释放所有内核模板内存 */
     for (int i = 0; i < g_template_count; i++) {
         if (g_templates[i].name) {

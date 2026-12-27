@@ -225,10 +225,19 @@ static ace_error_t cpu_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
         return ACE_ERROR_LAUNCH;
     }
 
-    int needs_block = 0;
-    if (kernel_def->src) {
-        needs_block = (strstr(kernel_def->src, "BARRIER(") != NULL) ||
-                      (strstr(kernel_def->src, "ACE_SHARED(") != NULL);
+    /* 按内核 ID 缓存 BARRIER/ACE_SHARED 检测结果，避免每次启动做字符串扫描 */
+    static unsigned char cached_block_flag[1024];
+    int kid = kernel_def->id;
+    int needs_block;
+    if (kid > 0 && kid < 1024 && cached_block_flag[kid]) {
+        needs_block = (cached_block_flag[kid] == 1) ? 1 : 0;
+    } else {
+        needs_block = (kernel_def->src &&
+                       ((strstr(kernel_def->src, "BARRIER(") != NULL) ||
+                        (strstr(kernel_def->src, "ACE_SHARED(") != NULL))) ? 1 : 0;
+        if (kid > 0 && kid < 1024) {
+            cached_block_flag[kid] = needs_block ? 1 : 2;
+        }
     }
     cpu_dispatch_set_blocked(needs_block);
     ace_error_t err = kernel_def->cpu_launch((ace_dtype_t)kernel_def->dtype, cfg, args, sizes, n);
@@ -291,8 +300,9 @@ typedef struct {
 
 static double cpu_now_ms(void) {
 #ifdef _WIN32
-    LARGE_INTEGER freq, cnt;
-    QueryPerformanceFrequency(&freq);
+    static LARGE_INTEGER freq = { { 0, 0 } };
+    LARGE_INTEGER cnt;
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&cnt);
     if (freq.QuadPart <= 0) return 0.0;
     return (double)cnt.QuadPart * 1000.0 / (double)freq.QuadPart;

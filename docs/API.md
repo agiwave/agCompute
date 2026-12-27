@@ -273,6 +273,33 @@ ace_error_t ace_device_sync(ace_device_t dev);
 - **缓冲区包装**：`ace_buffer_wrap_native` 生成的包装对象不拥有原生内存，
   `ace_buffer_free` 只释放包装对象本身；后端不支持原生包装时返回
   `ACE_ERROR_NOT_SUPPORTED`，不会产生损坏的缓冲区。
+- **同步启动的等待范围**：`ace_kernel_launch`（同步）只等待本次启动所在的
+  默认流（CUDA `CU_STREAM_LEGACY` / HIP 默认流 / OpenCL 默认队列），不再调用
+  设备级全上下文同步，避免无谓等待同设备上的其它异步流；CUDA/HIP/OpenCL 语义一致。
+
+### 内核剖析回调（深度调优）
+
+`ace_runtime.h` 提供可选的内核调用耗时回调机制，用于定位单内核瓶颈：
+
+```c
+static void on_kernel(const ace_kernel_profile_record_t* r, void* ud) {
+    printf("%s host=%.2fus device=%.3fms status=%d\n",
+           r->kernel_name, r->host_us, r->device_ms, r->status);
+}
+ace_kernel_profile_set(on_kernel, ACE_PROFILE_HOST | ACE_PROFILE_DEVICE, NULL);
+/* ... 启动内核（同步/异步/网关路径均覆盖） ... */
+ace_stream_sync(stream);       /* 若使用异步流，先同步流 */
+ace_kernel_profile_flush();    /* 排空并按启动顺序派发尚未回报的设备侧耗时 */
+ace_kernel_profile_set(NULL, 0, NULL);  /* 关闭 */
+```
+
+- `ACE_PROFILE_HOST`：在启动 API 返回时即时回报宿主侧耗时（`host_us`）。
+- `ACE_PROFILE_DEVICE`：通过事件对记录设备侧执行耗时（`device_ms`），
+  **绝不为了取耗时而阻塞启动流**；记录在事件完成后由后续启动自动轮询或
+  `ace_kernel_profile_flush()` 排空。后端无计时事件时 `device_ms = -1.0`。
+- 默认关闭；关闭时启动热路径只有一次回调指针判空。进程级单一回调槽，
+  重复设置替换旧回调。记录中同时包含 `kernel_name` / `device` / `dtype` /
+  `grid[3]` / `block[3]` / `seq` / `status`，供自动调优与火焰图使用。
 
 ---
 

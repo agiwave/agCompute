@@ -136,15 +136,17 @@ ace_error_t ocl_device_get(int idx, void** dev) {
         return ACE_ERROR_DEVICE;
     }
 
-    /* 启用 profiling 以支持事件计时（elapsed_time）；2.0 API 失败时回退 1.x */
+    /* 默认队列不启用 profiling：部分 OpenCL 运行时（如 Intel CPU）在带
+     * CL_QUEUE_PROFILING_ENABLE 的队列上每次 clFinish 都有显著额外开销；
+     * 需要设备侧计时时使用 ace_stream_create 创建的 profiling 流与事件。 */
     {
         cl_command_queue q = NULL;
 #ifdef CL_VERSION_2_0
-        cl_queue_properties qprops[] = { CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0 };
+        cl_queue_properties qprops[] = { CL_QUEUE_PROPERTIES, 0, 0 };
         q = clCreateCommandQueueWithProperties(d->context, d->device, qprops, &err);
 #endif
         if (!q || err != CL_SUCCESS) {
-            q = clCreateCommandQueue(d->context, d->device, CL_QUEUE_PROFILING_ENABLE, &err);
+            q = clCreateCommandQueue(d->context, d->device, 0, &err);
         }
         if (err != CL_SUCCESS || !q) {
             if (q) clReleaseCommandQueue(q);
@@ -189,8 +191,9 @@ ace_error_t ocl_device_get(int idx, void** dev) {
         }
     }
 
-    /* 初始化内核缓存 */
+    /* 初始化内核缓存与设参锁 */
     memset(&d->kernel_cache, 0, sizeof(d->kernel_cache));
+    OCL_MUTEX_INIT(d->arg_mutex);
 
     *dev = d;
     return ACE_OK;
@@ -213,6 +216,7 @@ void ocl_device_release(void* dev) {
         }
         if (d->event_src) clReleaseMemObject(d->event_src);
         if (d->event_dst) clReleaseMemObject(d->event_dst);
+        OCL_MUTEX_DESTROY(d->arg_mutex);
         if (d->queue) clReleaseCommandQueue(d->queue);
         if (d->context) clReleaseContext(d->context);
         free(d);

@@ -197,8 +197,17 @@
 - `Mixed_Dtype_Test`：3/3 通过
 - `Device_Lib_Test`：9/9 通过
 - `Runtime_Test`：15/15 通过（设备属性/能力宏/事件/异步调用/原生包装 × CPU/CUDA/OpenCL）
+- `Profile_Test`：9/9 通过（内核剖析回调：宿主侧即时计时、设备侧异步计时、关闭零回调 × CPU/CUDA/OpenCL）
 - `Gateway_Test`：PASS
-- `MultiDevice_Test`：1/1 通过（CPU/CUDA/OpenCL 跨设备拷贝与内核执行）
+- `MultiDevice_Test`：2/2 通过（CPU/CUDA/OpenCL 跨设备拷贝与带偏移/2D 拷贝）
+
+### 性能对齐
+
+逐段性能分析与实测对比见 `docs/PERFORMANCE.md`；`bench_backends` 提供
+CPU/CUDA/OpenCL 的启动、事件、带宽、算力、冷编译、网关与跨设备拷贝对比矩阵。
+当前优化包括 CUDA/HIP 流级同步、OpenCL 默认队列去 profiling 与标量参数缓存、
+主机暂存缓冲复用、网关/CPU 热路径去 `getenv` 与重复扫描、Vulkan 调试输出门控，
+以及可选内核剖析回调 `ace_kernel_profile_set`。
 
 > Vulkan 后端已在当前环境构建并验证：9/9 测试通过（使用本地安装的 `libvulkan-dev` + `libshaderc-dev`；官方 apt 包同样适用）。
 

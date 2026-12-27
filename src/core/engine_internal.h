@@ -103,6 +103,28 @@ extern engine_state_t g_engine;
 extern kernel_template_t g_templates[MAX_TEMPLATES];
 extern int g_template_count;
 
+/* 内核剖析上下文（默认关闭时仅一次回调指针判空） */
+typedef struct {
+    int active;
+    double t0;
+    const char* name;
+    char name_buf[64];
+    ace_device_t dev;
+    ace_dtype_t dtype;
+    size_t grid[3];
+    size_t block[3];
+    ace_stream_t stream;
+    ace_event_t ev_start;
+    ace_event_t ev_end;
+    unsigned long long seq;
+} ace_profile_ctx_t;
+
+double ace_host_now_us(void);
+void ace_profile_begin(ace_device_t dev, ace_kernel_t kernel, const char* name_override,
+                       ace_dtype_t dtype, const ace_launch_config_t* cfg,
+                       ace_stream_t stream, ace_profile_ctx_t* ctx);
+void ace_profile_end(ace_profile_ctx_t* ctx, ace_error_t status);
+
 /* 2D 区间边界校验（防溢出）：[offset, offset + (height-1)*pitch + width) 落在 size 内。
  * height/width 为 0 时只要求 offset 不越界。 */
 static inline int ace_2d_bounds_ok(size_t buf_size, size_t offset, size_t pitch,
@@ -126,6 +148,9 @@ void engine_ensure_mutex(void);
 ace_error_t ace_copy_range_staged(ace_buffer_t dst, size_t dst_offset,
                                   ace_buffer_t src, size_t src_offset,
                                   size_t size);
+/* 主机暂存缓冲复用（线程局部，避免每次跨设备拷贝 malloc/free） */
+unsigned char* ace_host_staging(size_t bytes);
+void ace_host_staging_release(void);
 void engine_load_backend(const char* path);
 void engine_scan_dir(const char* dir);
 void engine_auto_init(void);

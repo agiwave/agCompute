@@ -260,9 +260,10 @@ ace_error_t hip_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
     ace_error_t err = hip_launch_kernel_internal(d, kernel_def, cfg, args, sizes, n, 0);
     if (err != ACE_OK) return err;
 
-    err = hipDeviceSynchronize();
+    /* 同步启动仅等待默认流，避免无谓等待其它异步流；与 CUDA/OpenCL 对齐。 */
+    err = hipStreamSynchronize((hipStream_t)0);
     if (err != hipSuccess) {
-        printf("[HIP] hipDeviceSynchronize failed: %s\n", hipGetErrorString(err));
+        printf("[HIP] hipStreamSynchronize(default) failed: %s\n", hipGetErrorString(err));
         return ACE_ERROR_LAUNCH;
     }
     return ACE_OK;

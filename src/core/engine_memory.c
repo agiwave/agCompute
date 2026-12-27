@@ -6,6 +6,37 @@
 
 #include <stdlib.h>
 
+#if defined(_MSC_VER)
+#define ACE_STG_THREAD_LOCAL __declspec(thread)
+#else
+#define ACE_STG_THREAD_LOCAL __thread
+#endif
+#define ACE_STG_MAX_KEEP (64u * 1024u * 1024u)
+
+static ACE_STG_THREAD_LOCAL unsigned char* g_host_staging = NULL;
+static ACE_STG_THREAD_LOCAL size_t g_host_staging_cap = 0;
+
+unsigned char* ace_host_staging(size_t bytes) {
+    if (bytes == 0) bytes = 1;
+    if (bytes > ACE_STG_MAX_KEEP) {
+        /* 超大拷贝不常驻，直接一次性分配 */
+        return (unsigned char*)malloc(bytes);
+    }
+    if (bytes > g_host_staging_cap) {
+        unsigned char* nb = (unsigned char*)realloc(g_host_staging, bytes);
+        if (!nb) return NULL;
+        g_host_staging = nb;
+        g_host_staging_cap = bytes;
+    }
+    return g_host_staging;
+}
+
+void ace_host_staging_release(void) {
+    free(g_host_staging);
+    g_host_staging = NULL;
+    g_host_staging_cap = 0;
+}
+
 ace_error_t ace_buffer_alloc(ace_device_t dev, size_t size, ace_buffer_t* buf) {
     if (!dev || !buf) return ACE_ERROR_INVALID;
 
@@ -71,14 +102,14 @@ ace_error_t ace_buffer_copy(ace_buffer_t dst, ace_buffer_t src, size_t size) {
         return ACE_ERROR_BACKEND;
     }
 
-    unsigned char* tmp = (unsigned char*)malloc(size);
+    unsigned char* tmp = ace_host_staging(size);
     if (!tmp) return ACE_ERROR_MEM;
 
     ace_error_t err = src->dev->backend->ops.mem_read(src->dev->handle, tmp, src->ptr, size);
     if (err == ACE_OK) {
         err = dst->dev->backend->ops.mem_write(dst->dev->handle, dst->ptr, tmp, size);
     }
-    free(tmp);
+    if (size > ACE_STG_MAX_KEEP) free(tmp);
     return err;
 }
 

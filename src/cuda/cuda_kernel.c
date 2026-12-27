@@ -169,7 +169,9 @@ ace_error_t cuda_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
                                 ace_launch_config_t* cfg, void** args, size_t* sizes, int n) {
     ace_error_t err = cuda_kernel_launch_async(dev, kernel_def, cfg, args, sizes, n, NULL);
     if (err != ACE_OK) return err;
-    return cuCtxSynchronize() == CUDA_SUCCESS ? ACE_OK : ACE_ERROR_LAUNCH;
+    /* 同步启动仅等待默认流（与本次启动所在流一致），避免 cuCtxSynchronize
+     * 无谓等待同上下文其它异步流；与 HIP/OpenCL 的流级同步语义对齐。 */
+    return cuStreamSynchronize(CU_STREAM_LEGACY) == CUDA_SUCCESS ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
 ace_error_t cuda_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_def,
