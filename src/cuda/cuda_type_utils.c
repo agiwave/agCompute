@@ -231,8 +231,6 @@ char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char
     snprintf(out, total_len,
         "%s"
         "%s\n%s\n%s\n"
-        "static __device__ inline void* __ace_cuda_builtin_memcpy(void* dst, const void* src, unsigned long long n) { unsigned char* d = (unsigned char*)dst; const unsigned char* s = (const unsigned char*)src; for (unsigned long long i = 0; i < n; ++i) d[i] = s[i]; return dst; }\n"
-        "#define __builtin_memcpy __ace_cuda_builtin_memcpy\n"
         "#define T %s\n"
         "#define T2 %s\n"
         "#define GID_X ((int)(blockIdx.x * blockDim.x + threadIdx.x))\n"
