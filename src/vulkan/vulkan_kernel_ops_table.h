@@ -36,7 +36,7 @@ typedef struct {
 /**
  * @brief 获取内核操作表
  */
-// const kernel_op_t* get_kernel_ops_table(void);
+const kernel_op_t* get_kernel_ops_table(void);
 
 /**
  * @brief 根据名称查找内核操作

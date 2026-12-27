@@ -1640,6 +1640,41 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
         body
     );
 
+    /* 按表驱动注入内核用到的 kadd/ksub/... 操作实现（置于 void main() 之前） */
+    {
+        char* main_pos = strstr(out, "void main()");
+        const kernel_op_t* ops = get_kernel_ops_table();
+        if (main_pos && ops) {
+            for (int oi = 0; ops[oi].name; oi++) {
+                const char* nm = ops[oi].name;
+                const char* hit = strstr(src, nm);
+                int used_op = 0;
+                while (hit) {
+                    const char* hp = hit;
+                    size_t nl = strlen(nm);
+                    if ((hp == src || !(isalnum((unsigned char)hp[-1]) || hp[-1] == '_')) &&
+                        !(isalnum((unsigned char)hp[nl]) || hp[nl] == '_')) { used_op = 1; break; }
+                    hit = strstr(hit + 1, nm);
+                }
+                if (!used_op || !ops[oi].inject) continue;
+                char ibuf[512];
+                int ilen = ops[oi].inject(ibuf, type);
+                if (ilen <= 0) continue;
+                size_t prefix = (size_t)(main_pos - out);
+                size_t old_len = strlen(out);
+                char* tmp = (char*)malloc(old_len + (size_t)ilen + 2);
+                if (!tmp) break;
+                memcpy(tmp, out, prefix);
+                memcpy(tmp + prefix, ibuf, (size_t)ilen);
+                tmp[prefix + (size_t)ilen] = '\n';
+                strcpy(tmp + prefix + (size_t)ilen + 1, main_pos);
+                free(out);
+                out = tmp;
+                main_pos = out + prefix + (size_t)ilen + 1;
+            }
+        }
+    }
+
     free(body);
     free(devlib);
     if (glsl_helpers) free(glsl_helpers);
