@@ -128,8 +128,41 @@ static ace_error_t create_pipeline_for_block(vk_device_internal_t* d, vk_cached_
     return ACE_OK;
 }
 
+/* 将非 buffer 标量/结构体参数按 GLSL push constant 对齐规则打包。
+ * sizes[i] > 0 表示按值传入的参数，长度由宿主给出（支持结构体）；sizes[i] == 0 为 buffer。 */
+static size_t vk_pack_scalar_args(void** args, const size_t* sizes, int n, int max_scalars,
+                                  uint8_t* out, size_t out_cap) {
+    size_t used = 0;
+    int scalar_idx = 0;
+    for (int i = 0; i < n && scalar_idx < max_scalars; i++) {
+        if (sizes[i] <= 0) continue;
+        size_t sz = sizes[i];
+        size_t align = (sz > 4 && (sz % 8) == 0) ? 8 : 4;
+        used = (used + align - 1) & ~(align - 1);
+        size_t copy = sz;
+        if (copy == 2) copy = 2;
+        if (copy <= 4 && copy < 4) {
+            if (out && used + 4 <= out_cap) {
+                memset(out + used, 0, 4);
+                memcpy(out + used, args[i], copy);
+            }
+            used += 4;
+        } else {
+            if (out && used + copy <= out_cap)
+                memcpy(out + used, args[i], copy);
+            used += copy;
+            size_t pad = (used + 3) & ~(size_t)3;
+            if (out && pad <= out_cap && pad > used) memset(out + used, 0, pad - used);
+            used = pad;
+        }
+        scalar_idx++;
+    }
+    return used;
+}
+
 static ace_error_t create_pipeline(vk_device_internal_t* d, ace_kernel_def_t* kernel_def,
-                                    int* n_buffers, int* n_scalars, const uint32_t block[3]) {
+                                    int* n_buffers, int* n_scalars, const uint32_t block[3],
+                                    void** args, const size_t* sizes, int n_args) {
     if (d->kernel_count >= MAX_CACHED_KERNELS) return ACE_ERROR_COMPILE;
 
     vk_cached_kernel_t* k = &d->kernels[d->kernel_count];
@@ -243,39 +276,8 @@ static ace_error_t create_pipeline(vk_device_internal_t* d, ace_kernel_def_t* ke
         /* 计算 push constants 大小，考虑 8 字节对齐
          * 第一个参数总是 int (4 字节)，后续参数根据 GLSL 类型确定大小
          */
-        size_t total_size = 0;
-        for (int i = 0; i < *n_scalars; i++) {
-            int param_size = 4;  /* 默认 4 字节 */
-            if (i == 0) {
-                /* 第一个参数是 int */
-                param_size = 4;
-            } else {
-                /* 后续参数根据 dtype 确定大小 */
-                if (kernel_def->dtype == ACE_DTYPE_FLOAT64 ||
-                    kernel_def->dtype == ACE_DTYPE_INT64) {
-                    param_size = 8;
-                } else if (kernel_def->dtype == ACE_DTYPE_FLOAT16 ||
-                           kernel_def->dtype == ACE_DTYPE_BFLOAT16 ||
-                           kernel_def->dtype == ACE_DTYPE_INT8 ||
-                           kernel_def->dtype == ACE_DTYPE_UINT8) {
-                    param_size = 2;
-                } else {
-                    param_size = 4;
-                }
-            }
-
-            /* 对齐处理 */
-            if (param_size == 8) {
-                total_size = (total_size + 7) & ~7;  /* 8 字节对齐 */
-                total_size += 8;
-            } else if (param_size == 2) {
-                total_size = (total_size + 3) & ~3;  /* 4 字节对齐 */
-                total_size += 4;
-            } else {
-                total_size += 4;
-            }
-        }
-        pc_range.size = total_size;
+        size_t total_size = vk_pack_scalar_args(args, sizes, n_args, *n_scalars, NULL, 0);
+        pc_range.size = (uint32_t)total_size;
         pl_info.pushConstantRangeCount = 1;
         pl_info.pPushConstantRanges = &pc_range;
     }
@@ -393,7 +395,7 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
 
     if (!k) {
         int n_buffers = 0, n_scalars = 0;
-        ace_error_t err = create_pipeline(d, kernel_def, &n_buffers, &n_scalars, block);
+        ace_error_t err = create_pipeline(d, kernel_def, &n_buffers, &n_scalars, block, args, sizes, n);
         if (err != ACE_OK) return err;
         k = &d->kernels[d->kernel_count - 1];
     } else {
@@ -435,27 +437,7 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
     /* Pack scalar args into push_data (same layout as create_pipeline's
      * push-constant size computation: 8B align for 8B params, 4B align
      * for 2B params padded to 4). */
-    size_t push_size = 0;
-    int scalar_idx = 0;
-    for (int i = 0; i < n && scalar_idx < k->n_scalars; i++) {
-        if (sizes[i] > 0) {
-            int param_size = (int)sizes[i];
-            if (param_size == 8) {
-                push_size = (push_size + 7) & ~(size_t)7;
-                memcpy(&push_data[push_size], args[i], 8);
-                push_size += 8;
-            } else if (param_size == 2) {
-                push_size = (push_size + 3) & ~(size_t)3;
-                memcpy(&push_data[push_size], args[i], 2);
-                memset(&push_data[push_size + 2], 0, 2);
-                push_size += 4;
-            } else {
-                memcpy(&push_data[push_size], args[i], 4);
-                push_size += 4;
-            }
-            scalar_idx++;
-        }
-    }
+    size_t push_size = vk_pack_scalar_args(args, sizes, n, k->n_scalars, push_data, 256);
 
     *k_out = k;
     *push_size_out = push_size;

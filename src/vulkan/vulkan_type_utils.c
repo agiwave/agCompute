@@ -1049,6 +1049,152 @@ static char* vk_strip_loop_annotations(const char* src) {
     return out;
 }
 
+
+/* 去除 C 浮点字面量后缀 f/F，同时把整数形式的 1f 规范成 1.0。 */
+static void vk_rewrite_float_suffix(char* s) {
+    if (!s) return;
+    char* r = s;
+    char* w = s;
+    while (*r) {
+        if (isdigit((unsigned char)*r) && (r == s || !(isalnum((unsigned char)r[-1]) || r[-1] == '_' || r[-1] == '.'))) {
+            const char* start = r;
+            int has_frac = 0;
+            while (isdigit((unsigned char)*r)) r++;
+            if (*r == '.') { has_frac = 1; r++; while (isdigit((unsigned char)*r)) r++; }
+            if (*r == 'e' || *r == 'E') {
+                const char* save = r;
+                r++;
+                if (*r == '+' || *r == '-') r++;
+                if (isdigit((unsigned char)*r)) { has_frac = 1; while (isdigit((unsigned char)*r)) r++; }
+                else r = save;
+            }
+            if (*r == 'f' || *r == 'F') {
+                size_t n = (size_t)(r - start);
+                memcpy(w, start, n); w += n;
+                if (!has_frac) { *w++ = '.'; *w++ = '0'; }
+                r++;
+                continue;
+            }
+            size_t n = (size_t)(r - start);
+            memcpy(w, start, n); w += n;
+            continue;
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+}
+
+static int vk_is_scalar_c_type(const char* t) {
+    static const char* names[] = {"T","T2","float","double","int","uint","bool",
+        "int8_t","uint8_t","int16_t","uint16_t","int64_t","uint64_t","float16_t"};
+    for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); i++)
+        if (!strcmp(t, names[i])) return 1;
+    return 0;
+}
+
+static void vk_map_struct_field_type(const char* typ, char* out, size_t cap) {
+    char tmp[96];
+    size_t w = 0;
+    for (const char* p = typ; *p && w + 1 < sizeof(tmp); p++)
+        if (!isspace((unsigned char)*p)) tmp[w++] = *p;
+    tmp[w] = '\0';
+    if (!strcmp(tmp, "unsignedint")) snprintf(out, cap, "uint");
+    else if (!strcmp(tmp, "unsignedshort")) snprintf(out, cap, "uint16_t");
+    else if (!strcmp(tmp, "unsignedchar")) snprintf(out, cap, "uint8_t");
+    else if (!strcmp(tmp, "signedchar")) snprintf(out, cap, "int8_t");
+    else if (!strcmp(tmp, "signedint") || !strcmp(tmp, "int32_t")) snprintf(out, cap, "int");
+    else if (!strcmp(tmp, "uint32_t")) snprintf(out, cap, "uint");
+    else if (vk_is_scalar_c_type(tmp)) snprintf(out, cap, "%s", tmp);
+    else if (tmp[0]) snprintf(out, cap, "%s", tmp);
+    else snprintf(out, cap, "int");
+}
+
+/* 把设备库中的 typedef struct { ... } name; 转成 GLSL struct 定义，并记录结构体名。 */
+static void vk_translate_devlib_structs(const char* src, char* out, size_t cap,
+                                        char struct_names[][64], int* n_structs, int max_structs) {
+    out[0] = '\0';
+    if (!src) return;
+    ace_src_func_t funcs[64];
+    int nf = ace_split_functions(src, funcs, 64);
+    size_t used = 0;
+    for (int i = 0; i < nf; i++) {
+        if (funcs[i].name[0]) continue;
+        const char* b = funcs[i].start;
+        const char* e = funcs[i].end;
+        const char* ts = strstr(b, "typedef");
+        if (!ts || ts >= e) continue;
+        const char* lb = strchr(ts, '{');
+        const char* rb = lb ? strchr(lb, '}') : NULL;
+        if (!lb || !rb || rb >= e) continue;
+        const char* semi = strchr(rb, ';');
+        if (!semi || semi >= e) continue;
+        const char* ne = semi;
+        while (ne > rb + 1 && isspace((unsigned char)ne[-1])) ne--;
+        const char* ns = ne;
+        while (ns > rb + 1 && (isalnum((unsigned char)ns[-1]) || ns[-1] == '_')) ns--;
+        if (ns == ne) continue;
+        char alias[64]; size_t al = (size_t)(ne - ns);
+        if (al >= sizeof(alias)) al = sizeof(alias) - 1;
+        memcpy(alias, ns, al); alias[al] = '\0';
+        if (*n_structs < max_structs) snprintf(struct_names[(*n_structs)++], 64, "%s", alias);
+        used += (size_t)snprintf(out + used, cap - used, "struct %s {\n", alias);
+        const char* f = lb + 1;
+        while (f < rb && used + 128 < cap) {
+            const char* fe = f;
+            while (fe < rb && *fe != ';') fe++;
+            if (fe == f) { f++; continue; }
+            const char* e2 = fe;
+            while (e2 > f && isspace((unsigned char)e2[-1])) e2--;
+            const char* ns2 = e2;
+            while (ns2 > f && (isalnum((unsigned char)ns2[-1]) || ns2[-1] == '_')) ns2--;
+            if (ns2 < e2) {
+                char fname[64]; size_t fl = (size_t)(e2 - ns2);
+                if (fl >= sizeof(fname)) fl = sizeof(fname) - 1;
+                memcpy(fname, ns2, fl); fname[fl] = '\0';
+                if (ns2 <= f || memchr(f, '*', (size_t)(ns2 - f)) != NULL) { f = (fe < rb) ? fe + 1 : fe; continue; }
+                char ftype[96]; size_t tl = 0;
+                for (const char* q = f; q < ns2 && tl + 1 < sizeof(ftype); q++)
+                    if (!isspace((unsigned char)*q)) ftype[tl++] = *q;
+                ftype[tl] = '\0';
+                char gtype[64];
+                vk_map_struct_field_type(ftype, gtype, sizeof(gtype));
+                used += (size_t)snprintf(out + used, cap - used, "  %s %s;\n", gtype, fname);
+            }
+            f = (fe < rb) ? fe + 1 : fe;
+        }
+        used += (size_t)snprintf(out + used, cap - used, "};\n");
+    }
+}
+
+/* 设备库 -> GLSL：类型声明转 GLSL struct，标量 helper 函数复用多函数翻译逻辑。 */
+static char* vk_translate_device_lib(const char* raw, char struct_names[][64], int* n_structs) {
+    size_t sc = strlen(raw) + 4096;
+    char* structs = (char*)malloc(sc);
+    if (!structs) return NULL;
+    vk_translate_devlib_structs(raw, structs, sc, struct_names, n_structs, 16);
+    size_t clen = strlen(raw) + 128;
+    char* combined = (char*)malloc(clen);
+    if (!combined) { free(structs); return NULL; }
+    snprintf(combined, clen, "%s\nvoid __ace_devlib_entry(void) {}\n", raw);
+    char* entry = NULL;
+    char* helpers = NULL;
+    if (vk_split_and_translate_helpers(combined, "__ace_devlib_entry", &entry, &helpers) && helpers) {
+        vk_rewrite_float_suffix(helpers);
+    } else {
+        free(helpers);
+        helpers = strdup("");
+    }
+    free(entry);
+    free(combined);
+    size_t total = strlen(structs) + strlen(helpers) + 2;
+    char* out = (char*)malloc(total);
+    if (!out) { free(structs); free(helpers); return NULL; }
+    snprintf(out, total, "%s%s", structs, helpers);
+    free(structs);
+    free(helpers);
+    return out;
+}
+
 char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, const char* src,
                            ace_dtype_t dtype, ace_dtype_t dtype2, int* n_buffers, int* n_scalars) {
     (void)name;
@@ -1065,6 +1211,24 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     } else {
         entry_src = NULL;
         glsl_helpers = NULL;
+    }
+
+    /* 设备库：类型声明转 GLSL struct，标量函数转 GLSL 函数（须早于参数解析以识别结构体参数） */
+    char struct_names[16][64];
+    int n_structs = 0;
+    char* devlib = NULL;
+    {
+        size_t devlib_cap = ace_device_lib_size(NULL) + 64;
+        char* devlib_raw = (char*)malloc(devlib_cap);
+        if (devlib_raw) {
+            ace_device_lib_emit(NULL, devlib_raw, devlib_cap);
+            char* devlib_clean = vk_strip_loop_annotations(devlib_raw);
+            const char* devlib_in = devlib_clean ? devlib_clean : devlib_raw;
+            devlib = vk_translate_device_lib(devlib_in, struct_names, &n_structs);
+            free(devlib_clean);
+            free(devlib_raw);
+        }
+        if (!devlib) devlib = strdup("");
     }
 
     /* 解析函数体 */
@@ -1130,7 +1294,15 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
             }
             typ[tl] = '\0';
             if (strncmp(typ, "const", 5) == 0) memmove(typ, typ + 5, strlen(typ + 5) + 1);
-            vk_map_glsl_type(typ, param->glsl_type, sizeof(param->glsl_type));
+            int is_struct = 0;
+            for (int si = 0; si < n_structs; si++) {
+                if (!strcmp(typ, struct_names[si])) {
+                    snprintf(param->glsl_type, sizeof(param->glsl_type), "%s", typ);
+                    is_struct = 1;
+                    break;
+                }
+            }
+            if (!is_struct) vk_map_glsl_type(typ, param->glsl_type, sizeof(param->glsl_type));
 
             param->is_buffer = is_ptr;
             if (is_ptr) (*n_buffers)++; else (*n_scalars)++;
@@ -1342,16 +1514,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
         }
     }
 
-    /* 全局设备函数库的公共 helper（GLSL 函数为普通定义，无需限定符） */
-    size_t devlib_cap = ace_device_lib_size(NULL) + 64;
-    char* devlib_raw = (char*)malloc(devlib_cap);
-    if (!devlib_raw) { free(clean_src); return NULL; }
-    ace_device_lib_emit(NULL, devlib_raw, devlib_cap);
-    char* devlib_clean = vk_strip_loop_annotations(devlib_raw);
-    const char* devlib_in = devlib_clean ? devlib_clean : devlib_raw;
-    char* devlib_tmp = rewrite_c_int_types(devlib_in);
-    char* devlib_c = rewrite_c_casts(devlib_tmp ? devlib_tmp : devlib_in);
-    const char* devlib = devlib_c ? devlib_c : (devlib_tmp ? devlib_tmp : devlib_in);
+    /* 全局设备函数库的公共 helper（已在上方翻译为 GLSL） */
     const char* helpers_glsl = glsl_helpers ? glsl_helpers : "";
 
     /* 设备能力编译宏：动态编译时注入实际设备资源上限，供内核按设备特化 */
@@ -1478,10 +1641,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     );
 
     free(body);
-    free(devlib_c);
-    free(devlib_tmp);
-    free(devlib_clean);
-    free(devlib_raw);
+    free(devlib);
     if (glsl_helpers) free(glsl_helpers);
     if (entry_src) free(entry_src);
     free(clean_src);
