@@ -432,6 +432,9 @@ ACE_API unsigned short ace_cpu_f32_to_bf16(float f);
 ACE_API int ace_cpu_dot4_i8(int a, int b, int c);
 ACE_API float ace_cpu_fma(float a, float b, float c);
 ACE_API void ace_cpu_threadfence(void);
+ACE_API unsigned long long ace_cpu_clock_ns(void);
+ACE_API void ace_cpu_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,
+                                      const unsigned int* b, int ldb);
 ACE_API int ace_cpu_atomic_add_i32(int* p, int v);
 ACE_API long long ace_cpu_atomic_add_i64(long long* p, long long v);
 ACE_API float ace_cpu_atomic_add_f32(float* p, float v);
@@ -489,6 +492,7 @@ inline unsigned int atomic_and(unsigned int* p, unsigned int v) { return (unsign
 inline int atomic_xor(int* p, int v) { return ace_cpu_atomic_xor_i32(p, v); }
 inline unsigned int atomic_xor(unsigned int* p, unsigned int v) { return (unsigned int)ace_cpu_atomic_xor_i32((int*)p, (int)v); }
 inline int k_wave_size() { return 1; }
+inline int k_lane_id() { return 0; }
 inline int k_wave_active_mask() { return 1; }
 template<typename X> inline X k_shuffle(X v, int) { return v; }
 template<typename X> inline X k_shuffle_up(X v, int) { return v; }
@@ -537,6 +541,9 @@ inline float k_f16x2_dot(unsigned int h2a, unsigned int h2b, float c) {
     k_f16x2_to_f32(h2a, a0, a1);
     k_f16x2_to_f32(h2b, b0, b1);
     return c + a0 * b0 + a1 * b1; }
+inline void k_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,
+                               const unsigned int* b, int ldb) {
+    ace_cpu_mma_f16_16x32x16(d, a, lda, b, ldb); }
 inline void k_bf16x2_to_f32(unsigned int h2, float& a, float& b) {
     a = ace_cpu_bf16_to_f32((unsigned short)(h2 & 0xFFFFu));
     b = ace_cpu_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
@@ -553,6 +560,7 @@ template<typename X> inline X k_warp_reduce_min(X v) { return v; }
 inline void k_syncwarp() {}
 inline void k_threadfence() { ace_cpu_threadfence(); }
 inline void k_threadfence_system() { ace_cpu_threadfence(); }
+inline unsigned long long k_clock_ns() { return ace_cpu_clock_ns(); }
 template<typename X> inline void k_reduce_sum(X v, X* work) {
     ace_cpu_block_reduce((const void*)&v, (void*)work, LID, BSIZE, sizeof(X),
         [](void* a, const void* b) { *(X*)a = *(X*)a + *(const X*)b; }); }
@@ -639,6 +647,7 @@ extern "C" {
     static unsigned int atomic_xor(unsigned int* p, unsigned int v) { return (unsigned int)ace_cpu_atomic_xor_i32((int*)p, (int)v); } \
     /* ---- warp/subgroup 原语（CPU 语义：单线程模拟，shuffle 返回自身，ballot 仅本 lane 位） ---- */ \
     static int k_wave_size() { return 1; } \
+    static int k_lane_id() { return 0; } \
     static int k_wave_active_mask() { return 1; } \
     template<typename X> static X k_shuffle(X v, int lane) { (void)lane; return v; } \
     template<typename X> static X k_shuffle_up(X v, int delta) { (void)delta; return v; } \
@@ -691,6 +700,9 @@ extern "C" {
         k_f16x2_to_f32(h2a, a0, a1); \
         k_f16x2_to_f32(h2b, b0, b1); \
         return c + a0 * b0 + a1 * b1; } \
+    static void k_mma_f16_16x32x16(float* d, const unsigned int* a, int lda, \
+                                   const unsigned int* b, int ldb) { \
+        ace_cpu_mma_f16_16x32x16(d, a, lda, b, ldb); } \
     static void k_bf16x2_to_f32(unsigned int h2, float& a, float& b) { \
         a = ace_cpu_bf16_to_f32((unsigned short)(h2 & 0xFFFFu)); \
         b = ace_cpu_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); } \
@@ -710,6 +722,7 @@ extern "C" {
     static void k_syncwarp() {} \
     static void k_threadfence() { ace_cpu_threadfence(); } \
     static void k_threadfence_system() { ace_cpu_threadfence(); } \
+    static unsigned long long k_clock_ns() { return ace_cpu_clock_ns(); } \
     /* ---- 块级语义化归约/扫描（五端统一；由 ace_core 内置实现，头文件仅薄转发） ---- \
      * 使用端只需 ACE_SHARED(T, work, N) 声明工作区（N >= BSIZE）后调用本函数； \
      * 结果写入 work[0]（归约）或 work[LID]（扫描），对所有线程可见。 \
@@ -1080,6 +1093,9 @@ ACE_API unsigned short ace_cpu_f32_to_bf16(float f);
 ACE_API int ace_cpu_dot4_i8(int a, int b, int c);
 ACE_API float ace_cpu_fma(float a, float b, float c);
 ACE_API void ace_cpu_threadfence(void);
+ACE_API unsigned long long ace_cpu_clock_ns(void);
+ACE_API void ace_cpu_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,
+                                      const unsigned int* b, int ldb);
 
 /* CPU 原子原语（由 ace_core 内置实现，头文件仅薄转发；CPU 后端 OpenMP 并行路径下真并发安全）。
  * 命名带位宽后缀以避免 C 链接重载；与 GPU 后端 JIT 注入的 atomic_* 语义一致。 */

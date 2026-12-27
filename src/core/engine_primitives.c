@@ -18,6 +18,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <time.h>
 #if defined(_MSC_VER)
   #include <windows.h>   /* MemoryBarrier() */
 #endif
@@ -282,6 +283,61 @@ void ace_cpu_threadfence(void) {
 #else
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
+}
+
+/* 单调时钟（ns）：与 GPU 后端注入的 k_clock_ns 语义对齐，供 profiling 使用。
+ * CUDA 读取 %globaltimer（ns），HIP 读取 wall_clock64() 并按架构 TSC 频率换算，
+ * 无设备侧时钟的后端（OpenCL/Vulkan）降级返回 0。 */
+unsigned long long ace_cpu_clock_ns(void) {
+#if defined(_MSC_VER)
+    LARGE_INTEGER qpc, freq;
+    QueryPerformanceCounter(&qpc);
+    QueryPerformanceFrequency(&freq);
+    return (unsigned long long)(qpc.QuadPart * 1000000000ull / freq.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec;
+#endif
+}
+
+/* 16x32x16 packed FP16 矩阵 tile：D[16x32] += A[16x16] * B[32x16]^T。
+ * A/B 为行主序 half2（行步长分别为 lda/ldb），d 为当前 lane 持有的 16 个 FP32
+ * 累加器，按 mma.m16n8 C 片段布局排布：d[j*4+q]，j=0..3 对应列块 [j*8,j*8+8)，
+ * q=0..3 对应行 group/group+8、列 tid*2/+1。
+ * GPU 侧使用 k_lane_id() 取得设备提供的 lane 编号来分发片段；CPU 后端
+ * k_wave_size()==1、k_lane_id() 恒为 0，故本实现即 lane=0 的可移植标量参考语义
+ * （与 GPU 回退路径的 C 级 `c + a0*b0 + a1*b1` 累加次序一致；不同后端硬件
+ * 加速路径的舍入细节由各自指令决定，详见 docs/API.md）。 */
+void ace_cpu_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,
+                              const unsigned int* b, int ldb) {
+    const unsigned int* ar0 = a;
+    const unsigned int* ar1 = a + 8 * lda;
+    for (int j = 0; j < 4; ++j) {
+        const unsigned int* bc0 = b + (j * 8) * ldb;
+        const unsigned int* bc1 = b + (j * 8 + 1) * ldb;
+        float d0 = d[j * 4 + 0], d1 = d[j * 4 + 1];
+        float d2 = d[j * 4 + 2], d3 = d[j * 4 + 3];
+        for (int p = 0; p < 8; ++p) {
+            const unsigned int av0 = ar0[p], av1 = ar1[p];
+            const unsigned int bv0 = bc0[p], bv1 = bc1[p];
+            float a00, a01, a10, a11, b00, b01, b10, b11;
+            a00 = ace_cpu_f16_to_f32((unsigned short)(av0 & 0xFFFFu));
+            a01 = ace_cpu_f16_to_f32((unsigned short)(av0 >> 16));
+            a10 = ace_cpu_f16_to_f32((unsigned short)(av1 & 0xFFFFu));
+            a11 = ace_cpu_f16_to_f32((unsigned short)(av1 >> 16));
+            b00 = ace_cpu_f16_to_f32((unsigned short)(bv0 & 0xFFFFu));
+            b01 = ace_cpu_f16_to_f32((unsigned short)(bv0 >> 16));
+            b10 = ace_cpu_f16_to_f32((unsigned short)(bv1 & 0xFFFFu));
+            b11 = ace_cpu_f16_to_f32((unsigned short)(bv1 >> 16));
+            d0 = (d0 + a00 * b00) + a01 * b01;
+            d1 = (d1 + a00 * b10) + a01 * b11;
+            d2 = (d2 + a10 * b00) + a11 * b01;
+            d3 = (d3 + a10 * b10) + a11 * b11;
+        }
+        d[j * 4 + 0] = d0; d[j * 4 + 1] = d1;
+        d[j * 4 + 2] = d2; d[j * 4 + 3] = d3;
+    }
 }
 
 /* ---------- 块级集合原语骨架（归约 / 前缀扫描） ----------

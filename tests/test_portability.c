@@ -11,6 +11,8 @@
  *  - 固定宽度 subgroup 原语：k_subgroup_reduce_sum/max/min 与 k_shuffle_down_w
  *    （在 wave64 上显式 32-lane 子组语义；wave<32 后端按单 lane 恒等退化）
  *  - 内存写可见性屏障：k_threadfence / k_threadfence_system（五端可编译并执行）
+ *  - 设备提供的 lane 编号与单调时钟：k_lane_id / k_clock_ns
+ *  - 16x32x16 packed FP16 矩阵 tile：k_mma_f16_16x32x16（按设备报告的实际 lane 校验片段）
  *
  * 大网格原子用例（n=100000）超过 CPU 后端 OpenMP 并行阈值，用于捕获
  * “非原子读改写”导致的丢失更新；所有后端都必须在并行规模下给出正确累加和。
@@ -271,6 +273,45 @@ ACE_KERNEL(port_f16_to_f32,
     void port_f16_to_f32(int n, int* in, float* out) {
         int i = GID;
         if (i < n) out[i] = k_f16_to_f32((unsigned short)in[i]);
+    }
+)
+
+/* 设备提供的 lane 编号探针：校验 k_lane_id() 在所有后端均可编译执行，
+ * 且落在 [0,32)；无子组能力的后端（wave_size==1）应恒为 0。 */
+ACE_KERNEL(port_lane_id,
+    void port_lane_id(int n, int* out_lane, float* out_wave) {
+        int i = GID;
+        if (i < n) {
+            out_lane[i] = k_lane_id();
+            out_wave[i] = (float)k_wave_size();
+        }
+    }
+)
+
+/* 设备侧单调时钟探针：k_clock_ns() 在 CPU/CUDA/HIP 返回 ns 计数，
+ * OpenCL/Vulkan 无可靠设备时钟时按约定降级返回 0；这里只校验五端可编译执行
+ * 且返回值非负（取低 24 位以适配 float 输出精度）。 */
+ACE_KERNEL(port_clock_ns,
+    void port_clock_ns(int n, float* out) {
+        int i = GID;
+        if (i < n) out[i] = (float)(k_clock_ns() & 0xFFFFFFu);
+    }
+)
+
+/* 16x32x16 packed FP16 MMA tile 探针：lane 由设备侧 k_lane_id() 提供，
+ * 调用形式五端统一（不传递 lane 参数）。每个 work-item 把自身 lane 号和
+ * 16 个 FP32 累加器写出，宿主按实际 lane 计算期望片段进行比对。 */
+ACE_KERNEL(port_mma_f16,
+    void port_mma_f16(int n, unsigned int* A, unsigned int* B, float* out, int* out_lane) {
+        int i = GID;
+        if (i < n) {
+            int lane = k_lane_id();
+            float d[16];
+            for (int q = 0; q < 16; ++q) d[q] = 0.0f;
+            k_mma_f16_16x32x16(d, A, 8, B, 8);
+            out_lane[i] = lane;
+            for (int q = 0; q < 16; ++q) out[i * 16 + q] = d[q];
+        }
     }
 )
 
@@ -1046,6 +1087,131 @@ static int test_threadfence(ace_device_t dev, void* ud) {
     return ACE_TEST_PASS;
 }
 
+static int test_lane_id(ace_device_t dev, void* ud) {
+    (void)ud;
+    const int n = 64;
+    int lanes[64];
+    float waves[64];
+    for (int i = 0; i < n; i++) { lanes[i] = -1; waves[i] = -1.0f; }
+    ace_buffer_t bl = NULL, bw = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(lanes), &bl) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(waves), &bw) == ACE_OK);
+    int arg_n = n;
+    void* args[] = {&arg_n, bl, bw};
+    int sizes[] = {sizeof(int), 0, 0};
+    ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_port_lane_id(), ACE_DTYPE_FLOAT32,
+                                     (size_t)n, args, sizes, 3) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bl, lanes, sizeof(lanes)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bw, waves, sizeof(waves)) == ACE_OK);
+    for (int i = 0; i < n; i++) {
+        ACE_TEST_CHECK_MSG(lanes[i] >= 0 && lanes[i] < 32,
+                           "lane_id[%d]=%d out of [0,32)", i, lanes[i]);
+        ACE_TEST_CHECK_MSG(waves[i] >= 1.0f, "wave_size[%d]=%g < 1", i, waves[i]);
+        if (waves[i] == 1.0f)
+            ACE_TEST_CHECK_MSG(lanes[i] == 0, "wave=1 requires lane_id=0, got %d", lanes[i]);
+    }
+    ace_buffer_free(bl); ace_buffer_free(bw);
+    return ACE_TEST_PASS;
+}
+
+static int test_clock_ns(ace_device_t dev, void* ud) {
+    (void)ud;
+    /* 宿主侧 CPU 单调时钟自检 */
+    unsigned long long t0 = ace_cpu_clock_ns();
+    unsigned long long t1 = ace_cpu_clock_ns();
+    ACE_TEST_CHECK_MSG(t1 >= t0, "ace_cpu_clock_ns not monotonic");
+
+    const int n = 32;
+    float out[32];
+    for (int i = 0; i < n; i++) out[i] = -1.0f;
+    ace_buffer_t bo = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(out), &bo) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(bo, out, sizeof(out)) == ACE_OK);
+    int arg_n = n;
+    void* args[] = {&arg_n, bo};
+    int sizes[] = {sizeof(int), 0};
+    ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_port_clock_ns(), ACE_DTYPE_FLOAT32,
+                                     (size_t)n, args, sizes, 2) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bo, out, sizeof(out)) == ACE_OK);
+    for (int i = 0; i < n; i++)
+        ACE_TEST_CHECK_MSG(out[i] >= 0.0f, "k_clock_ns[%d]=%g negative", i, out[i]);
+    ace_buffer_free(bo);
+    return ACE_TEST_PASS;
+}
+
+static unsigned int pack_f16x2(float lo, float hi) {
+    return (unsigned int)ace_float_to_float16(lo) |
+           ((unsigned int)ace_float_to_float16(hi) << 16);
+}
+
+static float ref_a(int row, int k) { return (float)((row + k) % 7) - 3.0f; }
+static float ref_b(int col, int k) { return (float)((col * 3 + k) % 5) - 2.0f; }
+
+static int test_mma_f16(ace_device_t dev, void* ud) {
+    (void)ud;
+    const int n = 32;
+    unsigned int A[16 * 8], B[32 * 8];
+    /* A[row][2p], A[row][2p+1] 打包为 half2，行步长 lda=8 */
+    for (int row = 0; row < 16; ++row)
+        for (int p = 0; p < 8; ++p)
+            A[row * 8 + p] = pack_f16x2(ref_a(row, 2 * p), ref_a(row, 2 * p + 1));
+    /* B[col][2p], B[col][2p+1] 打包为 half2，行步长 ldb=8 */
+    for (int col = 0; col < 32; ++col)
+        for (int p = 0; p < 8; ++p)
+            B[col * 8 + p] = pack_f16x2(ref_b(col, 2 * p), ref_b(col, 2 * p + 1));
+
+    float out[32 * 16];
+    int lanes[32];
+    for (int i = 0; i < 32 * 16; i++) out[i] = -1.0f;
+    for (int i = 0; i < n; i++) lanes[i] = -1;
+
+    ace_buffer_t ba = NULL, bb = NULL, bo = NULL, bl = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(A), &ba) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(B), &bb) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(out), &bo) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(lanes), &bl) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(ba, A, sizeof(A)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(bb, B, sizeof(B)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(bo, out, sizeof(out)) == ACE_OK);
+
+    int arg_n = n;
+    void* args[] = {&arg_n, ba, bb, bo, bl};
+    int sizes[] = {sizeof(int), 0, 0, 0, 0};
+    ace_launch_config_t lcfg = ace_launch_1d((size_t)n, (size_t)n);
+    ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_port_mma_f16(), ACE_DTYPE_FLOAT32,
+                                     &lcfg, args, sizes, 5) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bo, out, sizeof(out)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bl, lanes, sizeof(lanes)) == ACE_OK);
+
+    for (int i = 0; i < n; ++i) {
+        int lane = lanes[i];
+        ACE_TEST_CHECK_MSG(lane >= 0 && lane < 32, "mma lane[%d]=%d", i, lane);
+        int g = lane >> 2, t = lane & 3;
+        for (int j = 0; j < 4; ++j) {
+            int c0 = j * 8 + t * 2, c1 = c0 + 1;
+            float e0 = 0.f, e1 = 0.f, e2 = 0.f, e3 = 0.f;
+            for (int k = 0; k < 16; ++k) {
+                float av0 = ref_a(g, k), av1 = ref_a(g + 8, k);
+                float bv0 = ref_b(c0, k), bv1 = ref_b(c1, k);
+                e0 += av0 * bv0; e1 += av0 * bv1;
+                e2 += av1 * bv0; e3 += av1 * bv1;
+            }
+            float exp[] = {e0, e1, e2, e3};
+            for (int q = 0; q < 4; ++q) {
+                float got = out[i * 16 + j * 4 + q];
+                ACE_TEST_CHECK_MSG(fabsf(got - exp[q]) <= 1e-4f,
+                                   "mma_f16[%d lane=%d j=%d q=%d] got=%g expected=%g",
+                                   i, lane, j, q, got, exp[q]);
+            }
+        }
+    }
+    ace_buffer_free(ba); ace_buffer_free(bb); ace_buffer_free(bo); ace_buffer_free(bl);
+    return ACE_TEST_PASS;
+}
+
 static int test_wave_size(ace_device_t dev, void* ud) { (void)ud; return run_wave_size(dev); }
 static int test_shuffle_self(ace_device_t dev, void* ud) { (void)ud; return run_shuffle_self(dev); }
 static int test_shuffle_down(ace_device_t dev, void* ud) { (void)ud; return run_shuffle_down(dev); }
@@ -1080,6 +1246,9 @@ static ace_test_case_t cases[] = {
     {"vfill4",             test_vfill4,             NULL},
     {"loop_unroll",        test_loop_unroll,        NULL},
     {"f16_to_f32",         test_f16_to_f32,         NULL},
+    {"lane_id",            test_lane_id,            NULL},
+    {"clock_ns",           test_clock_ns,           NULL},
+    {"mma_f16_16x32x16",   test_mma_f16,            NULL},
     {"config_variants",    test_config_variants,    NULL},
 };
 

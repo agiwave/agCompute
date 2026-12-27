@@ -103,7 +103,24 @@ static const char* ACE_GPU_MIXED_PREFIX =
     "#define k_ldg(p, i) __ldg((p) + (i))\n"
     "#define k_syncwarp() __syncwarp()\n"
     "#define k_threadfence() __threadfence()\n"
-    "#define k_threadfence_system() __threadfence_system()\n";
+    "#define k_threadfence_system() __threadfence_system()\n"
+    "__device__ inline unsigned long long k_clock_ns() {\n"
+    "#if defined(__HIP__) || defined(__HIPCC__) || defined(__HIP_PLATFORM_AMD__)\n"
+    /* wall_clock64() 返回 TSC 周期数：gfx908/gfx90a 为 25 MHz（40 ns/cycle），
+     * 其余 gfx9/RDNA 架构按 ROCm libhipcxx 的默认 100 MHz（10 ns/cycle）换算。 */
+    "#if defined(__gfx908__) || defined(__gfx90a__)\n"
+    "    return (unsigned long long)wall_clock64() * 40ull;\n"
+    "#else\n"
+    "    return (unsigned long long)wall_clock64() * 10ull;\n"
+    "#endif\n"
+    "#elif defined(__CUDACC__)\n"
+    "    unsigned long long t;\n"
+    "    asm volatile(\"mov.u64 %0, %%globaltimer;\" : \"=l\"(t));\n"
+    "    return t;\n"
+    "#else\n"
+    "    return 0ull;\n"
+    "#endif\n"
+    "}\n";
 
 static const char* ACE_GPU_WARP_REDUCE =
     "template<typename X> __device__ inline X k_warp_reduce_sum(X v) {\n"
@@ -270,6 +287,59 @@ static const char* ACE_GPU_VECTOR_PREFIX =
     "    float2 fa = __half22float2(ua.h);\n"
     "    float2 fb = __half22float2(ub.h);\n"
     "    return c + fa.x * fb.x + fa.y * fb.y;\n"
+    "}\n"
+    "#endif\n"
+    /* 16x32x16 packed FP16 matrix tile: D[16x32] += A[16x16] * B[32x16]^T.
+     * A is row-major half2 (row stride lda), B is row-major half2 (row stride ldb),
+     * d holds 16 FP32 accumulators per lane in 4 m16n8 output tiles:
+     *   d[j*4 + q], j=0..3 selects columns [j*8, j*8+8),
+     *   q=0..3 is the mma.m16n8 C fragment layout (rows group/group+8, cols tid*2,+1).
+     * All 32 lanes of a warp call together; the lane id is supplied by the device
+     * via k_lane_id(), so callers never write backend-specific lane expressions.
+     * CUDA sm_80+ uses mma.sync.m16n8k16; other backends use the portable
+     * k_f16x2_dot fallback with the same fragment semantics. */
+    "#if defined(__CUDACC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n"
+    "__device__ inline void k_mma_f16_16x32x16(float* d, const unsigned int* a, int lda, const unsigned int* b, int ldb) {\n"
+    "    const int lane = k_lane_id();\n"
+    "    const int g = lane >> 2;\n"
+    "    const int t = lane & 3;\n"
+    "    const unsigned int a0 = a[g * lda + t];\n"
+    "    const unsigned int a1 = a[(g + 8) * lda + t];\n"
+    "    const unsigned int a2 = a[g * lda + t + 4];\n"
+    "    const unsigned int a3 = a[(g + 8) * lda + t + 4];\n"
+    "    for (int j = 0; j < 4; ++j) {\n"
+    "        const unsigned int b0 = b[(j * 8 + g) * ldb + t];\n"
+    "        const unsigned int b1 = b[(j * 8 + g) * ldb + t + 4];\n"
+    "        asm volatile(\n"
+    "            \"mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 \"\n"
+    "            \"{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\\n\"\n"
+    "            : \"+f\"(d[j*4+0]), \"+f\"(d[j*4+1]), \"+f\"(d[j*4+2]), \"+f\"(d[j*4+3])\n"
+    "            : \"r\"(a0), \"r\"(a1), \"r\"(a2), \"r\"(a3), \"r\"(b0), \"r\"(b1));\n"
+    "    }\n"
+    "}\n"
+    "#else\n"
+    "__device__ inline void k_mma_f16_16x32x16(float* d, const unsigned int* a, int lda, const unsigned int* b, int ldb) {\n"
+    "    const int lane = k_lane_id();\n"
+    "    const int g = lane >> 2;\n"
+    "    const int t = lane & 3;\n"
+    "    const unsigned int* ar0 = a + g * lda;\n"
+    "    const unsigned int* ar1 = a + (g + 8) * lda;\n"
+    "    for (int j = 0; j < 4; ++j) {\n"
+    "        const unsigned int* bc0 = b + (j * 8 + t * 2) * ldb;\n"
+    "        const unsigned int* bc1 = b + (j * 8 + t * 2 + 1) * ldb;\n"
+    "        float d0 = d[j*4+0], d1 = d[j*4+1], d2 = d[j*4+2], d3 = d[j*4+3];\n"
+    "        for (int p = 0; p < 8; ++p) {\n"
+    "            const unsigned int av0 = ar0[p];\n"
+    "            const unsigned int av1 = ar1[p];\n"
+    "            const unsigned int bv0 = bc0[p];\n"
+    "            const unsigned int bv1 = bc1[p];\n"
+    "            d0 = k_f16x2_dot(av0, bv0, d0);\n"
+    "            d1 = k_f16x2_dot(av0, bv1, d1);\n"
+    "            d2 = k_f16x2_dot(av1, bv0, d2);\n"
+    "            d3 = k_f16x2_dot(av1, bv1, d3);\n"
+    "        }\n"
+    "        d[j*4+0] = d0; d[j*4+1] = d1; d[j*4+2] = d2; d[j*4+3] = d3;\n"
+    "    }\n"
     "}\n"
     "#endif\n";
 

@@ -41,6 +41,7 @@ static const char* OCL_WAVE_PREFIX_NATIVE =
     "#define K_SHUFFLE_DOWN_W(v, d, w) ((w) <= k_wave_size() && (int)(get_sub_group_local_id() % (w)) + (int)(d) < (int)(w) ? sub_group_shuffle_down((v), (d)) : (v))\n"
     "#define K_SHUFFLE_XOR_W(v, m, w) ((w) <= k_wave_size() && (m) < k_wave_size() ? sub_group_shuffle_xor((v), (m)) : (v))\n"
     "#define k_wave_size() K_WAVE_SIZE\n"
+    "#define k_lane_id() ((int)get_sub_group_local_id() & 31)\n"
     "#define k_wave_active_mask() K_WAVE_ACTIVE_MASK()\n"
     "#define k_shuffle(v, lane) K_SHUFFLE(v, lane)\n"
     "#define k_shuffle_up(v, d) K_SHUFFLE_UP(v, d)\n"
@@ -135,6 +136,7 @@ static const char* OCL_WAVE_PREFIX_FALLBACK =
     "#define K_SHUFFLE_DOWN_W(v, d, w) (v)\n"
     "#define K_SHUFFLE_XOR_W(v, m, w) (v)\n"
     "#define k_wave_size() K_WAVE_SIZE\n"
+    "#define k_lane_id() 0\n"
     "#define k_wave_active_mask() K_WAVE_ACTIVE_MASK()\n"
     "#define k_shuffle(v, lane) K_SHUFFLE(v, lane)\n"
     "#define k_shuffle_up(v, d) K_SHUFFLE_UP(v, d)\n"
@@ -230,6 +232,7 @@ static const char* OCL_MIXED_PREFIX =
     /* OpenCL 无独立的 device/system 两级 fence，均映射为全局内存写可见性屏障 */
     "#define k_threadfence() mem_fence(CLK_GLOBAL_MEM_FENCE)\n"
     "#define k_threadfence_system() mem_fence(CLK_GLOBAL_MEM_FENCE)\n"
+    "inline ulong k_clock_ns(void) { return 0ul; }\n"
     "#define k_f16x2_to_f32(h2, a, b) do { \\\n"
     "    unsigned int _h = (unsigned int)(h2); \\\n"
     "    (a) = k_f16_to_f32((ushort)(_h & 0xFFFFu)); \\\n"
@@ -246,7 +249,29 @@ static const char* OCL_MIXED_PREFIX =
     "    float b0 = k_f16_to_f32((ushort)(b & 0xFFFFu));\n"
     "    float b1 = k_f16_to_f32((ushort)((b >> 16) & 0xFFFFu));\n"
     "    return c + a0 * b0 + a1 * b1;\n"
-    "}\n";
+    "}\n"
+    /* 16x32x16 packed FP16 MMA tile（可移植标量回退）：lane 由设备 k_lane_id() 提供，
+     * 用宏以保留 a/b/d 任意地址空间限定符；片段语义与 CUDA/HIP 回退及 CPU 一致。 */
+    "#define k_mma_f16_16x32x16(d, a, lda, b, ldb) do { \\\n"
+    "    int _mlane = k_lane_id(); \\\n"
+    "    int _mg = _mlane >> 2; \\\n"
+    "    int _mt = _mlane & 3; \\\n"
+    "    for (int _mj = 0; _mj < 4; ++_mj) { \\\n"
+    "        float _md0 = (d)[_mj*4+0], _md1 = (d)[_mj*4+1]; \\\n"
+    "        float _md2 = (d)[_mj*4+2], _md3 = (d)[_mj*4+3]; \\\n"
+    "        for (int _mp = 0; _mp < 8; ++_mp) { \\\n"
+    "            uint _av0 = (a)[_mg*(lda)+_mp], _av1 = (a)[(_mg+8)*(lda)+_mp]; \\\n"
+    "            uint _bv0 = (b)[(_mj*8+_mt*2)*(ldb)+_mp]; \\\n"
+    "            uint _bv1 = (b)[(_mj*8+_mt*2+1)*(ldb)+_mp]; \\\n"
+    "            _md0 = k_f16x2_dot(_av0, _bv0, _md0); \\\n"
+    "            _md1 = k_f16x2_dot(_av0, _bv1, _md1); \\\n"
+    "            _md2 = k_f16x2_dot(_av1, _bv0, _md2); \\\n"
+    "            _md3 = k_f16x2_dot(_av1, _bv1, _md3); \\\n"
+    "        } \\\n"
+    "        (d)[_mj*4+0] = _md0; (d)[_mj*4+1] = _md1; \\\n"
+    "        (d)[_mj*4+2] = _md2; (d)[_mj*4+3] = _md3; \\\n"
+    "    } \\\n"
+    "} while (0)\n";
 
 /* 128-bit 向量访存（vload4/vstore4 支持任意地址空间，故用宏使调用点保留原指针限定符）。
  * vload4(i, p) 读 p + 4*i 起 4 个分量；对齐时编译为 128-bit 访存。 */

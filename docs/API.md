@@ -604,7 +604,7 @@ size_t row_bytes = ace_quant_byte_size(&q4_0, K);  /* 每行权重字节数 */
 | 转换 | `k_to_float(x)` `k_from_float(x)` | `T` 与 `float` 互转 |
 | 混合精度 | `k_f16_to_f32` `k_f32_to_f16` `k_bf16_to_f32` `k_f32_to_bf16` | 以 `unsigned short` 位模式传递 FP16/BF16，便于单内核混用多种精度；`k_f16_to_f32` 对 NaN 置 quiet 位并保留载荷，五端一致 |
 | 访存/同步 | `k_ldg(p, i)` `k_syncwarp()` `k_threadfence()` `k_threadfence_system()` `ACE_SHARED(type, name, count)` `BARRIER()` | 只读访存、warp 同步、全局写可见性屏障（设备内 / 含宿主）、块内共享内存与屏障（CPU 自动切块级调度）；OpenCL/Vulkan 无独立 host-scope 屏障，两级均映射为全局内存屏障 |
-| Warp/子组 | `k_wave_size()` `k_wave_active_mask()` `k_shuffle(v, lane)` `k_shuffle_up/down(v, d)` `k_shuffle_xor(v, m)` `k_ballot(pred)` `k_warp_reduce_sum/max/min(v)` | 无子组能力的后端退化为单 lane 语义 |
+| Warp/子组 | `k_wave_size()` `k_lane_id()` `k_wave_active_mask()` `k_shuffle(v, lane)` `k_shuffle_up/down(v, d)` `k_shuffle_xor(v, m)` `k_ballot(pred)` `k_warp_reduce_sum/max/min(v)` | `k_lane_id()` 返回当前线程在 32-lane 子组内的编号 `[0,32)`（由设备提供，用户无需手写后端内建）；无子组能力的后端（`k_wave_size()==1`，如 CPU、OpenCL 退化路径）恒为 0，其余 shuffle 原语退化为单 lane 语义 |
 | 原子 | `atomic_add/max/min/cas/xchg/inc/dec/or/and/xor` | 支持 int / long long / float / double；CPU 真并发语义 |
 | 块级归约 | `k_reduce_sum(v, work)` `k_reduce_max` `k_reduce_min` | 需 `ACE_SHARED(float, work, BSIZE)`；CUDA/HIP/OpenCL 走 shuffle 快速路径，结果写入 `work[0]` |
 | 块级扫描 | `k_prefix_scan(v, work)` | inclusive scan，结果写入 `work[LID]`；支持任意 block size |
@@ -612,8 +612,10 @@ size_t row_bytes = ace_quant_byte_size(&q4_0, K);  /* 每行权重字节数 */
 | 128-bit 向量访存 | `k_vload4f(p,i,a,b,c,d)` `k_vstore4f` `k_vload4u` `k_vstore4u` | 一次读/写 4 个 float 或 uint（16 字节）；CUDA/HIP 走 `float4/uint4`（对齐时），OpenCL 走 `vload4/vstore4`，其余标量展开并支持未对齐回退 |
 | 16×int8 向量点积 | `k_vdot4_i8(a0..a3, b0..b3)` | 对 4 个 uint（16 个 signed char）求点积；基于 `k_dot4_i8` 展开 |
 | 打包 half2/bf16x2 解包 | `k_f16x2_to_f32(w, lo, hi)` `k_bf16x2_to_f32` | 一次解包 1 个 uint 中的 2 个 FP16/BF16 位模式为 float |
+| 打包 FP16 矩阵 tile | `k_mma_f16_16x32x16(d, a, lda, b, ldb)` | `D[16x32] += A[16x16] * B[32x16]^T`，A/B 为行主序 half2，`d` 为每 lane 16 个 FP32 累加器（4 个 m16n8 C 片段，布局同 `mma.sync.m16n8k16`）；一个 32-lane warp 协同调用，lane 号由设备侧 `k_lane_id()` 提供；CUDA sm_80+ 走 `mma.sync.m16n8k16`，其余后端走 `k_f16x2_dot` 可移植路径（不同硬件加速路径的舍入细节可能不同） |
+| 设备侧时钟 | `k_clock_ns()` | 单调时钟（ns），供内核内 profiling；CUDA `%globaltimer`、HIP `wall_clock64()` 按架构 TSC 频率换算、CPU `clock_gettime(CLOCK_MONOTONIC)`；OpenCL/Vulkan 无可靠设备时钟能力时降级返回 0 |
 
-CPU 侧复杂原语（混合精度转换、`k_dot4_i8`、`k_fma`、原子操作、块级归约/扫描 `ace_cpu_block_reduce/scan`、共享内存分配 `ace_cpu_shared_begin/alloc`）由 `ace_core` 通过 `ACE_API` 内置实现（见 `src/core/engine_primitives.c` 与 `src/core/engine_cpu.c`），`ace.h` 仅保留声明与一行薄转发，不暴露 `<intrin.h>`、`__atomic` / `Interlocked`、屏障循环与 `thread_local` 共享内存分配等编译器/运行时相关细节。块级归约/扫描的元素运算通过 `combine` 回调复用 `X` 自带运算符，与 GPU 后端 JIT 注入前缀语义一致。
+CPU 侧复杂原语（混合精度转换、`k_dot4_i8`、`k_fma`、`ace_cpu_clock_ns`、`ace_cpu_mma_f16_16x32x16`、原子操作、块级归约/扫描 `ace_cpu_block_reduce/scan`、共享内存分配 `ace_cpu_shared_begin/alloc`）由 `ace_core` 通过 `ACE_API` 内置实现（见 `src/core/engine_primitives.c` 与 `src/core/engine_cpu.c`），`ace.h` 仅保留声明与一行薄转发，不暴露 `<intrin.h>`、`__atomic` / `Interlocked`、屏障循环与 `thread_local` 共享内存分配等编译器/运行时相关细节。块级归约/扫描的元素运算通过 `combine` 回调复用 `X` 自带运算符，与 GPU 后端 JIT 注入前缀语义一致。
 
 一份 `ACE_KERNEL` 源码可包含多个函数：辅助函数会被 CUDA/HIP 编译为 `__device__ inline`、OpenCL 编译为 `inline`，与 `kernel_name` 同名的入口函数作为 kernel（当前 CUDA/HIP/OpenCL 支持，Vulkan 待补）。
 

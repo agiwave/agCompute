@@ -59,7 +59,7 @@
    - 在测试中实现 tiled GEMM（FP32/FP16/BF16/INT8 累加），验证多级分块和边界处理。
    - 为 QKV 投影、SwiGLU、MoE expert 矩阵乘提供可复用内核写法。
 2. **warp/子组与向量化**
-   - 已提供可移植 warp/subgroup shuffle、atomic、块级归约/扫描、`k_dot4_i8` 及 128-bit 向量访存 / half2·bf16x2 解包原语；后续扩展更宽向量（256-bit）与 Tensor Core/rocWMMA / MMA 原语。
+   - 已提供可移植 warp/subgroup shuffle、atomic、块级归约/扫描、`k_dot4_i8`、128-bit 向量访存 / half2·bf16x2 解包，以及 16x32x16 packed FP16 MMA tile 原语（CUDA sm_80+ `mma.sync`，其余后端可移植回退）；后续扩展更宽向量（256-bit）与 rocWMMA / 更完整 Tensor Core 形态。
    - 每核编译配置（`max_threads` / `max_regs` / `opt_level`）已接入后端与缓存键，待稳定后再对外暴露。
 3. **CPU 块级调度性能**
    - 已改为持久化 OpenMP team，避免每个 block 重建线程组；后续可继续优化线程数与 block 大小匹配策略。
