@@ -431,6 +431,164 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 
 #ifdef __cplusplus
 
+} /* 暂时结束顶部 extern "C"，使 CPU 原语命名空间具备 C++ 链接 */
+
+/* CPU 设备库全局原语环境：ACE_DEVICE_LIB 展开的 helper 不在内核类作用域内，
+ * 通过 namespace ace::cpu 提供与内核类成员一致的 k_* 原语、原子操作、warp 与线程索引。
+ * GPU 侧这些原语由各后端翻译前缀全局注入，语义保持一致。 */
+extern "C" {
+ACE_API void ace_cpu_barrier(void);
+ACE_API void ace_cpu_shared_begin(void* base, size_t capacity);
+ACE_API void* ace_cpu_shared_alloc(size_t bytes);
+typedef void (*ace_cpu_combine_fn)(void* dst, const void* src);
+ACE_API void ace_cpu_block_reduce(const void* val, void* work, int lid, int bsize,
+                                  size_t elem_size, ace_cpu_combine_fn combine);
+ACE_API void ace_cpu_block_scan(const void* val, void* work, int lid, int bsize,
+                                size_t elem_size, ace_cpu_combine_fn combine);
+ACE_API float ace_cpu_f16_to_f32(unsigned short h);
+ACE_API unsigned short ace_cpu_f32_to_f16(float f);
+ACE_API float ace_cpu_bf16_to_f32(unsigned short h);
+ACE_API unsigned short ace_cpu_f32_to_bf16(float f);
+ACE_API int ace_cpu_dot4_i8(int a, int b, int c);
+ACE_API float ace_cpu_fma(float a, float b, float c);
+ACE_API void ace_cpu_threadfence(void);
+ACE_API int ace_cpu_atomic_add_i32(int* p, int v);
+ACE_API long long ace_cpu_atomic_add_i64(long long* p, long long v);
+ACE_API float ace_cpu_atomic_add_f32(float* p, float v);
+ACE_API double ace_cpu_atomic_add_f64(double* p, double v);
+ACE_API int ace_cpu_atomic_max_i32(int* p, int v);
+ACE_API int ace_cpu_atomic_min_i32(int* p, int v);
+ACE_API int ace_cpu_atomic_cas_i32(int* p, int expected, int val);
+ACE_API int ace_cpu_atomic_xchg_i32(int* p, int v);
+ACE_API int ace_cpu_atomic_inc_i32(int* p);
+ACE_API int ace_cpu_atomic_dec_i32(int* p);
+ACE_API int ace_cpu_atomic_or_i32(int* p, int v);
+ACE_API int ace_cpu_atomic_and_i32(int* p, int v);
+ACE_API int ace_cpu_atomic_xor_i32(int* p, int v);
+}
+namespace ace { namespace cpu {
+inline thread_local int GID = 0, GID_X = 0, GID_Y = 0, GID_Z = 0;
+inline thread_local int LID = 0, LID_X = 0, LID_Y = 0, LID_Z = 0;
+inline thread_local int BID = 0, BID_X = 0, BID_Y = 0, BID_Z = 0;
+inline thread_local int BSIZE = 1, BSIZE_X = 1, BSIZE_Y = 1, BSIZE_Z = 1;
+inline thread_local int NBLOCKS = 1, GRID_X = 1, GRID_Y = 1, GRID_Z = 1;
+inline void BARRIER() { ace_cpu_barrier(); }
+template<typename A, typename B> inline auto kadd(A a, B b) -> decltype(a + b) { return a + b; }
+template<typename A, typename B> inline auto ksub(A a, B b) -> decltype(a - b) { return a - b; }
+template<typename A, typename B> inline auto kmul(A a, B b) -> decltype(a * b) { return a * b; }
+template<typename A, typename B> inline auto kdiv(A a, B b) -> decltype(a / b) { return a / b; }
+template<typename A, typename B> inline bool klt(A a, B b) { return a < b; }
+template<typename A, typename B> inline bool kle(A a, B b) { return a <= b; }
+template<typename A, typename B> inline bool kgt(A a, B b) { return a > b; }
+template<typename A, typename B> inline bool kge(A a, B b) { return a >= b; }
+template<typename A, typename B> inline bool keq(A a, B b) { return a == b; }
+template<typename A, typename B> inline bool kne(A a, B b) { return a != b; }
+inline float kexp(float x) { return std::exp(x); }
+inline float ksqrt(float x) { return std::sqrt(x); }
+inline float krsqrt(float x) { return 1.0f / std::sqrt(x); }
+inline float ktanh(float x) { return std::tanh(x); }
+inline float klog(float x) { return std::log(x); }
+inline float kpow(float x, float y) { return std::pow(x, y); }
+inline float kabs(float x) { return std::fabs(x); }
+inline float kmax(float a, float b) { return a > b ? a : b; }
+inline float kmin(float a, float b) { return a < b ? a : b; }
+inline int atomic_add(int* p, int v) { return ace_cpu_atomic_add_i32(p, v); }
+inline long long atomic_add(long long* p, long long v) { return ace_cpu_atomic_add_i64(p, v); }
+inline float atomic_add(float* p, float v) { return ace_cpu_atomic_add_f32(p, v); }
+inline double atomic_add(double* p, double v) { return ace_cpu_atomic_add_f64(p, v); }
+inline int atomic_max(int* p, int v) { return ace_cpu_atomic_max_i32(p, v); }
+inline int atomic_min(int* p, int v) { return ace_cpu_atomic_min_i32(p, v); }
+inline int atomic_cas(int* p, int expected, int val) { return ace_cpu_atomic_cas_i32(p, expected, val); }
+inline int atomic_xchg(int* p, int v) { return ace_cpu_atomic_xchg_i32(p, v); }
+inline int atomic_inc(int* p) { return ace_cpu_atomic_inc_i32(p); }
+inline int atomic_dec(int* p) { return ace_cpu_atomic_dec_i32(p); }
+inline int atomic_or(int* p, int v) { return ace_cpu_atomic_or_i32(p, v); }
+inline unsigned int atomic_or(unsigned int* p, unsigned int v) { return (unsigned int)ace_cpu_atomic_or_i32((int*)p, (int)v); }
+inline int atomic_and(int* p, int v) { return ace_cpu_atomic_and_i32(p, v); }
+inline unsigned int atomic_and(unsigned int* p, unsigned int v) { return (unsigned int)ace_cpu_atomic_and_i32((int*)p, (int)v); }
+inline int atomic_xor(int* p, int v) { return ace_cpu_atomic_xor_i32(p, v); }
+inline unsigned int atomic_xor(unsigned int* p, unsigned int v) { return (unsigned int)ace_cpu_atomic_xor_i32((int*)p, (int)v); }
+inline int k_wave_size() { return 1; }
+inline int k_wave_active_mask() { return 1; }
+template<typename X> inline X k_shuffle(X v, int) { return v; }
+template<typename X> inline X k_shuffle_up(X v, int) { return v; }
+template<typename X> inline X k_shuffle_down(X v, int) { return v; }
+template<typename X> inline X k_shuffle_xor(X v, int) { return v; }
+template<typename X> inline X k_shuffle_w(X v, int, int) { return v; }
+template<typename X> inline X k_shuffle_up_w(X v, int, int) { return v; }
+template<typename X> inline X k_shuffle_down_w(X v, int, int) { return v; }
+template<typename X> inline X k_shuffle_xor_w(X v, int, int) { return v; }
+template<typename X> inline X k_subgroup_reduce_sum(X v, int) { return v; }
+template<typename X> inline X k_subgroup_reduce_max(X v, int) { return v; }
+template<typename X> inline X k_subgroup_reduce_min(X v, int) { return v; }
+inline unsigned int k_ballot(bool pred) { return pred ? 1u : 0u; }
+template<typename X> inline X k_vsum4(X* p, int i) {
+    int b = i * 4; return p[b] + p[b + 1] + p[b + 2] + p[b + 3]; }
+template<typename X> inline X k_vdot4(X* p, int i, X a, X b, X c, X d) {
+    int o = i * 4; return p[o] * a + p[o + 1] * b + p[o + 2] * c + p[o + 3] * d; }
+template<typename X> inline void k_vfill4(X* p, int i, X v) {
+    int o = i * 4; p[o] = v; p[o + 1] = v; p[o + 2] = v; p[o + 3] = v; }
+template<typename X> inline void k_vload4f(const X* p, int i, float& a, float& b, float& c, float& d) {
+    const float* q = (const float*)p + i * 4; a = q[0]; b = q[1]; c = q[2]; d = q[3]; }
+template<typename X> inline void k_vstore4f(X* p, int i, float a, float b, float c, float d) {
+    float* q = (float*)p + i * 4; q[0] = a; q[1] = b; q[2] = c; q[3] = d; }
+template<typename X> inline void k_vload4u(const X* p, int i, unsigned int& a, unsigned int& b, unsigned int& c, unsigned int& d) {
+    const unsigned int* q = (const unsigned int*)p + i * 4; a = q[0]; b = q[1]; c = q[2]; d = q[3]; }
+template<typename X> inline void k_vstore4u(X* p, int i, unsigned int a, unsigned int b, unsigned int c, unsigned int d) {
+    unsigned int* q = (unsigned int*)p + i * 4; q[0] = a; q[1] = b; q[2] = c; q[3] = d; }
+template<typename X> inline void k_vload4f_a(const X* p, int i, float& a, float& b, float& c, float& d) {
+    k_vload4f(p, i, a, b, c, d); }
+template<typename X> inline void k_vstore4f_a(X* p, int i, float a, float b, float c, float d) {
+    k_vstore4f(p, i, a, b, c, d); }
+template<typename X> inline void k_vload4u_a(const X* p, int i, unsigned int& a, unsigned int& b, unsigned int& c, unsigned int& d) {
+    k_vload4u(p, i, a, b, c, d); }
+template<typename X> inline void k_vstore4u_a(X* p, int i, unsigned int a, unsigned int b, unsigned int c, unsigned int d) {
+    k_vstore4u(p, i, a, b, c, d); }
+inline int k_vdot4_i8(unsigned int a0, unsigned int a1, unsigned int a2, unsigned int a3,
+                      unsigned int b0, unsigned int b1, unsigned int b2, unsigned int b3) {
+    return ace_cpu_dot4_i8((int)a0, (int)b0,
+           ace_cpu_dot4_i8((int)a1, (int)b1,
+           ace_cpu_dot4_i8((int)a2, (int)b2, ace_cpu_dot4_i8((int)a3, (int)b3, 0)))); }
+inline void k_f16x2_to_f32(unsigned int h2, float& a, float& b) {
+    a = ace_cpu_f16_to_f32((unsigned short)(h2 & 0xFFFFu));
+    b = ace_cpu_f16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
+inline float k_f16x2_dot(unsigned int h2a, unsigned int h2b, float c) {
+    float a0, a1, b0, b1;
+    k_f16x2_to_f32(h2a, a0, a1);
+    k_f16x2_to_f32(h2b, b0, b1);
+    return c + a0 * b0 + a1 * b1; }
+inline void k_bf16x2_to_f32(unsigned int h2, float& a, float& b) {
+    a = ace_cpu_bf16_to_f32((unsigned short)(h2 & 0xFFFFu));
+    b = ace_cpu_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
+inline int k_dot4_i8(int a, int b, int c) { return ace_cpu_dot4_i8(a, b, c); }
+inline float k_f16_to_f32(unsigned short h) { return ace_cpu_f16_to_f32(h); }
+inline unsigned short k_f32_to_f16(float f) { return ace_cpu_f32_to_f16(f); }
+inline float k_bf16_to_f32(unsigned short h) { return ace_cpu_bf16_to_f32(h); }
+inline unsigned short k_f32_to_bf16(float f) { return ace_cpu_f32_to_bf16(f); }
+inline float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); }
+template<typename X> inline X k_ldg(const X* p, int i) { return p[i]; }
+template<typename X> inline X k_warp_reduce_sum(X v) { return v; }
+template<typename X> inline X k_warp_reduce_max(X v) { return v; }
+template<typename X> inline X k_warp_reduce_min(X v) { return v; }
+inline void k_syncwarp() {}
+inline void k_threadfence() { ace_cpu_threadfence(); }
+inline void k_threadfence_system() { ace_cpu_threadfence(); }
+template<typename X> inline void k_reduce_sum(X v, X* work) {
+    ace_cpu_block_reduce((const void*)&v, (void*)work, LID, BSIZE, sizeof(X),
+        [](void* a, const void* b) { *(X*)a = *(X*)a + *(const X*)b; }); }
+template<typename X> inline void k_reduce_max(X v, X* work) {
+    ace_cpu_block_reduce((const void*)&v, (void*)work, LID, BSIZE, sizeof(X),
+        [](void* a, const void* b) { if (*(X*)a < *(const X*)b) *(X*)a = *(const X*)b; }); }
+template<typename X> inline void k_reduce_min(X v, X* work) {
+    ace_cpu_block_reduce((const void*)&v, (void*)work, LID, BSIZE, sizeof(X),
+        [](void* a, const void* b) { if (*(const X*)b < *(const X*)a) *(X*)a = *(const X*)b; }); }
+template<typename X> inline void k_prefix_scan(X v, X* work) {
+    ace_cpu_block_scan((const void*)&v, (void*)work, LID, BSIZE, sizeof(X),
+        [](void* a, const void* b) { *(X*)a = *(X*)a + *(const X*)b; }); }
+} }
+
+extern "C" {
+
 /* CPU 内核类模板内的内核符号定义 */
 #define _ACE_CPU_KERNEL_MEMBERS \
     inline static thread_local int GID = 0, GID_X = 0, GID_Y = 0, GID_Z = 0; \
@@ -494,8 +652,11 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
     static int atomic_inc(int* p) { return ace_cpu_atomic_inc_i32(p); } \
     static int atomic_dec(int* p) { return ace_cpu_atomic_dec_i32(p); } \
     static int atomic_or(int* p, int v) { return ace_cpu_atomic_or_i32(p, v); } \
+    static unsigned int atomic_or(unsigned int* p, unsigned int v) { return (unsigned int)ace_cpu_atomic_or_i32((int*)p, (int)v); } \
     static int atomic_and(int* p, int v) { return ace_cpu_atomic_and_i32(p, v); } \
+    static unsigned int atomic_and(unsigned int* p, unsigned int v) { return (unsigned int)ace_cpu_atomic_and_i32((int*)p, (int)v); } \
     static int atomic_xor(int* p, int v) { return ace_cpu_atomic_xor_i32(p, v); } \
+    static unsigned int atomic_xor(unsigned int* p, unsigned int v) { return (unsigned int)ace_cpu_atomic_xor_i32((int*)p, (int)v); } \
     /* ---- warp/subgroup 原语（CPU 语义：单线程模拟，shuffle 返回自身，ballot 仅本 lane 位） ---- */ \
     static int k_wave_size() { return 1; } \
     static int k_wave_active_mask() { return 1; } \
@@ -614,6 +775,11 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 /* 辅助：线程入口与 T2 分派器（模板实参由两个入口宏传入：单类型 T 或双类型 T, T2） */
 #define _ACE_CPU_THREAD_BODY(name, ...) \
     _AceKernel_##name<__VA_ARGS__>* obj = static_cast<_AceKernel_##name<__VA_ARGS__>*>(ctx); \
+    ace::cpu::GID = info->gid; ace::cpu::GID_X = info->gid_x; ace::cpu::GID_Y = info->gid_y; ace::cpu::GID_Z = info->gid_z; \
+    ace::cpu::LID = info->lid; ace::cpu::LID_X = info->lid_x; ace::cpu::LID_Y = info->lid_y; ace::cpu::LID_Z = info->lid_z; \
+    ace::cpu::BID = info->bid; ace::cpu::BID_X = info->bid_x; ace::cpu::BID_Y = info->bid_y; ace::cpu::BID_Z = info->bid_z; \
+    ace::cpu::BSIZE = info->bsize; ace::cpu::BSIZE_X = info->bsize_x; ace::cpu::BSIZE_Y = info->bsize_y; ace::cpu::BSIZE_Z = info->bsize_z; \
+    ace::cpu::NBLOCKS = info->nblocks; ace::cpu::GRID_X = info->grid_x; ace::cpu::GRID_Y = info->grid_y; ace::cpu::GRID_Z = info->grid_z; \
     obj->GID = info->gid; obj->GID_X = info->gid_x; obj->GID_Y = info->gid_y; obj->GID_Z = info->gid_z; \
     obj->LID = info->lid; obj->LID_X = info->lid_x; obj->LID_Y = info->lid_y; obj->LID_Z = info->lid_z; \
     obj->BID = info->bid; obj->BID_X = info->bid_x; obj->BID_Y = info->bid_y; obj->BID_Z = info->bid_z; \
@@ -767,7 +933,7 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
     #define ACE_DEVICE_LIB(name, code) \
         [[maybe_unused]] static const int _ace_devlib_init_##name = \
             (ace_device_lib_register(#code), 0); \
-        namespace { code }
+        namespace { using namespace ace::cpu; code }
 #elif defined(__GNUC__) || defined(__clang__)
     /* C 侧无 CPU 模板内核，仅注册源码字符串供 GPU 后端注入；
      * 用 constructor 属性在 main() 前完成注册。 */
