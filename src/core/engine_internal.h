@@ -83,7 +83,7 @@ typedef struct {
 extern native_kernel_t g_native_kernels[MAX_NATIVE_KERNELS];
 extern int g_native_kernel_count;
 
-#define MAX_TEMPLATES 256
+#define MAX_TEMPLATES 4096
 #define MAX_BACKENDS 16
 
 /* Global engine state */
