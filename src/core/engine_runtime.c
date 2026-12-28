@@ -172,7 +172,8 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
     /* 优先使用后端原生异步启动；没有异步入口的后端（例如 CPU）退化为
      * 同步启动（语义等价，调用方 sync 仍会成功），使上层代码无需区分设备。
      * 参数编组与 ace_kernel_invoke 一致：指针参数（sizes[i] <= 0）解包
-     * ace_buffer_t 为后端缓冲对象，并以第一个缓冲区所属设备为准。 */
+     * ace_buffer_t 为后端缓冲对象；内核必须在流所属的设备与后端上执行，
+     * 不能因参数缓冲区所属设备不同而改到另一后端配当前流句柄启动。 */
     kernel_template_t* tmpl = engine_get_template(kernel);
     if (!tmpl) return ACE_ERROR_COMPILE;
 
@@ -181,16 +182,12 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
 
     void* processed_args[MAX_INVOKE_ARGS];
     size_t arg_sizes[MAX_INVOKE_ARGS];
-    ace_device_t actual_dev = dev;
 
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] <= 0) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
-            if (buf && buf->dev && actual_dev == dev) {
-                actual_dev = buf->dev;
-            }
         } else {
             processed_args[i] = args[i];
             arg_sizes[i] = (size_t)sizes[i];
@@ -209,14 +206,14 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
     kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
     ace_launch_config_t cfg = ace_launch_1d(n, 256);
-    if (actual_dev->backend->ops.kernel_launch_async) {
-        return actual_dev->backend->ops.kernel_launch_async(actual_dev->handle, &kernel_def, &cfg,
-                                                            processed_args, arg_sizes, nargs,
-                                                            stream->handle);
+    if (dev->backend->ops.kernel_launch_async) {
+        return dev->backend->ops.kernel_launch_async(dev->handle, &kernel_def, &cfg,
+                                                     processed_args, arg_sizes, nargs,
+                                                     stream->handle);
     }
-    if (!actual_dev->backend->ops.kernel_launch) return ACE_ERROR_NOT_SUPPORTED;
-    return actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def, &cfg,
-                                                  processed_args, arg_sizes, nargs);
+    if (!dev->backend->ops.kernel_launch) return ACE_ERROR_NOT_SUPPORTED;
+    return dev->backend->ops.kernel_launch(dev->handle, &kernel_def, &cfg,
+                                           processed_args, arg_sizes, nargs);
 }
 
 ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
@@ -237,16 +234,12 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
 
     void* processed_args[MAX_INVOKE_ARGS];
     size_t arg_sizes[MAX_INVOKE_ARGS];
-    ace_device_t actual_dev = dev;
 
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] <= 0) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
-            if (buf && buf->dev && actual_dev == dev) {
-                actual_dev = buf->dev;
-            }
         } else {
             processed_args[i] = args[i];
             arg_sizes[i] = (size_t)sizes[i];
@@ -265,16 +258,16 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
     ace_launch_config_t default_cfg = ace_launch_1d(1, 1);
     ace_launch_config_t* cfg = config ? config : &default_cfg;
     ace_profile_ctx_t pc;
-    ace_profile_begin(actual_dev, kernel, NULL, dtype, cfg, stream, &pc);
+    ace_profile_begin(dev, kernel, NULL, dtype, cfg, stream, &pc);
     ace_error_t err;
-    if (actual_dev->backend->ops.kernel_launch_async) {
-        err = actual_dev->backend->ops.kernel_launch_async(actual_dev->handle, &kernel_def,
-                                                             cfg, processed_args, arg_sizes,
-                                                             nargs, stream->handle);
-    } else if (actual_dev->backend->ops.kernel_launch) {
+    if (dev->backend->ops.kernel_launch_async) {
+        err = dev->backend->ops.kernel_launch_async(dev->handle, &kernel_def,
+                                                    cfg, processed_args, arg_sizes,
+                                                    nargs, stream->handle);
+    } else if (dev->backend->ops.kernel_launch) {
         /* 后端无异步入口（例如 CPU 后端）：退化为同步启动，语义等价 */
-        err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def,
-                                                     cfg, processed_args, arg_sizes, nargs);
+        err = dev->backend->ops.kernel_launch(dev->handle, &kernel_def,
+                                              cfg, processed_args, arg_sizes, nargs);
     } else {
         err = ACE_ERROR_NOT_SUPPORTED;
     }
@@ -502,7 +495,9 @@ static ace_buffer_t gw_buffer_for(ace_device_t dev, void* raw_ptr, int* ephemera
     unsigned base = gw_hash_ptr(raw_ptr) & (ACE_GATEWAY_BUF_SLOTS - 1);
     for (unsigned p = 0; p < 8; p++) {
         gw_buf_slot_t* s = &g_gw_bufs[(base + p) & (ACE_GATEWAY_BUF_SLOTS - 1)];
-        if (s->native_ptr == raw_ptr) return s->buf;
+        /* 缓存键包含设备：同一宿主/映射裸地址在不同后端下对应不同的后端缓冲对象，
+         * 绝不能跨设备复用，否则解包出其它后端的包装结构或把缓冲归属到错误设备。 */
+        if (s->native_ptr == raw_ptr && s->buf && s->buf->dev == dev) return s->buf;
         if (s->native_ptr == NULL) {
             ace_buffer_t b = NULL;
             if (ace_buffer_wrap_native(dev, raw_ptr, 0, &b) != ACE_OK) return NULL;
@@ -524,7 +519,8 @@ static ace_stream_t gw_stream_for(ace_device_t dev, void* native_stream, int* ep
     unsigned base = gw_hash_ptr(native_stream) & (ACE_GATEWAY_STR_SLOTS - 1);
     for (unsigned p = 0; p < 8; p++) {
         gw_stream_slot_t* s = &g_gw_streams[(base + p) & (ACE_GATEWAY_STR_SLOTS - 1)];
-        if (s->native_stream == native_stream && s->stream) return s->stream;
+        /* 默认流在两后端下 native_stream 同为 NULL，必须同时匹配所属设备 */
+        if (s->native_stream == native_stream && s->stream && s->stream->dev == dev) return s->stream;
         if (s->stream == NULL) {
             ace_stream_t st = NULL;
             if (ace_stream_wrap_native(dev, native_stream, &st) != ACE_OK) return NULL;
