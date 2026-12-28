@@ -19,8 +19,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <time.h>
-#if defined(_MSC_VER)
-  #include <windows.h>   /* MemoryBarrier() */
+#if defined(_WIN32)
+  #include <windows.h>   /* MemoryBarrier() / QueryPerformanceCounter() */
 #endif
 
 /* ----------------------------------------------------------------------------
@@ -289,7 +289,7 @@ void ace_cpu_threadfence(void) {
  * CUDA 读取 %globaltimer（ns），HIP 读取 wall_clock64() 并按架构 TSC 频率换算，
  * 无设备侧时钟的后端（OpenCL/Vulkan）降级返回 0。 */
 unsigned long long ace_cpu_clock_ns(void) {
-#if defined(_MSC_VER)
+#if defined(_WIN32)
     LARGE_INTEGER qpc, freq;
     QueryPerformanceCounter(&qpc);
     QueryPerformanceFrequency(&freq);
