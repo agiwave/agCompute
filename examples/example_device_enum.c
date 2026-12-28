@@ -6,7 +6,7 @@
 #include "ace.h"
 
 int main() {
-    printf("========================================\n  AgierCompute - Device Enumeration\n========================================\n\n");
+    printf("========================================\n  AgCompute - Device Enumeration\n========================================\n\n");
     
     /* 获取所有设备数量 */
     int count = 0;

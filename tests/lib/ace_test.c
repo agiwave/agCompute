@@ -1,6 +1,6 @@
 /**
  * @file ace_test.c
- * @brief AgierCompute lightweight test harness implementation
+ * @brief AgCompute lightweight test harness implementation
  */
 #include "ace_test.h"
 #include <stdarg.h>

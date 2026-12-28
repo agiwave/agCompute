@@ -1,10 +1,10 @@
 # =============================================================================
-# AgierCompute - 跨平台 GPU 计算框架
+# AgCompute - 跨平台 GPU 计算框架
 # =============================================================================
 cmake_minimum_required(VERSION 3.15)
 
 # 项目名称和版本
-project(AgierCompute 
+project(AgCompute 
     VERSION 1.0.0
     DESCRIPTION "Cross-platform GPU Computing Framework"
     LANGUAGES C CXX
@@ -32,8 +32,8 @@ include(GNUInstallDirs)
 set(INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}")
 
 # 启用测试
-option(AGIER_BUILD_TESTS "Build AgierCompute tests" ON)
-if(AGIER_BUILD_TESTS)
+option(ACE_BUILD_TESTS "Build AgCompute tests" ON)
+if(ACE_BUILD_TESTS)
     enable_testing()
 endif()
 
@@ -74,7 +74,7 @@ add_subdirectory(src/hip)
 add_subdirectory(examples)
 
 # 测试
-if(AGIER_BUILD_TESTS)
+if(ACE_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 

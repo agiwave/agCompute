@@ -1,0 +1,41 @@
+@PACKAGE_INIT@
+
+# =============================================================================
+# AgCompute CMake 配置文件
+# =============================================================================
+#
+# 使用方式:
+#   find_package(AgCompute REQUIRED)
+#   target_link_libraries(your_target AgCompute::ace_core)
+#
+# 提供的目标:
+#   AgCompute::ace_core      - 核心库
+#   AgCompute::ace_be_cpu    - CPU 后端
+#   AgCompute::ace_be_cuda   - CUDA 后端
+#   AgCompute::ace_be_opencl - OpenCL 后端
+#   AgCompute::ace_be_vulkan - Vulkan 后端
+#
+# 提供的变量:
+#   AgCompute_INCLUDE_DIRS   - 头文件目录
+#   AgCompute_LIBRARIES      - 库文件
+#   AgCompute_VERSION        - 版本号
+#
+# =============================================================================
+
+include(CMakeFindDependencyMacro)
+
+# 计算相对路径
+get_filename_component(ACE_CMAKE_DIR "${CMAKE_CURRENT_LIST_FILE}" PATH)
+
+# 查找依赖
+# find_dependency(Threads REQUIRED)
+
+# 包含导出的目标
+include("${ACE_CMAKE_DIR}/AgComputeTargets.cmake")
+
+# 设置变量
+set(AgCompute_INCLUDE_DIRS "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
+set(AgCompute_LIBRARIES AgCompute::ace_core)
+set(AgCompute_VERSION "@PROJECT_VERSION@")
+
+check_required_components(AgCompute)

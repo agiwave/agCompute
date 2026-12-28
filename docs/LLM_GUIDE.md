@@ -1,4 +1,4 @@
-# AgierCompute LLM 内核开发指南
+# AgCompute LLM 内核开发指南
 
 目标：用同一份 `ACE_KERNEL` 代码，在 CPU/CUDA/HIP/OpenCL 上编写和运行 LLM 关键内核，并通过 `ace_buffer_copy` 在多设备间搬运数据。
 

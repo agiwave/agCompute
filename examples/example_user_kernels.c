@@ -208,7 +208,7 @@ static void test_exp(ace_device_t dev) {
 
 int main() {
     printf("========================================\n");
-    printf("  AgierCompute - User Kernels Demo\n");
+    printf("  AgCompute - User Kernels Demo\n");
     printf("========================================\n");
     fflush(stdout);
 

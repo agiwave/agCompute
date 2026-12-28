@@ -1,6 +1,6 @@
 # 跨后端性能分析与对比
 
-本文给出 AgierCompute（ACE）在 **CPU / CUDA / OpenCL / Vulkan / HIP** 各执行段的
+本文给出 AgCompute（ACE）在 **CPU / CUDA / OpenCL / Vulkan / HIP** 各执行段的
 性能瓶颈分析、已落地的优化、实测对比以及面向内核深度调优的剖析回调机制。
 
 ---

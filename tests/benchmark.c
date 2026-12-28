@@ -1,6 +1,6 @@
 /**
  * @file benchmark.c
- * @brief AgierCompute bandwidth benchmark (not part of CTest)
+ * @brief AgCompute bandwidth benchmark (not part of CTest)
  */
 #include <math.h>
 #include <stdio.h>
@@ -117,7 +117,7 @@ static int run_benchmark(ace_device_t dev, size_t n, int iterations, const bench
 }
 
 int main(void) {
-    printf("========================================\n  AgierCompute Benchmark\n========================================\n\n");
+    printf("========================================\n  AgCompute Benchmark\n========================================\n\n");
 
     const size_t n = 1024 * 1024;
     const int iterations = 10;

@@ -1,6 +1,6 @@
 /**
  * @file ace_runtime.h
- * @brief AgierCompute 运行时扩展 API v0.2
+ * @brief AgCompute 运行时扩展 API v0.2
  *
  * 在 ace.h 基础内核模型之上，提供生产级运行时能力：
  *

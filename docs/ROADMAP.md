@@ -1,4 +1,4 @@
-# AgierCompute 完善路线图
+# AgCompute 完善路线图
 
 目标：让 LLM 推理项目（例如 Qwen 系列 MoE 模型）能用同一套内核代码在 CPU/AMD/NVIDIA/OpenCL 设备上开发，并支持多设备协同推理。
 

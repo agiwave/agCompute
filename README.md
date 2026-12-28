@@ -1,4 +1,4 @@
-# AgierCompute - 跨平台 GPU 计算框架
+# AgCompute - 跨平台 GPU 计算框架
 
 一个让用户**轻松编写跨 GPU 内核**的计算框架。
 

@@ -1,6 +1,6 @@
 /**
  * @file example_runtime_native.c
- * @brief agierCompute 运行时扩展验证示例（ace_runtime.h）
+ * @brief agCompute 运行时扩展验证示例（ace_runtime.h）
  *
  * 验证内容：
  *   1. stream 创建 / 异步内核启动 / event 同步

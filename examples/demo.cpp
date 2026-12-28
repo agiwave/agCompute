@@ -1,6 +1,6 @@
 /**
  * @file demo.cpp
- * @brief AgierCompute kernel demo - generic kernel + auto registration
+ * @brief AgCompute kernel demo - generic kernel + auto registration
  */
 #include <cstdio>
 #include <cstring>
@@ -202,7 +202,7 @@ void test_backend(const char* name, ace_device_type_t type) {
 
 int main() {
     printf("========================================\n");
-    printf("  AgierCompute - Multi-Backend Demo\n");
+    printf("  AgCompute - Multi-Backend Demo\n");
     printf("========================================\n");
     fflush(stdout);
     

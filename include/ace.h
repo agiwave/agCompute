@@ -1,6 +1,6 @@
 /**
  * @file ace.h
- * @brief AgierCompute - 跨平台GPU计算框架
+ * @brief AgCompute - 跨平台GPU计算框架
  * 
  * 简洁的API设计，类似SYCL风格
  * 

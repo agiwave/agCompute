@@ -1,5 +1,5 @@
 # =============================================================================
-# AgierCompute HIP Backend
+# AgCompute HIP Backend
 # =============================================================================
 
 set(HIP_ROOT_DIR "" CACHE PATH "ROCm/HIP installation prefix (e.g. /opt/rocm)")

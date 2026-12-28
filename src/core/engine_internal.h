@@ -1,6 +1,6 @@
 /**
  * @file engine_internal.h
- * @brief AgierCompute engine internal header
+ * @brief AgCompute engine internal header
  */
 #ifndef ENGINE_INTERNAL_H
 #define ENGINE_INTERNAL_H

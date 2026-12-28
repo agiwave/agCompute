@@ -1,6 +1,6 @@
 /**
  * @file ace_test.h
- * @brief AgierCompute lightweight test harness
+ * @brief AgCompute lightweight test harness
  *
  * The harness supports two kinds of tests:
  *  - device tests: run once for every available device (CPU/CUDA/OpenCL/HIP/Vulkan)
