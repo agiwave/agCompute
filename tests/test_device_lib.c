@@ -66,6 +66,15 @@ ACE_KERNEL(lib_struct,
     }
 )
 
+/* 内核 5：结构体参数位于参数列表中间，覆盖 ACE_INVOKE 多参数收集路径 */
+ACE_KERNEL(lib_struct_mid,
+    void lib_struct_mid(ACE_T* a, ace_lib_params_t p, ACE_T* o) {
+        if (GID < p.n) {
+            o[GID] = k_from_float(k_to_float(a[GID]) * p.scale + p.bias);
+        }
+    }
+)
+
 typedef struct {
     ace_dtype_t dtype;
     const char* name;
@@ -203,6 +212,20 @@ static int run_struct(ace_device_t dev, const dl_cfg_t* cfg) {
         float act = host_read(ho, i, cfg);
         ACE_TEST_CHECK_MSG(fabsf(act - expected) <= cfg->tol,
                            "%s lib_struct[%d]: %g vs %g", cfg->name, i, act, expected);
+    }
+
+    /* ACE_INVOKE：结构体参数不在首位，验证参数按值收集不会悬垂 */
+    memset(ho, 0, bytes);
+    ACE_TEST_CHECK(ace_buffer_write(bo, ho, bytes) == ACE_OK);
+    ACE_INVOKE(dev, lib_struct_mid, cfg->dtype, (size_t)n, ba, p, bo);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bo, ho, bytes) == ACE_OK);
+    for (int i = 0; i < n; i++) {
+        float x = host_read(hx, i, cfg);
+        float expected = x * p.scale + p.bias;
+        float act = host_read(ho, i, cfg);
+        ACE_TEST_CHECK_MSG(fabsf(act - expected) <= cfg->tol,
+                           "%s lib_struct_mid[%d]: %g vs %g", cfg->name, i, act, expected);
     }
     ace_buffer_free(ba); ace_buffer_free(bo);
     free(hx); free(ho);

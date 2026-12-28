@@ -1257,7 +1257,7 @@ struct Invoker {
     } pArgs[MAX_INVOKE_ARGS];
 
     template<typename T, typename... Args>
-    Invoker(const T& first, Args... rest) : Invoker(rest...) {
+    Invoker(const T& first, const Args&... rest) : Invoker(rest...) {
         assert(nArgs < MAX_INVOKE_ARGS);
         assert(!(std::is_pointer_v<T>));
         if (sizeof(T) <= 8) {
@@ -1271,7 +1271,7 @@ struct Invoker {
     }
 
     template<typename... Args>
-    Invoker(ace_buffer_t first, Args... rest) : Invoker(rest...) {
+    Invoker(ace_buffer_t first, const Args&... rest) : Invoker(rest...) {
         assert(nArgs < MAX_INVOKE_ARGS);
         pArgSizes[nArgs] = 0;
         pArgType[nArgs] = EBuffer;
