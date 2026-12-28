@@ -1,27 +1,27 @@
-# AgCompute LLM 内核开发指南
+# AgCompute LLM Kernel Development Guide
 
-目标：用同一份 `ACE_KERNEL` 代码，在 CPU/CUDA/HIP/OpenCL 上编写和运行 LLM 关键内核，并通过 `ace_buffer_copy` 在多设备间搬运数据。
+Goal: write and run key LLM kernels with the same `ACE_KERNEL` code on CPU/CUDA/HIP/OpenCL, and move data between devices with `ace_buffer_copy`.
 
-## 1. 统一的 LLM 数据类型与 FP32 累加
+## 1. Unified LLM Data Types and FP32 Accumulation
 
-LLM 内核常需要：
+LLM kernels often need:
 
-- 输入/权重使用 FLOAT16 或 BFLOAT16，输出写回 FP16/BF16；
-- 归约、点积、softmax、RMSNorm 内部使用 FP32 累加。
+- FLOAT16 or BFLOAT16 inputs/weights, writing results back as FP16/BF16;
+- FP32 accumulation inside reductions, dot products, softmax, and RMSNorm.
 
-框架提供与后端无关的转换和数学函数：
+The framework provides backend-independent conversion and math functions:
 
-| 函数 | 作用 |
-|------|------|
-| `k_to_float(x)` | 将 `ACE_T` 类型的元素转换为 `float` |
-| `k_from_float(x)` | 将 `float` 转换为 `ACE_T` 类型写回 |
-| `kexp/klog/kpow/ksqrt/krsqrt/ktanh/kabs/kmax/kmin` | 统一以 FP32 计算的常用数学函数 |
+| Function | Purpose |
+|----------|---------|
+| `k_to_float(x)` | Convert an element of type `ACE_T` to `float` |
+| `k_from_float(x)` | Convert `float` back to `ACE_T` for writing |
+| `kexp/klog/kpow/ksqrt/krsqrt/ktanh/kabs/kmax/kmin` | Common math functions computed uniformly in FP32 |
 
-注意：`k_to_float` 用于 `ACE_T` 类型的值（如 `x[i]`、`weight[j]`）。整数索引或字面量请直接使用 `(float)dim`，不要传给 `k_to_float`，否则在 FP16/BF16 后端会被当成位模式转换。
+Note: `k_to_float` is for values of type `ACE_T` (such as `x[i]`, `weight[j]`). For integer indices or literals use `(float)dim` directly; do not pass them to `k_to_float`, or FP16/BF16 backends will treat them as bit-pattern conversions.
 
-## 2. 常用 LLM 内核模板
+## 2. Common LLM Kernel Templates
 
-### RMSNorm（每行一个线程，内部 FP32 累加）
+### RMSNorm (one thread per row, internal FP32 accumulation)
 
 ```cpp
 ACE_KERNEL(rmsnorm,
@@ -60,7 +60,7 @@ ACE_KERNEL(swiglu,
 )
 ```
 
-### 行 softmax
+### Row Softmax
 
 ```cpp
 ACE_KERNEL(softmax_rows,
@@ -82,7 +82,7 @@ ACE_KERNEL(softmax_rows,
 )
 ```
 
-### 线性层 / GEMV 行点积
+### Linear Layer / GEMV Row Dot Product
 
 ```cpp
 ACE_KERNEL(matvec_row,
@@ -99,24 +99,24 @@ ACE_KERNEL(matvec_row,
 )
 ```
 
-以上内核在 `tests/test_llm_kernels.c` 中覆盖 FLOAT32/FLOAT16/BFLOAT16 × CPU/CUDA/OpenCL/HIP。
+These kernels are covered in `tests/test_llm_kernels.c` for FLOAT32/FLOAT16/BFLOAT16 × CPU/CUDA/OpenCL/HIP.
 
-## 3. 1D/2D/3D 索引语义
+## 3. 1D/2D/3D Index Semantics
 
-所有后端现在使用同一套坐标定义：
+All backends now use the same coordinate definitions:
 
-| 内建变量 | 含义 |
-|----------|------|
-| `GID` | 线性全局线程 ID：`GID_X + nx * (GID_Y + ny * GID_Z)` |
-| `GID_X / GID_Y / GID_Z` | 3D 全局线程坐标 |
-| `LID` | 线性局部线程 ID |
-| `LID_X / LID_Y / LID_Z` | 3D 局部线程坐标 |
-| `BID` | 线性工作组 ID |
-| `BID_X / BID_Y / BID_Z` | 3D 工作组坐标 |
-| `BSIZE`、`BSIZE_X/Y/Z` | 工作组总线程数及分维大小 |
-| `NBLOCKS`、`GRID_X/Y/Z` | 网格总工作组数及分维大小 |
+| Built-in | Meaning |
+|----------|---------|
+| `GID` | Linear global thread ID: `GID_X + nx * (GID_Y + ny * GID_Z)` |
+| `GID_X / GID_Y / GID_Z` | 3D global thread coordinates |
+| `LID` | Linear local thread ID |
+| `LID_X / LID_Y / LID_Z` | 3D local thread coordinates |
+| `BID` | Linear work-group ID |
+| `BID_X / BID_Y / BID_Z` | 3D work-group coordinates |
+| `BSIZE`, `BSIZE_X/Y/Z` | Total threads per work-group and per-dimension sizes |
+| `NBLOCKS`, `GRID_X/Y/Z` | Total work-groups in the grid and per-dimension sizes |
 
-2D/3D 启动示例：
+2D/3D launch example:
 
 ```cpp
 ace_launch_config_t cfg = ace_launch_2d(nx, ny, bx, by);
@@ -127,34 +127,34 @@ ace_kernel_launch(dev, _ace_get_my_kernel(), ACE_DTYPE_FLOAT32,
                   &cfg, args, sizes, 2);
 ```
 
-## 4. 多设备数据搬运
+## 4. Multi-Device Data Movement
 
 ```c
 int count = 0;
 ace_device_count(ACE_DEVICE_ALL, &count);
 
-/* 每个设备拥有独立的 buffer；kernel 使用 buffer 所属设备执行 */
+/* Each device has its own buffers; a kernel runs on the device owning the buffer */
 ace_error_t ace_buffer_copy(ace_buffer_t dst, ace_buffer_t src, size_t size);
 ```
 
-行为：
+Behavior:
 
-- 同一设备：如果后端提供 `mem_copy`，直接调用设备内拷贝（CUDA/HIP/OpenCL/CPU）。
-- 跨设备：自动通过主机内存暂存，再写入目标设备，适用于 CPU/CUDA/OpenCL/HIP 任意设备组合。
-- `size` 不能超过源或目标 buffer 大小；越界返回 `ACE_ERROR_INVALID`。
-- `ace_kernel_invoke` / `ace_kernel_launch` 为同步启动（等待本次启动完成）；流水线场景可使用 `ace_kernel_invoke_async` / `ace_kernel_launch_async` + `ace_stream_*` 异步提交（无原生异步入口的后端如 CPU 退化为同步）。跨设备拷贝是整段 buffer（0 偏移）拷贝，适合层间激活/张量搬运。
+- Same device: if the backend provides `mem_copy`, call device-local copy directly (CUDA/HIP/OpenCL/CPU).
+- Cross-device: automatically stage through host memory then write to the destination device; works for any CPU/CUDA/OpenCL/HIP combination.
+- `size` must not exceed the source or destination buffer size; out-of-bounds returns `ACE_ERROR_INVALID`.
+- `ace_kernel_invoke` / `ace_kernel_launch` are synchronous launches (wait for this launch to complete); for pipelines use `ace_kernel_invoke_async` / `ace_kernel_launch_async` + `ace_stream_*` for async submission (backends without a native async entry, such as CPU, degrade to synchronous). Cross-device copy is whole-buffer (zero-offset) copy, suitable for inter-layer activations/tensors.
 
-## 5. 当前限制与注意事项
+## 5. Current Limitations and Notes
 
-- **共享内存与屏障**：已支持 `ACE_SHARED(type, name, count)` 和 `BARRIER()`，覆盖 CUDA/HIP/OpenCL/Vulkan/CPU。CPU 后端在检测到这两个原语时自动切换为块级调度（每个 block 用 OpenMP 线程组执行，默认共享缓冲区 256KB，可用 `cfg.shared_mem` 调整）；未启用 OpenMP 构建的 CPU 后端会返回错误。
-- **warp/子组原语与 Tensor Core**：已提供 `k_wave_size`/`k_shuffle*`/`k_ballot`、`k_warp_reduce_*`、`atomic_*`、块级归约/扫描、`k_dot4_i8`、混合精度转换等可移植封装；WMMA/MMA（Tensor Core）与向量 load/store 仍需后续补齐。若 strata 内核依赖这些高级指令，需要后续增加跨后端操作表或后端专用内核入口。
-- **Vulkan**：当前环境已构建并验证（`libvulkan-dev` + `libshaderc-dev`）；`ACE_SHARED`/`BARRIER()` 已支持。
-- **OpenCL FP16**：设备不支持 `cl_khr_fp16` 时使用 `ushort` 模拟转换，性能和精度不同于原生 FP16。
-- **异步/流**：已提供 `ace_stream_*` / `ace_event_*` / 图捕获与 `ace_kernel_invoke_async` / `ace_kernel_launch_async`；无原生异步入口的后端（如 CPU）退化为同步启动。
-- **大 tensor 跨设备拷贝**：当前通过主机一次性暂存，极大张量需要后续分块/peer copy 支持。
+- **Shared memory and barriers**: `ACE_SHARED(type, name, count)` and `BARRIER()` are supported across CUDA/HIP/OpenCL/Vulkan/CPU. When these two primitives are detected, the CPU backend automatically switches to block-level scheduling (each block runs on an OpenMP thread group, default shared buffer 256KB, adjustable via `cfg.shared_mem`); a CPU backend built without OpenMP returns an error.
+- **Warp/subgroup primitives and Tensor Core**: portable wrappers are available for `k_wave_size`/`k_shuffle*`/`k_ballot`, `k_warp_reduce_*`, `atomic_*`, block-level reduce/scan, `k_dot4_i8`, mixed-precision conversions, etc.; WMMA/MMA (Tensor Core) and vector load/store still need follow-up work. If strata kernels depend on these advanced instructions, a cross-backend op table or backend-specific kernel entry will be needed.
+- **Vulkan**: built and verified in the current environment (`libvulkan-dev` + `libshaderc-dev`); `ACE_SHARED`/`BARRIER()` are supported.
+- **OpenCL FP16**: when the device lacks `cl_khr_fp16`, `ushort` emulation is used; performance and precision differ from native FP16.
+- **Async/streams**: `ace_stream_*` / `ace_event_*` / graph capture and `ace_kernel_invoke_async` / `ace_kernel_launch_async` are available; backends without a native async entry (such as CPU) degrade to synchronous launch.
+- **Large-tensor cross-device copy**: currently staged once through host memory; very large tensors need chunked/peer-copy support later.
 
-## 6. 相关文档
+## 6. Related Documentation
 
-- [API 参考](API.md)
-- [完善路线图](ROADMAP.md)
-- [后端状态](BACKEND_STATUS.md)
+- [API Reference](API.md)
+- [Roadmap](ROADMAP.md)
+- [Backend Status](BACKEND_STATUS.md)

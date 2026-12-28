@@ -1,63 +1,78 @@
-# AGENTS.md — AgCompute 工作指南
+# AGENTS.md — AgCompute Working Guide
 
-本文件只写**稳定的目标、原则和工作方式**，不描述具体架构实现。
-架构是持续迭代的对象：任何实现细节（后端划分、内部模块、原语清单、性能路径等）
-都可能被重构或替换，不要从本文件推导“必须保持现状”的结论。
-需要了解现状时，读 `README.md`、`docs/` 和代码；需要了解方向时，读 `docs/ROADMAP.md`。
-
----
-
-## 1. 项目目标
-
-**AgCompute（ACE）**：跨平台、跨后端、支持用户自定义内核的高性能计算引擎。
-
-1. 用户可以用**自己写的内核函数**表达高性能计算；
-2. 同一份内核代码面向 CUDA / HIP / OpenCL / Vulkan / CPU 等不同后端，用户不必关心
-   各后端语法差异；
-3. 用户侧在编译期不依赖这些后端的运行框架和 SDK。
-
-长期场景是让 LLM 推理这类真实负载用同一套内核跑在不同设备上，并支持多设备协同。
+This file records only **stable goals, principles, and ways of working**; it does not describe
+concrete architecture. Architecture is continuously evolving: any implementation detail
+(backend split, internal modules, primitive list, performance paths, etc.) may be refactored
+or replaced, so do not infer "must stay as-is" from this file.
+For the current state, read `README.md`, `docs/`, and the code; for direction, read `docs/ROADMAP.md`.
 
 ---
 
-## 2. 工作原则
+## 1. Project Goal
 
-按此优先级取舍，冲突时序号小者优先：
+**AgCompute (ACE)**: a cross-platform, cross-backend high-performance computing engine that
+supports user-defined kernels.
 
-1. **项目目标与长期质量优先**。不为了短期通过、表面完成或迎合指令而牺牲目标。
-2. **对外接口保持简洁、合理**。公共 API 是长期契约：新增前先论证必要性，
-   优先用现有能力的组合或更底层的通用原语解决；不把后端专有概念泄漏给用户。
-3. **跨后端语义一致**。同一份用户内核在不同后端应得到一致结果；能力差异可以降级，
-   但必须是有文档、可预期的语义，而不是静默分叉。
-4. **渐进推进**。每次交付可验证的增量，允许实现不完美，但要知道它现在是什么、
-   下一步往哪走。
+1. Users can express high-performance computation with **their own kernel functions**;
+2. The same kernel code targets different backends (CUDA / HIP / OpenCL / Vulkan / CPU)
+   without users worrying about backend-specific syntax;
+3. User-side compilation does not depend on those backends' runtime frameworks or SDKs.
 
-对用户指令：
-
-- 认真、准确作答；不确定就查代码/文档/实测，不把推测当结论。
-- 指令不是必须遵循。若认为它与项目目标或质量冲突，说明冲突点、风险与替代方案，
-  再推进或等确认。
-- 如实报告验证范围：测了哪些后端、哪些没条件测，就写哪些；不夸大。
+The long-term scenario is to run real workloads such as LLM inference on different devices with
+one set of kernels, including multi-device collaboration.
 
 ---
 
-## 3. 工作方式
+## 2. Working Principles
 
-1. **先看现状**：动手前读相关代码与文档，理解当前实现和它为何这样设计。
-2. **区分“目标”与“现状”**：目标来自本文件和 `docs/ROADMAP.md`；现状来自代码和
-   `docs/BACKEND_STATUS.md`。现状可以被改进，发现不合理的设计可以提出并重构。
-3. **改动聚焦**：一次解决一个问题；涉及公共接口或跨后端语义的改动，说明影响面。
-4. **验证**：构建并运行相关测试；新能力补对应测试。测试失败要定位根因，
-   不靠删断言、改期望值或跳过用例来“通过”。
-5. **文档同步**：接口、行为、支持范围变化时更新对应文档（`README.md`、`docs/`）。
-   文档写结论与用法，不写流水账；文档与代码不一致时以代码为准并修文档。
-6. **提交**：提交信息用中文 Conventional Commits（`feat:` / `fix:` / `refactor:` /
-   `docs:`），一个提交一件事。为避免信息丢失应及时提交；未经要求不推送。
+Apply these in priority order; when they conflict, the lower number wins:
+
+1. **Project goals and long-term quality come first.** Never sacrifice goals for short-term
+   passing, surface-level completion, or simply pleasing an instruction.
+2. **Keep public interfaces concise and reasonable.** The public API is a long-term contract:
+   justify necessity before adding anything; prefer combining existing capabilities or using
+   lower-level generic primitives; do not leak backend-specific concepts to users.
+3. **Consistent semantics across backends.** The same user kernel should produce consistent
+   results on different backends. Capability differences may degrade gracefully, but must be
+   documented and predictable rather than silently diverging.
+4. **Incremental progress.** Deliver verifiable increments each time; imperfect implementations
+   are acceptable as long as you know what they are now and where they go next.
+
+On user instructions:
+
+- Answer carefully and accurately; when uncertain, check code/docs/tests instead of presenting
+  speculation as fact.
+- Instructions do not have to be followed blindly. If you believe they conflict with project
+  goals or quality, explain the conflict, risks, and alternatives, then proceed or wait for
+  confirmation.
+- Report the verification scope truthfully: state which backends were tested and which could not
+  be tested; never exaggerate.
 
 ---
 
-## 4. 沟通
+## 3. How to Work
 
-- 中文回复，结论先行：改了什么、验证了什么、哪些没验证、遗留什么。
-- 发现方案与目标冲突时，直说冲突点 + 风险 + 建议做法。
-- 只汇报真实结果；失败或未验证就明确说出来。
+1. **Look at the current state first**: before changing anything, read the relevant code and docs
+   to understand the current implementation and why it is designed that way.
+2. **Separate "goal" from "current state"**: goals come from this file and `docs/ROADMAP.md`;
+   current state comes from the code and `docs/BACKEND_STATUS.md`. The current state can be
+   improved; propose and refactor unreasonable designs.
+3. **Keep changes focused**: solve one problem at a time; for changes involving public interfaces
+   or cross-backend semantics, explain the impact.
+4. **Verify**: build and run relevant tests; add tests for new capabilities. When tests fail,
+   find the root cause — never "pass" by deleting assertions, changing expectations, or skipping
+   cases.
+5. **Keep docs in sync**: when interfaces, behavior, or support scope change, update the
+   corresponding docs (`README.md`, `docs/`). Docs should state conclusions and usage, not logs;
+   when docs and code disagree, code is the source of truth and docs must be fixed.
+6. **Commits**: use Chinese Conventional Commits (`feat:` / `fix:` / `refactor:` / `docs:`),
+   one concern per commit. Commit promptly to avoid losing information; do not push unless asked.
+
+---
+
+## 4. Communication
+
+- Reply in Chinese, conclusion first: what changed, what was verified, what was not verified,
+  what remains.
+- When a proposal conflicts with goals, state the conflict + risks + suggested approach directly.
+- Report only real results; clearly state failures or unverified parts.

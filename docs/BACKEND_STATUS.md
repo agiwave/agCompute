@@ -1,265 +1,261 @@
-# AgCompute 后端状态
+# AgCompute Backend Status
 
-## 后端实现状态
+## Backend Implementation Status
 
-| 后端 | 状态 | 说明 |
-|------|------|------|
-| CUDA | ✅ 完整 | NVRTC 运行时编译，表驱动架构 |
-| HIP | ✅ 完整 | hipRTC 运行时编译，表驱动架构，支持 AMD gfx906 等架构 |
-| OpenCL | ✅ 完整 | 运行时编译，表驱动架构 |
-| Vulkan | ✅ 完整 | SPIR-V 编译（需 shaderc），表驱动架构 |
-| CPU | ✅ 完整 | 宏展开为源码字符串 + C++ 类模板，统一内核直接执行 |
-| Metal | ❌ 未实现 | 未实现 |
+| Backend | Status | Notes |
+|---------|--------|-------|
+| CUDA | Complete | NVRTC runtime compilation, table-driven architecture |
+| HIP | Complete | hipRTC runtime compilation, table-driven architecture, supports AMD gfx906 and other architectures |
+| OpenCL | Complete | Runtime compilation, table-driven architecture |
+| Vulkan | Complete | SPIR-V compilation (requires shaderc), table-driven architecture |
+| CPU | Complete | Macro expansion to source string + C++ class templates, unified kernels execute directly |
+| Metal | Not implemented | Not implemented |
 
-## 数据类型支持矩阵
+## Data Type Support Matrix
 
-| 数据类型 | 大小 | CUDA | HIP | OpenCL | Vulkan | CPU | 说明 |
-|----------|------|------|-----|--------|--------|-----|------|
-| **FLOAT32** | 4B | ✅ | ✅ | ✅ | ✅ | ✅ | 单精度浮点 - 完全支持 |
-| **FLOAT64** | 8B | ✅ | ✅ | ✅ | ✅ | ✅ | 双精度浮点 - 完全支持 |
-| **INT32** | 4B | ✅ | ✅ | ✅ | ✅ | ✅ | 32 位整数 - 完全支持 |
-| **INT64** | 8B | ✅ | ✅ | ✅ | ✅ | ✅ | 64 位整数 - 完全支持 |
-| **FLOAT16** | 2B | ✅ | ✅ | ✅ | ✅ | ✅ | 半精度浮点 - AI 推理常用 |
-| **BFLOAT16** | 2B | ✅ | ✅ | ✅ | ✅ | ✅ | Brain 浮点 - AI 训练常用 |
-| **INT8** | 1B | ✅ | ✅ | ✅ | ✅ | ✅ | 8 位整数 - 量化常用 |
-| **UINT8** | 1B | ✅ | ✅ | ✅ | ✅ | ✅ | 8 位无符号整数 |
-| **INT16** | 2B | ✅ | ✅ | ✅ | ✅ | ✅ | 16 位整数 |
-| **BOOL** | 1B | ⚠️ | ⚠️ | ⚠️ | ⚠️ | ✅ | 布尔值 - 有限支持 |
+| Data type | Size | CUDA | HIP | OpenCL | Vulkan | CPU | Notes |
+|-----------|------|------|-----|--------|--------|-----|-------|
+| **FLOAT32** | 4B | Yes | Yes | Yes | Yes | Yes | Single-precision float - fully supported |
+| **FLOAT64** | 8B | Yes | Yes | Yes | Yes | Yes | Double-precision float - fully supported |
+| **INT32** | 4B | Yes | Yes | Yes | Yes | Yes | 32-bit integer - fully supported |
+| **INT64** | 8B | Yes | Yes | Yes | Yes | Yes | 64-bit integer - fully supported |
+| **FLOAT16** | 2B | Yes | Yes | Yes | Yes | Yes | Half-precision float - common in AI inference |
+| **BFLOAT16** | 2B | Yes | Yes | Yes | Yes | Yes | Brain float - common in AI training |
+| **INT8** | 1B | Yes | Yes | Yes | Yes | Yes | 8-bit integer - common in quantization |
+| **UINT8** | 1B | Yes | Yes | Yes | Yes | Yes | 8-bit unsigned integer |
+| **INT16** | 2B | Yes | Yes | Yes | Yes | Yes | 16-bit integer |
+| **BOOL** | 1B | Limited | Limited | Limited | Limited | Yes | Boolean - limited support |
 
-## 可移植原语支持
+## Portable Primitive Support
 
-| 原语 | CUDA | HIP | OpenCL | Vulkan | CPU |
-|------|------|-----|--------|--------|-----|
-| `k_wave_size` / `k_shuffle*` / `k_ballot` | warp 原生 | wavefront 原生 | 有 subgroups 时原生，默认回退单 lane | 原生 subgroup（实测 32/64/8） | 单 lane |
-| `k_reduce_sum/max/min`、`k_prefix_scan` | shuffle 快速路径（`wave>=32` 且整除） | 同 CUDA | 原生子组快速路径；回退树形 | 树形 | 树形 |
-| `k_dot4_i8(a,b,c)` | `__dp4a`（sm_61+），更早架构标量 | 选中 gfx 架构 `sdot4`，其余标量 | 标量展开 | GLSL 标量展开 | 标量（`ace_core` API） |
-| `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` 位转换 | 同 CUDA | `ushort`/`as_float`/`as_uint` | GLSL 位操作 | `ace_core` API（RNE） |
-| `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | 同 CUDA | `fma` / 直接读 / `barrier` | GLSL 内建 / 直接读 / `barrier` | `ace_core` API / 直读 / 空 |
-| `k_threadfence` / `k_threadfence_system` | `__threadfence` / `__threadfence_system` | 同 CUDA | `mem_fence(CLK_GLOBAL_MEM_FENCE)`（两级同一） | `memoryBarrier()`（两级同一） | `ace_core` API（顺序一致屏障，两级同一） |
-| `k_warp_reduce_sum/max/min` | shuffle 快速路径 | 同 CUDA | 原生子组或恒等回退 | GLSL 子组 | 恒等（单 lane） |
-| `atomic_add/max/min/cas/xchg/...` | CUDA 原子内建 | HIP 原子内建 | OpenCL 原子内建 | GLSL 原子 | `ace_core` API（`__atomic`/`Interlocked`） |
-| 多函数源码（helper + 入口） | 支持（`__device__ inline`） | 支持 | 支持（`inline`，指针加 `__global`） | 支持（翻译为 GLSL 函数；带指针 helper 按调用点特化） | 天然支持（成员函数） |
-| 内部编译配置 `max_threads` | `__launch_bounds__` | `__launch_bounds__` | 忽略 | 忽略 | 忽略 |
-| 内部编译配置 `max_regs` | NVRTC `--maxrregcount` | 忽略 | 忽略 | 忽略 | 忽略 |
-| 内部编译配置 `opt_level` | NVRTC 无 `-O` 旋钮 | `-O3`（默认 `-O2`） | 忽略 | 忽略 | 忽略 |
-| 动态共享内存 >48KB | 启动前 `cuFuncSetAttribute` 自动设置 | 启动前 `hipFuncSetAttribute` 自动设置 | 由 launch 配置决定 | shared 数组静态大小 | `calloc` |
+| Primitive | CUDA | HIP | OpenCL | Vulkan | CPU |
+|-----------|------|-----|--------|--------|-----|
+| `k_wave_size` / `k_shuffle*` / `k_ballot` | Native warp | Native wavefront | Native with subgroups, otherwise single-lane fallback | Native subgroup (measured 32/64/8) | Single lane |
+| `k_reduce_sum/max/min`, `k_prefix_scan` | Shuffle fast path (`wave>=32` and divisible) | Same as CUDA | Native subgroup fast path; tree fallback | Tree | Tree |
+| `k_dot4_i8(a,b,c)` | `__dp4a` (sm_61+), scalar on older architectures | `sdot4` on selected gfx architectures, scalar otherwise | Scalar expansion | GLSL scalar expansion | Scalar (`ace_core` API) |
+| `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` bit conversion | Same as CUDA | `ushort`/`as_float`/`as_uint` | GLSL bit operations | `ace_core` API (RNE) |
+| `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | `ace_core` API / direct load / no-op |
+| `k_threadfence` / `k_threadfence_system` | `__threadfence` / `__threadfence_system` | Same as CUDA | `mem_fence(CLK_GLOBAL_MEM_FENCE)` (both levels identical) | `memoryBarrier()` (both levels identical) | `ace_core` API (sequentially consistent barrier, both levels identical) |
+| `k_warp_reduce_sum/max/min` | Shuffle fast path | Same as CUDA | Native subgroup or identity fallback | GLSL subgroup | Identity (single lane) |
+| `atomic_add/max/min/cas/xchg/...` | CUDA atomic built-ins | HIP atomic built-ins | OpenCL atomic built-ins | GLSL atomics | `ace_core` API (`__atomic`/`Interlocked`) |
+| Multi-function source (helper + entry) | Supported (`__device__ inline`) | Supported | Supported (`inline`, pointers get `__global`) | Supported (translated to GLSL functions; pointer helpers specialized per call site) | Naturally supported (member functions) |
+| Internal compile config `max_threads` | `__launch_bounds__` | `__launch_bounds__` | Ignored | Ignored | Ignored |
+| Internal compile config `max_regs` | NVRTC `--maxrregcount` | Ignored | Ignored | Ignored | Ignored |
+| Internal compile config `opt_level` | NVRTC has no `-O` knob | `-O3` (default `-O2`) | Ignored | Ignored | Ignored |
+| Dynamic shared memory > 48KB | `cuFuncSetAttribute` set automatically before launch | `hipFuncSetAttribute` set automatically before launch | Determined by launch config | Static size of the shared array | `calloc` |
 
-> 原内置 GEMM/GEMV 内核已移出框架，作为性能测试用例存在：
-> `tests/bench_gemm.c`（tiled GEMM / INT8 GEMM / MoE 分组 GEMM）与
-> `tests/bench_gemv_quant.c`（Q8_PACKED / Q8_0 / Q4_0 / Q4_K / Q5_K / Q6_K）。
-> 运行：`bench_gemm CUDA`、`bench_gemv_quant CUDA`（可传 `CPU`/`OPENCL`/`HIP` 过滤设备）。
+> The former built-in GEMM/GEMV kernels have been moved out of the framework and now exist as performance test cases:
+> `tests/bench_gemm.c` (tiled GEMM / INT8 GEMM / MoE grouped GEMM) and
+> `tests/bench_gemv_quant.c` (Q8_PACKED / Q8_0 / Q4_0 / Q4_K / Q5_K / Q6_K).
+> Run: `bench_gemm CUDA`, `bench_gemv_quant CUDA` (pass `CPU`/`OPENCL`/`HIP` to filter devices).
 >
-> Qwen4-35B-A3B 风格内核套件与端到端推理基准：`tests/test_qwen4_kernels.c`（正确性）
-> 与 `tests/bench_qwen4.c`（单解码层推理，逐 token 与主机参考比对）。
-> 运行：`test_qwen4_kernels`、`bench_qwen4 CPU` / `bench_qwen4 OPENCL`。
+> Qwen4-35B-A3B-style kernel suite and end-to-end inference benchmark: `tests/test_qwen4_kernels.c` (correctness)
+> and `tests/bench_qwen4.c` (single decoder-layer inference, compared token by token against the host reference).
+> Run: `test_qwen4_kernels`, `bench_qwen4 CPU` / `bench_qwen4 OPENCL`.
 >
-> `test_qwen4_kernels` 还包含从 Qwen4 分支调优思路迁移的可移植内核：
-> `q4_gemv_q8_4rows`（每 block 4 行共享激活、16 元素向量读权重）与
-> `q4_moe_gate_up_i8`（int8 dp4a 融合 gate/up + SwiGLU）。
-> 注意：Vulkan 部分驱动（如 Intel ARL）的 warp 级 shuffle 归约与
-> `gl_SubgroupSize` 行为不完全一致；跨端内核应优先用 `k_reduce_sum`，
-> 或在单 block 单 wave 场景使用 `k_warp_reduce_*`。
+> `test_qwen4_kernels` also includes portable kernels ported from Qwen4 branch tuning ideas:
+> `q4_gemv_q8_4rows` (4 rows per block share activations, 16-element vectorized weight loads) and
+> `q4_moe_gate_up_i8` (int8 dp4a fused gate/up + SwiGLU).
+> Note: on some Vulkan drivers (such as Intel ARL), warp-level shuffle reductions do not fully match
+> `gl_SubgroupSize` behavior. Cross-backend kernels should prefer `k_reduce_sum`, or use
+> `k_warp_reduce_*` only in single-block, single-wave scenarios.
 
-## 后端架构
+## Backend Architecture
 
-### 表驱动设计
+### Table-Driven Design
 
-所有后端采用统一的表驱动架构：
+All backends use the same table-driven architecture:
 
 ```
-┌─────────────────────────────────────────────────────┐
-│                    用户应用层                        │
-│              ACE_KERNEL, ace_kernel_invoke          │
-└─────────────────────────────────────────────────────┘
-                          │
-┌─────────────────────────────────────────────────────┐
-│                    核心引擎层                        │
-│        设备管理、内存管理、内核调度、参数传递        │
-└─────────────────────────────────────────────────────┘
-                          │
-┌─────────────────────────────────────────────────────┐
-│                   后端实现层                         │
-│  ┌──────────┬──────────┬──────────┬──────────┬────────────┐  │
-│  │   CUDA   │    HIP   │  OpenCL  │  Vulkan  │    CPU     │  │
-│  │ device-> │ device-> │ device-> │ device-> │ templates  │  │
-│  │ dtype_   │ dtype_   │ dtype_   │ dtype_   │ + dispatch │  │
-│  │ table    │ table    │ table    │ table    │  loop      │  │
-│  │ ops_     │ ops_     │ ops_     │ ops_     │            │  │
-│  │ table    │ table    │ table    │ table    │            │  │
-│  │ (global) │ (global) │ (global) │ (global) │            │  │
-│  └──────────┴──────────┴──────────┴──────────┴────────────┘  │
-└─────────────────────────────────────────────────────┘
++-----------------------------------------------------+
+|                  User application layer              |
+|              ACE_KERNEL, ace_kernel_invoke           |
++-----------------------------------------------------+
+                          |
++-----------------------------------------------------+
+|                   Core engine layer                  |
+|   Device management, memory management, kernel       |
+|   scheduling, argument passing                       |
++-----------------------------------------------------+
+                          |
++-----------------------------------------------------+
+|                  Backend layer                       |
+|  +--------+--------+--------+--------+------------+  |
+|  |  CUDA  |  HIP   | OpenCL | Vulkan |    CPU     |  |
+|  | dev->  | dev->  | dev->  | dev->  | templates  |  |
+|  | dtype_ | dtype_ | dtype_ | dtype_ | + dispatch |  |
+|  | table  | table  | table  | table  | loop       |  |
+|  | ops_   | ops_   | ops_   | ops_   |            |  |
+|  | table  | table  | table  | table  |            |  |
+|  |(global)|(global)|(global)|(global)|            |  |
+|  +--------+--------+--------+--------+------------+  |
++-----------------------------------------------------+
 ```
 
-每个后端包含：
-- **数据类型表** (`*_dtype_table.h/c`): **设备级别**，根据设备能力动态初始化
-  - 类型名称、扩展、转换函数、宏定义
-  - 根据设备能力自动判断是否需要模拟实现
-  - 每个设备有独立的类型表实例
-- **内核操作表** (`*_kernel_ops_table.h/c`): **全局唯一**，操作注入逻辑通用
-  - 每个操作一个 inject 函数，高内聚实现
-  - 根据类型信息参数自动生成原生或模拟实现
+Each backend contains:
+- **Data type table** (`*_dtype_table.h/c`): **device-scoped**, initialized dynamically from device capabilities
+  - Type names, extensions, conversion functions, macro definitions
+  - Automatically decides whether emulated implementations are needed based on device capabilities
+  - Each device has its own type table instance
+- **Kernel ops table** (`*_kernel_ops_table.h/c`): **globally unique**, generic op injection logic
+  - One inject function per operation, implemented as a cohesive unit
+  - Automatically generates native or emulated implementations from type information
 
-### 架构优势
+### Architectural Advantages
 
-1. **高内聚**: 每个操作的完整实现在一个 inject 函数内
-2. **低耦合**: 类型和操作完全隔离
-3. **易扩展**: 添加新类型只需在类型表中添加条目
-4. **易维护**: 所有类型/操作相关逻辑集中在表中
-5. **多设备支持**: 每个设备独立管理自己的类型表，适应不同硬件能力
+1. **High cohesion**: each operation's full implementation lives in one inject function
+2. **Low coupling**: types and operations are fully isolated
+3. **Easy to extend**: adding a new type only requires a new entry in the type table
+4. **Easy to maintain**: all type/op logic is centralized in the tables
+5. **Multi-device support**: each device manages its own type table, adapting to different hardware capabilities
 
-## 后端状态详情
+## Backend Status Details
 
-### CUDA ✅
-- **编译方式**: NVRTC 运行时编译
-- **依赖**: NVIDIA CUDA Toolkit
-- **表驱动实现**:
-  - `cuda_dtype_table.h/c`: 数据类型表（设备级别，根据计算能力初始化）
-  - `cuda_kernel_ops_table.h/c`: 内核操作表（全局唯一）
-- **特性**:
-  - 完整的内核编译和执行支持
-  - FLOAT16/BFLOAT16 根据计算能力选择原生或模拟实现
-  - 自动启用 `-use_fast_math` 优化性能
-- **最低要求**: CUDA Compute Capability 6.0+ (推荐 FP16 支持)
+### CUDA
+- **Compilation**: NVRTC runtime compilation
+- **Dependency**: NVIDIA CUDA Toolkit
+- **Table-driven implementation**:
+  - `cuda_dtype_table.h/c`: data type table (device-scoped, initialized from compute capability)
+  - `cuda_kernel_ops_table.h/c`: kernel ops table (globally unique)
+- **Features**:
+  - Full kernel compilation and execution support
+  - FLOAT16/BFLOAT16 choose native or emulated implementations based on compute capability
+  - Automatically enables `-use_fast_math` for performance
+- **Minimum requirement**: CUDA Compute Capability 6.0+ (FP16 support recommended)
 
-### HIP ✅
-- **编译方式**: hipRTC 运行时编译
-- **依赖**: AMD ROCm/HIP（默认 `/opt/rocm`，可用 `-DHIP_ROOT_DIR` 指定）
-- **表驱动实现**:
-  - `hip_dtype_table.h/c`: 数据类型表
-  - `hip_kernel_ops_table.h/c`: 内核操作表
-- **特性**:
-  - 使用 `hipGetDeviceProperties` 获取设备架构（如 `gfx906`），自动传给 hipRTC 的 `--offload-arch`
-  - FLOAT16 使用 `__half`，BFLOAT16 使用 `__hip_bfloat16`
-  - 支持标量参数、内存读写和同步，与 CUDA 后端行为一致
-- **已验证**: AMD Radeon gfx906 上全部核心测试通过
+### HIP
+- **Compilation**: hipRTC runtime compilation
+- **Dependency**: AMD ROCm/HIP (default `/opt/rocm`, override with `-DHIP_ROOT_DIR`)
+- **Table-driven implementation**:
+  - `hip_dtype_table.h/c`: data type table
+  - `hip_kernel_ops_table.h/c`: kernel ops table
+- **Features**:
+  - Uses `hipGetDeviceProperties` to obtain the device architecture (e.g. `gfx906`) and passes it to hipRTC `--offload-arch`
+  - FLOAT16 uses `__half`, BFLOAT16 uses `__hip_bfloat16`
+  - Supports scalar arguments, memory read/write, and synchronization with behavior identical to the CUDA backend
+- **Verified**: all core tests pass on AMD Radeon gfx906
 
-### OpenCL ✅
-- **编译方式**: 运行时编译
-- **依赖**: OpenCL SDK
-- **表驱动实现**:
-  - `opencl_dtype_table.h/c`: 数据类型表（设备级别，根据扩展支持初始化）
-  - `opencl_kernel_ops_table.h/c`: 内核操作表（全局唯一）
-- **特性**:
-  - 跨平台 GPU/CPU 支持
-  - FLOAT16 通过 `cl_khr_fp16` 扩展检测
-  - BFLOAT16 使用 `ushort` 存储 + 转换函数
-  - 自动为指针参数添加 `__global` 限定符
-  - 设备属性完整填充：`vendor`/`arch="opencl"`/`warp_size`/`clock_rate_khz`/`l2_cache_size`/`integrated`；
-    子组宽度优先取 `CL_DEVICE_SUB_GROUP_SIZES_INTEL`，默认 fallback 路径 `warp_size=1`，
-    `ACE_OCL_SUBGROUPS=1` 启用 native subgroup 时与 `ACE_DEVICE_WARP_SIZE` 一致
-  - 流扩展：`wait_event` / `query` / `is_capturing` / `launch_host_func`；
-    事件支持 `query`（命令记录入队轻量 marker，不启用队列 profiling）
-  - 内存扩展：`wrap_native`（包装外部 `cl_mem`，`owned=0`）；图捕获无原生 API，返回 `ACE_ERROR_NOT_SUPPORTED`
-- **注意**: 某些设备可能不支持 `cl_khr_fp16` 扩展；部分驱动的 `cl_khr_subgroups` 内建不可用，默认走 workgroup fallback
+### OpenCL
+- **Compilation**: runtime compilation
+- **Dependency**: OpenCL SDK
+- **Table-driven implementation**:
+  - `opencl_dtype_table.h/c`: data type table (device-scoped, initialized from extension support)
+  - `opencl_kernel_ops_table.h/c`: kernel ops table (globally unique)
+- **Features**:
+  - Cross-platform GPU/CPU support
+  - FLOAT16 detected via the `cl_khr_fp16` extension
+  - BFLOAT16 stored as `ushort` plus conversion functions
+  - Automatically adds the `__global` qualifier to pointer arguments
+  - Full device properties: `vendor`/`arch="opencl"`/`warp_size`/`clock_rate_khz`/`l2_cache_size`/`integrated`;
+    subgroup width prefers `CL_DEVICE_SUB_GROUP_SIZES_INTEL`; the default fallback path has `warp_size=1`,
+    and when native subgroups are enabled with `ACE_OCL_SUBGROUPS=1` it matches `ACE_DEVICE_WARP_SIZE`
+  - Stream extensions: `wait_event` / `query` / `is_capturing` / `launch_host_func`;
+    events support `query` (command recording enqueues a lightweight marker; queue profiling stays off)
+  - Memory extensions: `wrap_native` (wraps an external `cl_mem`, `owned=0`); graph capture has no native API and returns `ACE_ERROR_NOT_SUPPORTED`
+- **Notes**: some devices may lack `cl_khr_fp16`; `cl_khr_subgroups` built-ins are unusable on some drivers, so the workgroup fallback is used by default
 
-### Vulkan ✅
-- **编译方式**: SPIR-V 编译（shaderc）
-- **依赖**: Vulkan SDK + shaderc
-- **表驱动实现**:
-  - `vulkan_dtype_table.h/c`: 数据类型表（设备级别，根据特性检测初始化）
-  - `vulkan_kernel_ops_table.h/c`: 内核操作表（全局唯一）
-- **特性**:
-  - 支持所有 Vulkan 设备
-  - 设备能力检测（shaderFloat16/shaderInt64 等）
-  - 根据设备能力自动选择原生或模拟实现
-  - 正确的 push constants 对齐处理
-  - 设备属性完整填充：`vendor` 按 `vendorID` 映射为厂商名（未收录厂商回退 `"Vulkan"`）、
-    `arch="vulkan_<major>_<minor>"`（Vulkan 无厂商架构名，用驱动报告的 API 版本表达实现代次）
-  - 流扩展：`sync` / `query`（非阻塞 fence 查询）/ `wait_event`
-  - 事件以「提交一个空批次」实现：批次排在已入队的流工作之后，因此完成即代表
-    `record` 之前的流工作已完成。事件自带 fence 作为宿主侧观测点，
-    `sync` 等 fence、`query` 查 fence 状态；`wait_event` 在下次 `vkQueueSubmit`
-    上挂 `pWaitSemaphores`（timeline 事件另带 `VkTimelineSemaphoreSubmitInfo` 目标值），
-    由队列在 GPU 侧等待，宿主不阻塞
-  - **注意**: `pWaitDstStageMask` 在 Vulkan 规范中可选，但 Intel ANV 与 Mesa
-    在它为 `NULL` 时会在 `vkQueueSubmit` 内部崩溃，因此显式给 `TOP_OF_PIPE`
-- **扩展要求**:
+### Vulkan
+- **Compilation**: SPIR-V compilation (shaderc)
+- **Dependency**: Vulkan SDK + shaderc
+- **Table-driven implementation**:
+  - `vulkan_dtype_table.h/c`: data type table (device-scoped, initialized from feature detection)
+  - `vulkan_kernel_ops_table.h/c`: kernel ops table (globally unique)
+- **Features**:
+  - Supports all Vulkan devices
+  - Device capability detection (shaderFloat16/shaderInt64, etc.)
+  - Automatically selects native or emulated implementations based on device capabilities
+  - Correct push constant alignment handling
+  - Full device properties: `vendor` mapped from `vendorID` to a vendor name (unknown vendors fall back to `"Vulkan"`),
+    `arch="vulkan_<major>_<minor>"` (Vulkan has no vendor architecture name; the driver-reported API version expresses the implementation generation)
+  - Stream extensions: `sync` / `query` (non-blocking fence query) / `wait_event`
+  - Events are implemented as "submit an empty batch": the batch is ordered after already-enqueued stream work, so its completion implies that all stream work before `record` has completed. The event carries its own fence as the host-side observation point: `sync` waits on the fence and `query` checks its status; `wait_event` attaches `pWaitSemaphores` to the next `vkQueueSubmit` (timeline events also carry a `VkTimelineSemaphoreSubmitInfo` target value), so the queue waits on the GPU side without blocking the host
+  - **Note**: `pWaitDstStageMask` is optional in the Vulkan spec, but Intel ANV and Mesa crash inside `vkQueueSubmit` when it is `NULL`, so it is explicitly set to `TOP_OF_PIPE`
+- **Extension requirements**:
   - FLOAT16: `GL_EXT_shader_explicit_arithmetic_types_float16`
   - INT64: `GL_EXT_shader_explicit_arithmetic_types_int64`
 
-### CPU ✅
-- **状态**: 完整实现，无需运行时动态编译
-- **设备数量**: 1（本机 CPU）
-- **实现方式**: `ACE_KERNEL` 宏同时展开内核源码字符串和 C++ 类模板，CPU 后端按数据类型实例化并执行
-- **分发实现**: 用户文件中的 `ACE_KERNEL` 只生成单线程执行回调 `_ace_cpu_thread_*`；回调通过核心桥接 `src/core/engine_cpu.c` 转发到 CPU 后端的 `src/cpu/cpu_dispatch.c`。grid/block 循环、线程数和 OpenMP 并行调度全部位于 CPU 后端，不在 `ace.h` 中。
-- **并行性**: 后端通过 CMake 自动检测 OpenMP（`ACE_CPU_ENABLE_OPENMP` 默认 ON），逻辑线程数 >= 4096 时并行执行，否则串行执行；线程数由标准 `OMP_NUM_THREADS` 控制。`GID/LID/BSIZE` 为线程局部变量，OpenMP 并行安全。
-- **共享内存/屏障**: 支持 `ACE_SHARED(type, name, count)` 与 `BARRIER()`；检测到内核使用这两个原语时自动切换为块级调度（每个 block 用 OpenMP 线程组执行，默认 256KB 块共享缓冲区，可由 `cfg.shared_mem` 调整）。该模式要求编译时启用 OpenMP。
-- **限制**: 块级模式每个 block 创建 `BSIZE` 个线程，应使用合理块大小；未启用 OpenMP 时共享内存内核返回 `ACE_ERROR_BACKEND`；`GID` 按 `x + nx*(y + ny*z)` 线性化，与 GPU 后端的 1D `GID` 约定在 1D 启动下一致
-- **使用方式**: 与其他后端完全一致；定义 `ACE_KERNEL` 的源文件需按 C++ 编译
-- **支持**: 全部数据类型、标量参数、内存读写和同步；`test_kernel`、`test_dtype`、`test_memory` 均把 CPU 作为真实设备逐一运行
-- **运行时扩展**: 流（`create`/`destroy`/`sync`/`query`/`wait_event`/`is_capturing`/`launch_host_func`）、
-  事件（`record`/`sync`/`query`）、异步内存与主机内存注册；
-  无原生 `kernel_launch_async` 时核心层退化为同步启动，`ace_kernel_invoke_async` 同样可用；
-  图捕获（`ace_graph_*`）返回 `ACE_ERROR_NOT_SUPPORTED`
+### CPU
+- **Status**: complete implementation, no runtime dynamic compilation required
+- **Device count**: 1 (the local CPU)
+- **Implementation**: the `ACE_KERNEL` macro expands both a kernel source string and a C++ class template; the CPU backend instantiates and executes per data type
+- **Dispatch**: `ACE_KERNEL` in user files only generates a single-threaded execution callback `_ace_cpu_thread_*`; the callback is forwarded through the core bridge `src/core/engine_cpu.c` to the CPU backend's `src/cpu/cpu_dispatch.c`. The grid/block loops, thread count, and OpenMP scheduling all live in the CPU backend, not in `ace.h`.
+- **Parallelism**: the backend auto-detects OpenMP via CMake (`ACE_CPU_ENABLE_OPENMP` defaults to ON); it runs in parallel when the logical thread count is >= 4096, otherwise serially; the thread count is controlled by standard `OMP_NUM_THREADS`. `GID/LID/BSIZE` are thread-local, so OpenMP parallelism is safe.
+- **Shared memory/barriers**: supports `ACE_SHARED(type, name, count)` and `BARRIER()`; when a kernel uses these primitives, scheduling switches to block-level mode (each block runs on an OpenMP thread group, default 256KB block shared buffer, tunable via `cfg.shared_mem`). This mode requires OpenMP to be enabled at build time.
+- **Limitations**: block-level mode spawns `BSIZE` threads per block, so use reasonable block sizes; without OpenMP, shared-memory kernels return `ACE_ERROR_BACKEND`; `GID` is linearized as `x + nx*(y + ny*z)`, consistent with the 1D `GID` convention of GPU backends under 1D launches
+- **Usage**: identical to other backends; source files that define `ACE_KERNEL` must be compiled as C++
+- **Support**: all data types, scalar arguments, memory read/write, and synchronization; `test_kernel`, `test_dtype`, and `test_memory` all run the CPU as a real device
+- **Runtime extensions**: streams (`create`/`destroy`/`sync`/`query`/`wait_event`/`is_capturing`/`launch_host_func`),
+  events (`record`/`sync`/`query`), async memory and host memory registration;
+  without a native `kernel_launch_async`, the core layer degrades to a synchronous launch, so `ace_kernel_invoke_async` still works;
+  graph capture (`ace_graph_*`) returns `ACE_ERROR_NOT_SUPPORTED`
 
-## 测试状态
+## Test Status
 
-当前环境（CPU + NVIDIA CUDA + OpenCL）运行测试：
-核心 CTest 全部通过，按设备统计如下：
-- `API_Test`：7/7 通过
-- `Memory_Test`：27/27 通过
-- `Kernel_Test`：30/30 通过
-- `Data_Type_Test`：27/27 通过
-- `LLM_Kernel_Test`：9/9 通过
-- `Portability_Test`：69/69 通过
-- `Qwen4_Kernel_Test`：9/9 通过
-- `Mixed_Dtype_Test`：3/3 通过
-- `Device_Lib_Test`：9/9 通过
-- `Runtime_Test`：15/15 通过（设备属性/能力宏/事件/异步调用/原生包装 × CPU/CUDA/OpenCL）
-- `Profile_Test`：9/9 通过（内核剖析回调：宿主侧即时计时、设备侧异步计时、关闭零回调 × CPU/CUDA/OpenCL）
-- `Gateway_Test`：PASS
-- `MultiDevice_Test`：2/2 通过（CPU/CUDA/OpenCL 跨设备拷贝与带偏移/2D 拷贝）
+Tests run in the current environment (CPU + NVIDIA CUDA + OpenCL):
+all core CTest cases pass. Per-device summary:
+- `API_Test`: 7/7 passed
+- `Memory_Test`: 27/27 passed
+- `Kernel_Test`: 30/30 passed
+- `Data_Type_Test`: 27/27 passed
+- `LLM_Kernel_Test`: 9/9 passed
+- `Portability_Test`: 69/69 passed
+- `Qwen4_Kernel_Test`: 9/9 passed
+- `Mixed_Dtype_Test`: 3/3 passed
+- `Device_Lib_Test`: 9/9 passed
+- `Runtime_Test`: 15/15 passed (device properties/capability macros/events/async invocation/native wrapping x CPU/CUDA/OpenCL)
+- `Profile_Test`: 9/9 passed (kernel profiling callback: immediate host-side timing, device-side async timing, zero callbacks when disabled x CPU/CUDA/OpenCL)
+- `Gateway_Test`: PASS
+- `MultiDevice_Test`: 2/2 passed (CPU/CUDA/OpenCL cross-device copies, offset copies, and 2D copies)
 
-### 性能对齐
+### Performance Alignment
 
-逐段性能分析与实测对比见 `docs/PERFORMANCE.md`；`bench_backends` 提供
-CPU/CUDA/OpenCL 的启动、事件、带宽、算力、冷编译、网关与跨设备拷贝对比矩阵。
-当前优化包括 CUDA/HIP 流级同步、OpenCL 默认队列去 profiling 与标量参数缓存、
-主机暂存缓冲复用、网关/CPU 热路径去 `getenv` 与重复扫描、Vulkan 调试输出门控，
-以及可选内核剖析回调 `ace_kernel_profile_set`。
+For per-stage performance analysis and measured comparisons, see `docs/PERFORMANCE.md`; `bench_backends` provides a
+CPU/CUDA/OpenCL comparison matrix covering launch, events, bandwidth, compute, cold compile, gateway, and cross-device copy.
+Current optimizations include CUDA/HIP stream-level synchronization, disabling profiling on the OpenCL default queue and caching scalar arguments,
+reusing host staging buffers, removing `getenv` and repeated scans from the gateway/CPU hot paths, gating Vulkan debug output,
+and the optional kernel profiling callback `ace_kernel_profile_set`.
 
-> Vulkan 后端已在当前环境构建并验证：9/9 测试通过（使用本地安装的 `libvulkan-dev` + `libshaderc-dev`；官方 apt 包同样适用）。
+> The Vulkan backend has been built and verified in the current environment: 9/9 tests pass (using locally installed `libvulkan-dev` + `libshaderc-dev`; the official apt packages work as well).
 
-### 后端测试覆盖
-- CPU: ✅ 通过（单线程静态模板执行）
-- CUDA: ✅ 通过（使用系统 `/usr/local/cuda-13.1`）
-- HIP: ✅ 通过
-- OpenCL: ✅ 通过
+### Backend Test Coverage
+- CPU: pass (single-threaded static template execution)
+- CUDA: pass (system `/usr/local/cuda-13.1`)
+- HIP: pass
+- OpenCL: pass
 
-### 数据类型测试 (`test_dtype`)
-- **覆盖范围**: FLOAT32/FLOAT64/INT32/INT64/FLOAT16/BFLOAT16/INT8/UINT8/INT16
-  × ADD/SUB/MUL/DIV/SQUARE/ABS/SCALE/MAX/MIN/EQ/NE/LT/LE/GT/GE
-- **验证内容**: 通用 double 期望值、dtype 归一化、输出 guard 越界检查、重复编译缓存
-- **测试结果**: CPU/CUDA/OpenCL/HIP 四个后端设备下 36 passed, 0 failed, 0 skipped
+### Data Type Tests (`test_dtype`)
+- **Coverage**: FLOAT32/FLOAT64/INT32/INT64/FLOAT16/BFLOAT16/INT8/UINT8/INT16
+  x ADD/SUB/MUL/DIV/SQUARE/ABS/SCALE/MAX/MIN/EQ/NE/LT/LE/GT/GE
+- **Checks**: generic double expected values, dtype normalization, output guard bounds checks, repeated compilation cache
+- **Result**: 36 passed, 0 failed, 0 skipped on CPU/CUDA/OpenCL/HIP
 
-### 功能测试 (`test_kernel`)
-- 二元算术：ADD/SUB/MUL/DIV
-- 标量参数：SCALE/FILL
-- 内存搬运：COPY
-- 激活与数学函数：ReLU/Sigmoid/ABS/SQUARE/sqrt/exp/sin/cos/log/pow
-- 边界 guard、1D launch 配置、重复调用缓存命中、大尺寸并行分发
+### Functional Tests (`test_kernel`)
+- Binary arithmetic: ADD/SUB/MUL/DIV
+- Scalar arguments: SCALE/FILL
+- Memory transfer: COPY
+- Activations and math functions: ReLU/Sigmoid/ABS/SQUARE/sqrt/exp/sin/cos/log/pow
+- Boundary guards, 1D launch configuration, repeated-call cache hits, large-size parallel dispatch
 
-## 性能基准
+## Performance Benchmarks
 
-运行基准测试：
+Run the benchmarks:
 ```bash
 cd build && ./bin/benchmark
 ```
 
-测试项目：
-- 向量加法带宽
-- 向量乘法带宽
+Test items:
+- Vector addition bandwidth
+- Vector multiplication bandwidth
 
-输出每个设备的有效带宽（GB/s）并校验结果；基准测试不纳入 CTest。
+Reports effective bandwidth (GB/s) per device and validates results; benchmarks are not part of CTest.
 
-## 使用示例
+## Usage Examples
 
-### FLOAT16 使用示例
+### FLOAT16 Example
 ```c
 #include "ace.h"
 
-// 定义内核（使用泛型 ACE_T）
+/* Define a kernel (using generic ACE_T) */
 ACE_KERNEL(vec_add_fp16,
     void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
@@ -267,14 +263,14 @@ ACE_KERNEL(vec_add_fp16,
     }
 );
 
-// 执行 FLOAT16 内核
+/* Execute the FLOAT16 kernel */
 void* args[] = {&n, buf_a, buf_b, buf_c};
 size_t sizes[] = {sizeof(int), ACE_ARG_BUFFER, ACE_ARG_BUFFER, ACE_ARG_BUFFER};
 ace_kernel_invoke(dev, _ace_get_vec_add_fp16(),
                   ACE_DTYPE_FLOAT16, N, args, sizes, 4);
 ```
 
-### 标量参数示例（SCALE 操作）
+### Scalar Argument Example (SCALE operation)
 ```c
 ACE_KERNEL(vec_scale,
     void vec_scale(int n, ACE_T alpha, ACE_T* a, ACE_T* c) {
@@ -283,60 +279,60 @@ ACE_KERNEL(vec_scale,
     }
 );
 
-// FLOAT32
+/* FLOAT32 */
 float alpha = 2.0f;
 ace_kernel_invoke(dev, _ace_get_vec_scale(), ACE_DTYPE_FLOAT32, N,
                   (void*[]){&n, &alpha, buf_a, buf_c},
                   (size_t[]){sizeof(int), sizeof(float), 0, 0}, 4);
 
-// FLOAT16
+/* FLOAT16 */
 uint16_t alpha = ace_float_to_float16(2.0f);
 ace_kernel_invoke(dev, _ace_get_vec_scale(), ACE_DTYPE_FLOAT16, N,
                   (void*[]){&n, &alpha, buf_a, buf_c},
                   (size_t[]){sizeof(int), sizeof(uint16_t), 0, 0}, 4);
 ```
 
-## 更新日志
+## Changelog
 
-### v1.2.6 (最新)
-- ✅ 全局设备函数库 `ACE_DEVICE_LIB`：跨 `ACE_KERNEL` 共享设备侧公共 helper，五端注入 + 缓存键纳入库版本；`Device_Lib_Test` 通过
+### v1.2.6 (latest)
+- Global device function library `ACE_DEVICE_LIB`: share device-side helpers across `ACE_KERNEL` blocks, injected on all five backends and included in the cache key as a library version; `Device_Lib_Test` passes
 
 ### v1.2.5
-- ✅ 双类型内核 `ACE_KERNEL_MIXED` + `dtype2` 缓存键：`ACE_T`（dtype）与 `ACE_T2`（cfg->dtype2，`ACE_DTYPE_AUTO` 跟随主类型）可在单内核混用，`k_to_float2/k_from_float2` 转换辅助；五端注入 `ACE_T2` 与仿真类型定义，CPU 侧模板分派；普通 `ACE_KERNEL` 零组合开销
-- ✅ 新增 `Mixed_Dtype_Test`（5 组 `(ACE_T, ACE_T2)` × 2 内核，CPU/OpenCL 通过），修正 Vulkan `VK_MIXED_PREFIX` 占位符缺失与参数错位
+- Dual-type kernels `ACE_KERNEL_MIXED` + `dtype2` cache key: `ACE_T` (dtype) and `ACE_T2` (cfg->dtype2, `ACE_DTYPE_AUTO` follows the primary type) can be mixed in one kernel, with `k_to_float2/k_from_float2` conversion helpers; all five backends inject `ACE_T2` and emulated type definitions, CPU dispatches via templates; regular `ACE_KERNEL` has zero combination overhead
+- Added `Mixed_Dtype_Test` (5 `(ACE_T, ACE_T2)` pairs x 2 kernels, passes on CPU/OpenCL); fixed the missing `VK_MIXED_PREFIX` placeholder and argument misalignment in Vulkan
 
 ### v1.2.4
-- ✅ 128-bit 向量访存与打包点积原语（`k_vload4f/k_vstore4f/k_vload4u/k_vstore4u`、`k_vdot4_i8`、`k_f16x2_to_f32/k_bf16x2_to_f32`），五端统一
-- ✅ CPU 块级集合原语 API 化：`k_reduce_sum/max/min`、`k_prefix_scan`、`_ace_shared_alloc` 收敛到 `ace_core`，`ace.h` 仅薄转发；归约/扫描屏障次数降为固定 2 次
-- ✅ Qwen4 风格向量内核与标量与向量 Q8 GEMV 微基准（`bench_vec_gemv`）
+- 128-bit vector memory access and packed dot-product primitives (`k_vload4f/k_vstore4f/k_vload4u/k_vstore4u`, `k_vdot4_i8`, `k_f16x2_to_f32/k_bf16x2_to_f32`), unified across all five backends
+- CPU block-level collective primitives moved to the API: `k_reduce_sum/max/min`, `k_prefix_scan`, `_ace_shared_alloc` consolidated into `ace_core`, with `ace.h` only thin-forwarding; reduction/scan barrier count reduced to a fixed 2
+- Qwen4-style vector kernels and scalar/vector Q8 GEMV microbenchmarks (`bench_vec_gemv`)
 
 ### v1.2.1
-- ✅ 新增 `ACE_SHARED` 共享内存与可移植 `BARRIER()`：CUDA/HIP/OpenCL/CPU 全部支持
-- ✅ CPU 检测到共享内存/屏障内核时自动切换块级 OpenMP 调度（调度细节留在 CPU 后端）
-- ✅ GPU 后端参数上限从 16 提升到 32，并检查 OpenCL `clSetKernelArg` 错误
-- ✅ 内核代码生成调试输出默认关闭，设置 `ACE_DEBUG_KERNEL=1` 后开启
-- ✅ `Kernel_Test` 新增共享内存块归约测试
+- Added `ACE_SHARED` shared memory and portable `BARRIER()`: supported on CUDA/HIP/OpenCL/CPU
+- CPU automatically switches to block-level OpenMP scheduling for kernels using shared memory/barriers (scheduling details stay in the CPU backend)
+- GPU backend argument limit raised from 16 to 32, and OpenCL `clSetKernelArg` errors are checked
+- Kernel codegen debug output is off by default; set `ACE_DEBUG_KERNEL=1` to enable
+- Added a shared-memory block reduction test to `Kernel_Test`
 
 ### v1.2.0
-- ✅ 统一 1D/2D/3D 索引语义：`GID_X/Y/Z`、`LID_X/Y/Z`、`BID_X/Y/Z`、`BSIZE`、`NBLOCKS`、`GRID_X/Y/Z`
-- ✅ 新增 LLM 类型转换与数学辅助函数：`k_to_float`、`k_from_float`、`kexp`、`krsqrt` 等
-- ✅ 新增 `ace_buffer_copy`（同设备后端直拷、跨设备自动经主机暂存）和缓冲区越界检查
-- ✅ 修复 CUDA 多设备上下文切换下内存读/写/释放的上下文选择
-- ✅ 新增 LLM 内核测试（RMSNorm/SwiGLU/softmax/行向量线性层）和多设备测试
-- ✅ 新增 `docs/LLM_GUIDE.md` 与 `docs/ROADMAP.md`
+- Unified 1D/2D/3D index semantics: `GID_X/Y/Z`, `LID_X/Y/Z`, `BID_X/Y/Z`, `BSIZE`, `NBLOCKS`, `GRID_X/Y/Z`
+- Added LLM type conversion and math helpers: `k_to_float`, `k_from_float`, `kexp`, `krsqrt`, etc.
+- Added `ace_buffer_copy` (direct copy on the same backend, automatic host staging across devices) and buffer bounds checks
+- Fixed context selection for memory read/write/free under multi-device context switching in CUDA
+- Added LLM kernel tests (RMSNorm/SwiGLU/softmax/row-vector linear layer) and multi-device tests
+- Added `docs/LLM_GUIDE.md` and `docs/ROADMAP.md`
 
 ### v1.1.0
-- ✅ 重构：将数据类型表从全局改为设备级别
-  - CUDA: 根据计算能力动态初始化
-  - OpenCL: 根据设备扩展支持动态初始化
-  - Vulkan: 根据设备特性动态初始化
-- ✅ 测试：实现整数类型的 DIV 和 SCALE 操作测试
-- ✅ 修复：UINT8 减法测试的无符号溢出回绕验证
+- Refactor: data type tables changed from global to device-scoped
+  - CUDA: initialized dynamically from compute capability
+  - OpenCL: initialized dynamically from device extension support
+  - Vulkan: initialized dynamically from device features
+- Tests: implemented DIV and SCALE operation tests for integer types
+- Fix: verified unsigned wraparound for UINT8 subtraction tests
 
 ### v1.0.0
-- ✅ 完成三后端表驱动架构重构
-- ✅ 修复 Vulkan 后端 FLOAT16/BF16/INT64/FLOAT64 支持
-- ✅ 修复 Vulkan push constants 对齐问题
-- ✅ 修复 OpenCL `__global` 限定符位置
-- ✅ 修复 OpenCL 标量参数传递
-- ✅ 测试体系重构：4 个核心测试 + 3 个示例测试，全部通过
+- Completed the table-driven architecture refactor for the three backends
+- Fixed FLOAT16/BF16/INT64/FLOAT64 support in the Vulkan backend
+- Fixed Vulkan push constant alignment
+- Fixed the OpenCL `__global` qualifier position
+- Fixed OpenCL scalar argument passing
+- Refactored the test suite: 4 core tests + 3 example tests, all passing
