@@ -518,7 +518,8 @@ static ace_error_t cuda_host_alloc(void* dev, size_t size, unsigned int flags, v
     void* p = NULL;
     CUresult r = cuMemHostAlloc(&p, size ? size : 1, cflags);
     if (r != CUDA_SUCCESS) {
-        printf("[CUDA] cuMemHostAlloc(%zu, flags=%u) failed: %d\n", size, cflags, (int)r);
+        printf("[CUDA] cuMemHostAlloc(%llu, flags=%u) failed: %d\n",
+               (unsigned long long)size, cflags, (int)r);
         return ACE_ERROR_MEM;
     }
     if (dev_ptr && (flags & ACE_HOST_ALLOC_MAPPED)) {
@@ -582,7 +583,7 @@ static ace_error_t cuda_alloc_async(void* dev, size_t size, void** ptr, void* st
     if (r != CUDA_SUCCESS) {
         free(buf);
         if (r == CUDA_ERROR_NOT_SUPPORTED) return ACE_ERROR_NOT_SUPPORTED;
-        printf("[CUDA] cuMemAllocAsync(%zu) failed: %d\n", size, (int)r);
+        printf("[CUDA] cuMemAllocAsync(%llu) failed: %d\n", (unsigned long long)size, (int)r);
         return ACE_ERROR_MEM;
     }
     buf->size = size;
@@ -650,7 +651,8 @@ static ace_error_t cuda_module_load(void* dev, const void* image, size_t image_s
     CUmodule m = NULL;
     CUresult r = cuModuleLoadDataEx(&m, image, 0, NULL, NULL);
     if (r != CUDA_SUCCESS || !m) {
-        printf("[CUDA] cuModuleLoadDataEx failed: %d (image %zu bytes)\n", r, image_size);
+        printf("[CUDA] cuModuleLoadDataEx failed: %d (image %llu bytes)\n", r,
+               (unsigned long long)image_size);
         return ACE_ERROR_COMPILE;
     }
     *module_out = (void*)m;

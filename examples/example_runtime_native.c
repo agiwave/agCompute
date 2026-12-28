@@ -48,8 +48,8 @@ int main(int argc, char** argv) {
 
     ace_device_props_t props;
     ace_device_props(dev, &props);
-    printf("Device: %s (SM %d, %zu MB)\n", props.name, props.compute_units,
-           props.total_memory >> 20);
+    printf("Device: %s (SM %d, %llu MB)\n", props.name, props.compute_units,
+           (unsigned long long)(props.total_memory >> 20));
 
     ace_buffer_t bx, by, cy;
     if (check(ace_buffer_alloc(dev, N * sizeof(float), &bx), "alloc x")) return 1;

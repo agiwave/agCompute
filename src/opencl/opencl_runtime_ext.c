@@ -395,7 +395,7 @@ static ace_error_t ocl_alloc_managed(void* dev, size_t size, void** ptr) {
         svm = clSVMAlloc(d->context, CL_MEM_READ_WRITE, size, 0);
     }
     if (!svm) {
-        printf("[OpenCL] clSVMAlloc failed (%zu bytes)\n", size);
+        printf("[OpenCL] clSVMAlloc failed (%llu bytes)\n", (unsigned long long)size);
         return ACE_ERROR_MEM;
     }
 

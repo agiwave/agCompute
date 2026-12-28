@@ -482,10 +482,12 @@ static int run_kv_append(ace_device_t dev, const q4_cfg_t* cfg) {
     for (int i = 0; i < kv_dim; i++) {
         float ek = host_read(hk, i, cfg) / scale;
         int qk = (int)(ek + (ek >= 0 ? 0.5f : -0.5f));
-        if (qk > 127) qk = 127; if (qk < -127) qk = -127;
+        if (qk > 127) qk = 127;
+        if (qk < -127) qk = -127;
         float ev = host_read(hv, i, cfg) / scale;
         int qv = (int)(ev + (ev >= 0 ? 0.5f : -0.5f));
-        if (qv > 127) qv = 127; if (qv < -127) qv = -127;
+        if (qv > 127) qv = 127;
+        if (qv < -127) qv = -127;
         ACE_TEST_CHECK_MSG(hkq[pos * kv_dim + i] == (signed char)qk,
                            "%s kv_append k[%d]: %d vs %d", cfg->name, i,
                            hkq[pos * kv_dim + i], qk);

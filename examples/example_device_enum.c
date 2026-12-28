@@ -25,8 +25,9 @@ int main() {
                                props.type == ACE_DEVICE_VULKAN ? "Vulkan" : "CPU";
             
             printf("[%d] %s: %s\n", i, type, props.name);
-            printf("    Vendor: %s, Compute units: %d, Memory: %zu MB\n",
-                   props.vendor, props.compute_units, props.total_memory / (1024*1024));
+            printf("    Vendor: %s, Compute units: %d, Memory: %llu MB\n",
+                   props.vendor, props.compute_units,
+                   (unsigned long long)(props.total_memory / (1024*1024)));
             
             /* 简单测试 */
             ace_buffer_t buf;

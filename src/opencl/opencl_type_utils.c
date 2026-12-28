@@ -373,15 +373,12 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
     ace_find_entry_func(funcs, nfuncs, name, &entry_idx);
 
     const char* entry_sig = NULL;
-    size_t entry_len = 0;
     if (entry_idx >= 0) {
         entry_sig = strchr(funcs[entry_idx].start, '(');
-        if (entry_sig && entry_sig < funcs[entry_idx].end)
-            entry_len = (size_t)(funcs[entry_idx].end - entry_sig);
-        else
+        if (!(entry_sig && entry_sig < funcs[entry_idx].end))
             entry_sig = NULL;
     }
-    if (!entry_sig) { entry_sig = strchr(src, '('); entry_len = entry_sig ? strlen(entry_sig) : 0; }
+    if (!entry_sig) entry_sig = strchr(src, '(');
 
     size_t helpers_len = ace_device_lib_size("inline ") + 64;
     for (int i = 0; i < nfuncs; i++) {
