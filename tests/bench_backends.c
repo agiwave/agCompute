@@ -182,7 +182,7 @@ static double measure_launch_sync(ace_device_t dev, ace_buffer_t out) {
     ace_kernel_t k = _ace_get_bb_noop();
     ace_launch_config_t cfg = ace_launch_1d(1, 1);
     void* args[1] = { out };
-    int sizes[1] = { 0 };
+    size_t sizes[1] = { 0 };
     for (int i = 0; i < 8; i++)
         ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &cfg, args, sizes, 1);
     int iters = 0;
@@ -203,7 +203,7 @@ static double measure_launch_async(ace_device_t dev, ace_buffer_t out,
     ace_kernel_t k = _ace_get_bb_noop();
     ace_launch_config_t cfg = ace_launch_1d(1, 1);
     void* args[1] = { out };
-    int sizes[1] = { 0 };
+    size_t sizes[1] = { 0 };
     const int batch = 32;
     for (int r = 0; r < 4; r++) {
         for (int i = 0; i < batch; i++)
@@ -297,7 +297,7 @@ typedef struct {
     ace_kernel_t k;
     ace_launch_config_t cfg;
     void* args[16];
-    int sizes[16];
+    size_t sizes[16];
     int nargs;
     double work;     /* 每次启动的字节数或 FLOPs */
     int batch;
@@ -354,7 +354,7 @@ static double measure_compile_ms(ace_device_t dev, ace_buffer_t out) {
         if (!k) continue;
         ace_launch_config_t cfg = ace_launch_1d(1, 1);
         void* args[1] = { out };
-        int sizes[1] = { 0 };
+        size_t sizes[1] = { 0 };
         double t0 = ace_bench_ms();
         ace_error_t err = ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &cfg, args, sizes, 1);
         double dt = ace_bench_ms() - t0;
@@ -373,7 +373,7 @@ static double measure_gateway_us(ace_device_t dev, ace_buffer_t out, ace_stream_
     if (ace_buffer_native_ptr(out, &native_out) != ACE_OK || !native_out) return -1.0;
 
     const void* tag = (const void*)(uintptr_t)0xBEEF0001u;
-    int arg_sizes[1] = { 0 };
+    size_t arg_sizes[1] = { 0 };
     if (ace_gateway_register_kernel(tag, _ace_get_bb_noop(), ACE_DTYPE_FLOAT32,
                                     arg_sizes, 1, NULL) != ACE_OK)
         return -1.0;
@@ -403,7 +403,7 @@ static double measure_gateway_us(ace_device_t dev, ace_buffer_t out, ace_stream_
     ace_kernel_t k = _ace_get_bb_noop();
     ace_launch_config_t cfg = ace_launch_1d(1, 1);
     void* args[1] = { out };
-    int sizes[1] = { 0 };
+    size_t sizes[1] = { 0 };
     for (int i = 0; i < batch; i++)
         ace_kernel_launch_async(dev, k, ACE_DTYPE_FLOAT32, &cfg, args, sizes, 1, stream);
     ace_stream_sync(stream);

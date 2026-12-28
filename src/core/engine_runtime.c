@@ -161,7 +161,7 @@ ace_error_t ace_stream_launch_host_func(ace_stream_t stream, void (*fn)(void*), 
 
 ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
                                     ace_dtype_t dtype, size_t n,
-                                    void** args, size_t* sizes, int nargs,
+                                    void** args, const size_t* sizes, int nargs,
                                     ace_stream_t stream) {
     if (!dev || !kernel || !stream) return ACE_ERROR_INVALID;
     if (stream->dev != dev) return ACE_ERROR_INVALID;
@@ -171,7 +171,7 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
 
     /* 优先使用后端原生异步启动；没有异步入口的后端（例如 CPU）退化为
      * 同步启动（语义等价，调用方 sync 仍会成功），使上层代码无需区分设备。
-     * 参数编组与 ace_kernel_invoke 一致：指针参数（sizes[i] <= 0）解包
+     * 参数编组与 ace_kernel_invoke 一致：指针参数（sizes[i] == ACE_ARG_BUFFER）解包
      * ace_buffer_t 为后端缓冲对象；内核必须在流所属的设备与后端上执行，
      * 不能因参数缓冲区所属设备不同而改到另一后端配当前流句柄启动。 */
     kernel_template_t* tmpl = engine_get_template(kernel);
@@ -184,13 +184,13 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
     size_t arg_sizes[MAX_INVOKE_ARGS];
 
     for (int i = 0; i < nargs; i++) {
-        if (sizes[i] <= 0) {
+        if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
         } else {
             processed_args[i] = args[i];
-            arg_sizes[i] = (size_t)sizes[i];
+            arg_sizes[i] = sizes[i];
         }
     }
 
@@ -218,7 +218,7 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
 
 ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
                                     ace_dtype_t dtype, ace_launch_config_t* config,
-                                    void** args, int* sizes, int nargs,
+                                    void** args, const size_t* sizes, int nargs,
                                     ace_stream_t stream) {
     if (!dev || !kernel || !stream) return ACE_ERROR_INVALID;
     if (stream->dev != dev) return ACE_ERROR_INVALID;
@@ -236,13 +236,13 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
     size_t arg_sizes[MAX_INVOKE_ARGS];
 
     for (int i = 0; i < nargs; i++) {
-        if (sizes[i] <= 0) {
+        if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
         } else {
             processed_args[i] = args[i];
-            arg_sizes[i] = (size_t)sizes[i];
+            arg_sizes[i] = sizes[i];
         }
     }
 
@@ -323,7 +323,7 @@ typedef struct {
     ace_kernel_t kernel;
     ace_dtype_t dtype;
     ace_gateway_filter_fn filter;
-    int arg_sizes[MAX_INVOKE_ARGS];
+    size_t arg_sizes[MAX_INVOKE_ARGS];
     int nargs;
 } gw_hot_t;
 
@@ -447,7 +447,7 @@ ace_device_t ace_gateway_device(void) {
 ace_error_t ace_gateway_register_kernel(const void* native_func,
                                         ace_kernel_t kernel,
                                         ace_dtype_t dtype,
-                                        const int* arg_sizes, int nargs,
+                                        const size_t* arg_sizes, int nargs,
                                         ace_gateway_filter_fn filter) {
     if (!native_func || !kernel) return ACE_ERROR_INVALID;
     if (nargs < 0 || nargs > MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
@@ -571,7 +571,7 @@ static ace_error_t gw_launch_hot(const void* func,
                 GW_UNLOCK();
             }
             void* processed[MAX_INVOKE_ARGS];
-            int sizes[MAX_INVOKE_ARGS];
+            size_t sizes[MAX_INVOKE_ARGS];
             ace_buffer_t eph_bufs[MAX_INVOKE_ARGS];
             int n_eph_bufs = 0;
             int ok = (st != NULL);
@@ -1213,7 +1213,7 @@ ace_error_t ace_native_get_kernel(ace_module_t module, const char* name,
 
 ace_error_t ace_native_kernel_launch(ace_kernel_t kernel,
                                      ace_launch_config_t* cfg,
-                                     void** args, size_t* sizes, int nargs,
+                                     void** args, const size_t* sizes, int nargs,
                                      ace_stream_t stream) {
     if (!kernel) return ACE_ERROR_INVALID;
     intptr_t kid = (intptr_t)kernel;
@@ -1234,7 +1234,7 @@ ace_error_t ace_native_kernel_launch(ace_kernel_t kernel,
     }
 
     /* Unwrap ace_buffer_t args to backend buffer objects, mirroring
-     * ace_kernel_invoke's marshalling: for pointer args (sizes[i] <= 0),
+     * ace_kernel_invoke's marshalling: for pointer args (sizes[i] == ACE_ARG_BUFFER),
      * replace the ace_buffer_t wrapper with its ->ptr field (which holds
      * the backend buffer object the backend knows how to dereference). */
     if (nargs < 0 || nargs > 32) return ACE_ERROR_INVALID;
@@ -1242,7 +1242,7 @@ ace_error_t ace_native_kernel_launch(ace_kernel_t kernel,
 
     void* processed_args[32];
     for (int i = 0; i < nargs; i++) {
-        if (sizes[i] <= 0) {
+        if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
         } else {

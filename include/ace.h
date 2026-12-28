@@ -30,7 +30,7 @@
  *   // 5. 执行内核（自动异步）
  *   int n = N;
  *   void* args[] = {&n, a, b, c};
- *   int sizes[] = {sizeof(int), ACE_ARG_BUFFER, ACE_ARG_BUFFER, ACE_ARG_BUFFER};
+ *   size_t sizes[] = {sizeof(int), ACE_ARG_BUFFER, ACE_ARG_BUFFER, ACE_ARG_BUFFER};
  *   ace_kernel_invoke(dev, _ace_get_vec_add(), ACE_DTYPE_FLOAT32, N, args, sizes, 4);
  *   
  *   // 6. 读取结果（自动同步）
@@ -300,9 +300,9 @@ typedef void* ace_kernel_t;
  * 参数传递设计 - 使用 sizeof() 表示参数大小
  * ============================================================================ */
 
-/* 参数大小规则：
- * - 正数 (>0)：表示标量参数的字节数，如 sizeof(int)、sizeof(float) 等
- * - 0 或负数：表示缓冲区 (ace_buffer_t)
+/* 参数大小规则（size_t，无负值）：
+ * - 正数 (>0)：表示标量/结构体参数的字节数，如 sizeof(int)、sizeof(float) 等
+ * - ACE_ARG_BUFFER (0)：表示缓冲区 (ace_buffer_t)
  */
 #define ACE_ARG_BUFFER  0   /* 缓冲区 */
 
@@ -1085,15 +1085,17 @@ ACE_API ace_kernel_t ace_kernel_register(const char* name, const char* src);
 ACE_API ace_kernel_t ace_kernel_register_cpu(const char* name, const char* src,
                                              ace_cpu_launch_fn_t cpu_launch);
 
-/* 简化的内核调用 - 1D调度，自动异步 */
+/* 简化的内核调用 - 1D调度，自动异步。
+ * sizes 为每参数字节数数组：>0 为标量/结构体参数的字节数，ACE_ARG_BUFFER(0)
+ * 表示缓冲区参数（args[i] 为 ace_buffer_t）。 */
 ACE_API ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
                                        ace_dtype_t dtype, size_t n,
-                                       void** args, int* types, int nargs);
+                                       void** args, const size_t* sizes, int nargs);
 
-/* 高级内核调用 - 支持自定义3D调度 */
+/* 高级内核调用 - 支持自定义3D调度；参数模型同 ace_kernel_invoke */
 ACE_API ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
                                        ace_dtype_t dtype, ace_launch_config_t* config,
-                                       void** args, int* types, int nargs);
+                                       void** args, const size_t* sizes, int nargs);
 
 /* ----------------------------------------------------------------------------
  * CPU 复杂原语（由 ace_core 后端内置实现，头文件仅薄转发）
@@ -1247,7 +1249,7 @@ struct Invoker {
         EData
     };
     int nArgs;
-    int pArgSizes[MAX_INVOKE_ARGS];
+    size_t pArgSizes[MAX_INVOKE_ARGS];
     EInvokeArgType pArgType[MAX_INVOKE_ARGS];
     union {
         void* ptr;
@@ -1282,7 +1284,7 @@ struct Invoker {
         /* 递归构造会逆序收集参数，这里恢复为调用时的顺序 */
         for (int i = 0; i < nArgs / 2; i++) {
             int j = nArgs - 1 - i;
-            int ts = pArgSizes[i]; pArgSizes[i] = pArgSizes[j]; pArgSizes[j] = ts;
+            size_t ts = pArgSizes[i]; pArgSizes[i] = pArgSizes[j]; pArgSizes[j] = ts;
             EInvokeArgType tt = pArgType[i]; pArgType[i] = pArgType[j]; pArgType[j] = tt;
             auto tmp = pArgs[i]; pArgs[i] = pArgs[j]; pArgs[j] = tmp;
         }
@@ -1377,7 +1379,7 @@ struct Invoker {
     #define ACE_INVOKE(dev, kernel_name, dtype, n, ...) \
         ace_kernel_invoke(dev, _ace_get_##kernel_name(), dtype, n, \
             (void*[]){ _ACE_ARGS(__VA_ARGS__) }, \
-            (int[]){ _ACE_SIZES(__VA_ARGS__) }, \
+            (size_t[]){ _ACE_SIZES(__VA_ARGS__) }, \
             _ACE_NARGS(__VA_ARGS__))
 #endif
 

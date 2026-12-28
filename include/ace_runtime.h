@@ -82,14 +82,14 @@ ACE_API ace_error_t ace_stream_launch_host_func(ace_stream_t stream, void (*fn)(
  * 后端不支持时返回 ACE_ERROR_NOT_SUPPORTED。 */
 ACE_API ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
                                             ace_dtype_t dtype, size_t n,
-                                            void** args, size_t* sizes, int nargs,
+                                            void** args, const size_t* sizes, int nargs,
                                             ace_stream_t stream);
 
 /* 与 ace_kernel_launch 相同的参数模型，但在指定流上异步执行；支持自定义
  * 3D grid/block 与共享内存配置。stream->dev 须与 dev 一致（或由首个 buffer 决定）。 */
 ACE_API ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
                                             ace_dtype_t dtype, ace_launch_config_t* config,
-                                            void** args, int* sizes, int nargs,
+                                            void** args, const size_t* sizes, int nargs,
                                             ace_stream_t stream);
 
 /* 包装外部运行时创建的原生流（hipStream_t / CUstream），零拷贝、不拥有句柄：
@@ -134,13 +134,13 @@ typedef int (*ace_gateway_filter_fn)(const void* func,
  * native_func : 宿主原生启动入口收到的 func（与 <<<...>>> 一致）
  * kernel      : 对应的 ACE_KERNEL 句柄
  * arg_sizes   : 与宿主内核参数一一对应；>0 表示该参数的字节数（值传递），
- *               <=0 表示该参数为设备指针（args[i] 为指向指针的指针）
+ *               ACE_ARG_BUFFER(0) 表示该参数为设备指针（args[i] 为指向指针的指针）
  * filter      : 可选的形状/ABI 兼容判定，NULL 表示始终路由
  * 重复登记同一个 native_func 会更新映射。 */
 ACE_API ace_error_t ace_gateway_register_kernel(const void* native_func,
                                                 ace_kernel_t kernel,
                                                 ace_dtype_t dtype,
-                                                const int* arg_sizes, int nargs,
+                                                const size_t* arg_sizes, int nargs,
                                                 ace_gateway_filter_fn filter);
 /* 网关当前绑定的 ACE 设备（未初始化时按默认 GPU 后端自动绑定） */
 ACE_API ace_device_t ace_gateway_device(void);
@@ -354,10 +354,10 @@ ACE_API ace_error_t ace_native_get_kernel(ace_module_t module, const char* name,
                                           ace_kernel_t* kernel);
 
 /* 在指定流上启动预编译内核（异步）；stream 可为 NULL（默认流）。
- * sizes 为每参数大小数组（字节数，<=0 表示 buffer），与 ace_kernel_invoke 相同。 */
+ * sizes 为每参数大小数组（字节数，ACE_ARG_BUFFER(0) 表示 buffer），与 ace_kernel_invoke 相同。 */
 ACE_API ace_error_t ace_native_kernel_launch(ace_kernel_t kernel,
                                              ace_launch_config_t* cfg,
-                                             void** args, size_t* sizes, int nargs,
+                                             void** args, const size_t* sizes, int nargs,
                                              ace_stream_t stream);
 
 /* ============================================================================

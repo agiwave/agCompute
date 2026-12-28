@@ -106,7 +106,7 @@ static int run_pair(ace_device_t dev, const mix_pair_t* pair) {
 
     int arg_n = n;
     void* args[] = {bx, bw, by, &arg_n};
-    int sizes[] = {0, 0, 0, sizeof(int)};
+    size_t sizes[] = {0, 0, 0, sizeof(int)};
     ace_launch_config_t lcfg = mix_launch((size_t)n, pair->t2);
     ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_mix_widen_mul(), pair->t,
                                      &lcfg, args, sizes, 4) == ACE_OK);

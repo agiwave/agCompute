@@ -657,7 +657,7 @@ static ace_error_t hip_native_launch(void* dev, void* func, ace_launch_config_t*
     void* ptr_values[32];
 
     for (int i = 0; i < n; i++) {
-        if (sizes && sizes[i] <= 0) {
+        if (sizes && sizes[i] == 0) {
             /* Core layer already unwrapped ace_buffer_t to hip_buffer_t*. */
             hip_buffer_t* buf = (hip_buffer_t*)args[i];
             ptr_values[i] = buf ? buf->ptr : NULL;

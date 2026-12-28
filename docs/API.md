@@ -68,7 +68,7 @@ ace_device_release(dev);
 ```c
 int n = N;
 void* args[] = {&n, ba, bb, bc};
-int sizes[] = {sizeof(int), 0, 0, 0};  /* 0 表示 buffer */
+size_t sizes[] = {sizeof(int), 0, 0, 0};  /* 0 表示 buffer */
 
 ace_kernel_invoke(dev, _ace_get_vec_add(), ACE_DTYPE_FLOAT32, N, args, sizes, 4);
 ace_device_sync(dev);
@@ -216,7 +216,7 @@ ace_kernel_t ace_kernel_register(const char* name, const char* src);
 /* 执行内核 */
 ace_error_t ace_kernel_invoke(
     ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, size_t n,
-    void** args, int* types, int nargs);
+    void** args, const size_t* sizes, int nargs);
 
 /* 执行内核（自定义 3D 调度） */
 ace_error_t ace_kernel_launch(
@@ -234,7 +234,7 @@ ace_error_t ace_kernel_launch(
 int n = N;
 float alpha = 2.0f;
 void* args[] = {&n, &alpha, buf_a, buf_c};
-int sizes[] = {sizeof(int), sizeof(float), ACE_ARG_BUFFER, ACE_ARG_BUFFER};
+size_t sizes[] = {sizeof(int), sizeof(float), ACE_ARG_BUFFER, ACE_ARG_BUFFER};
 
 ace_kernel_invoke(dev, kernel, ACE_DTYPE_FLOAT32, N, args, sizes, 4);
 ```

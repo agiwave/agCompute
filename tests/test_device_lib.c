@@ -113,7 +113,7 @@ static int run_act(ace_device_t dev, const dl_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, bytes, &bo) == ACE_OK);
     int arg_n = n; float scale = 1.5f;
     void* args[] = {&arg_n, bx, bo, &scale};
-    int sizes[] = {sizeof(int), 0, 0, sizeof(float)};
+    size_t sizes[] = {sizeof(int), 0, 0, sizeof(float)};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_lib_act(), cfg->dtype,
                                      (size_t)n, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, bytes) == ACE_OK);
@@ -141,7 +141,7 @@ static int run_dequant(ace_device_t dev, const dl_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, bytes, &bo) == ACE_OK);
     int arg_n = n; float scale = 0.125f;
     void* args[] = {&arg_n, bq, bo, &scale};
-    int sizes[] = {sizeof(int), 0, 0, sizeof(float)};
+    size_t sizes[] = {sizeof(int), 0, 0, sizeof(float)};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_lib_dequant(), cfg->dtype,
                                      (size_t)n, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, bytes) == ACE_OK);
@@ -167,7 +167,7 @@ static int run_rotl(ace_device_t dev, const dl_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)n * sizeof(unsigned int), &bo) == ACE_OK);
     int arg_n = n, arg_k = 7;
     void* args[] = {&arg_n, ba, bo, &arg_k};
-    int sizes[] = {sizeof(int), 0, 0, sizeof(int)};
+    size_t sizes[] = {sizeof(int), 0, 0, sizeof(int)};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_lib_rotl(), cfg->dtype,
                                      (size_t)n, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, (size_t)n * sizeof(unsigned int)) == ACE_OK);
@@ -193,7 +193,7 @@ static int run_struct(ace_device_t dev, const dl_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, bytes, &bo) == ACE_OK);
     ace_lib_params_t p; p.n = n; p.scale = 2.0f; p.bias = 0.25f;
     void* args[] = {&p, ba, bo};
-    int sizes[] = {(int)sizeof(p), 0, 0};
+    size_t sizes[] = {sizeof(p), 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_lib_struct(), cfg->dtype,
                                      (size_t)n, args, sizes, 3) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, bytes) == ACE_OK);

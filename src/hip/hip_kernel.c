@@ -227,7 +227,7 @@ static ace_error_t hip_launch_kernel_internal(hip_device_t* d, ace_kernel_def_t*
     void* ptr_values[32];
 
     for (int i = 0; i < n; i++) {
-        if (sizes[i] <= 0) {
+        if (sizes[i] == 0) {
             hip_buffer_t* buf = (hip_buffer_t*)args[i];
             ptr_values[i] = buf ? buf->ptr : NULL;
             kernel_args[i] = &ptr_values[i];

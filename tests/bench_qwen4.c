@@ -105,7 +105,7 @@ static int run_q8_gemv(ace_device_t dev, int M, int N, int K,
                        ace_buffer_t x, ace_buffer_t wq, ace_buffer_t ws, ace_buffer_t y) {
     int aM = M, aN = N, aK = K;
     void* args[] = {&aM, &aN, &aK, x, wq, ws, y};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
     ace_launch_config_t cfg = q4_launch((size_t)N, (size_t)M, 1, g_bsize, 1, 1);
     return ace_kernel_launch(dev, _ace_get_q4_gemv_q8(), ACE_DTYPE_FLOAT32,
                              &cfg, args, sizes, 7);
@@ -114,7 +114,7 @@ static int run_q8_gemv(ace_device_t dev, int M, int N, int K,
 static int run_rmsnorm(ace_device_t dev, int rows, int dim, ace_buffer_t x, ace_buffer_t w, ace_buffer_t y) {
     int arows = rows, adim = dim; float eps = 1e-5f;
     void* args[] = {&arows, &adim, &eps, x, w, y};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(float), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(float), 0, 0, 0};
     ace_launch_config_t cfg = q4_launch((size_t)rows, 1, 1, g_bsize, 1, 1);
     return ace_kernel_launch(dev, _ace_get_q4_rmsnorm(), ACE_DTYPE_FLOAT32, &cfg, args, sizes, 6);
 }
@@ -123,7 +123,7 @@ static int run_rope(ace_device_t dev, int rows, int dim, ace_buffer_t x,
                     ace_buffer_t cos, ace_buffer_t sin, ace_buffer_t y) {
     int arows = rows, adim = dim, mode = 0;
     void* args[] = {&arows, &adim, &mode, x, cos, sin, y};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
     return ace_kernel_invoke(dev, _ace_get_q4_rope(), ACE_DTYPE_FLOAT32,
                              (size_t)(rows * dim / 2), args, sizes, 7);
 }
@@ -131,14 +131,14 @@ static int run_rope(ace_device_t dev, int rows, int dim, ace_buffer_t x,
 static int run_add(ace_device_t dev, int n, ace_buffer_t a, ace_buffer_t b, ace_buffer_t y) {
     int an = n;
     void* args[] = {&an, a, b, y};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     return ace_kernel_invoke(dev, _ace_get_q4_add(), ACE_DTYPE_FLOAT32, (size_t)n, args, sizes, 4);
 }
 
 static int run_swiglu(ace_device_t dev, int n, ace_buffer_t g, ace_buffer_t u, ace_buffer_t y) {
     int an = n;
     void* args[] = {&an, g, u, y};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     return ace_kernel_invoke(dev, _ace_get_q4_swiglu(), ACE_DTYPE_FLOAT32, (size_t)n, args, sizes, 4);
 }
 
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
             int apos = pos, akv = KV_DIM, anch = N_KV;
             float asc = kv_scale;
             void* args[] = {&apos, &akv, &anch, &asc, bkr, bv, bkvq, bvvq, bksc, bvsc};
-            int sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(float),
+            size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(float),
                            0, 0, 0, 0, 0, 0};
             if (ace_kernel_invoke(dev, _ace_get_q4_kv_append(), ACE_DTYPE_FLOAT32,
                                   (size_t)KV_DIM, args, sizes, 10) != ACE_OK) { ok = 0; break; }
@@ -295,7 +295,7 @@ int main(int argc, char** argv) {
             float as = attn_scale;
             void* args[] = {&aM, &aN, &aH, &aHkv, &aD, &as, &causal, &winsz,
                             bqr, bkvq, bvvq, bksc, bvsc, battn};
-            int sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
+            size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
                            sizeof(float), sizeof(int), sizeof(int), 0, 0, 0, 0, 0, 0};
             if (ace_kernel_invoke(dev, _ace_get_q4_attention_gqa_i8(), ACE_DTYPE_FLOAT32,
                                   1, args, sizes, 14) != ACE_OK) { ok = 0; break; }

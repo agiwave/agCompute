@@ -691,7 +691,7 @@ static ace_error_t cuda_native_launch(void* dev, void* func, ace_launch_config_t
     CUdeviceptr ptr_values[32];
 
     for (int i = 0; i < n; i++) {
-        if (sizes && sizes[i] <= 0) {
+        if (sizes && sizes[i] == 0) {
             /* Core layer (ace_native_kernel_launch) already unwrapped
              * ace_buffer_t to the backend buffer object (cuda_buffer_t*).
              * Same contract as cuda_kernel_launch_async. */

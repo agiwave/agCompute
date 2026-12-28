@@ -21,7 +21,7 @@
  *                   get_kernel = clCreateKernel; launch = clSetKernelArg +
  *                   clEnqueueNDRangeKernel on the given queue (non-blocking).
  *
- * Marshalling contract (same as all backends): pointer args (sizes[i] <= 0)
+ * Marshalling contract (same as all backends): pointer args (sizes[i] == 0)
  * arrive as backend buffer objects (ocl_buffer_t* for normal buffers,
  * ocl_svm_wrap_t* for managed memory). We dispatch on the wrapper tag.
  *
@@ -41,7 +41,7 @@
  * ============================================================================ */
 
 /* Provided by opencl_kernel.c: compile (or fetch from cache) the kernel and
- * set all arguments. args[] entries with sizes[i] <= 0 are ocl_buffer_t*. */
+ * set all arguments. args[] entries with sizes[i] == 0 are ocl_buffer_t*. */
 ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
                                void** args, size_t* sizes, int n,
                                cl_kernel* kernel_out);
@@ -52,7 +52,7 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
  * are created only through ocl_alloc_managed below, so the core layer only
  * ever sees an ocl_svm_wrap_t where a managed buffer is expected.
  * ocl_mem_free (opencl_memory.c) detects the wrapper by its is_svm sentinel.
- * Kernel-arg paths treat sizes[i] <= 0 as ocl_buffer_t*; if an SVM wrapper
+ * Kernel-arg paths treat sizes[i] == 0 as ocl_buffer_t*; if an SVM wrapper
  * ever reached a kernel arg, clSetKernelArg would fail loudly (CL_INVALID_VALUE)
  * rather than corrupt memory.
  * ============================================================================ */
@@ -606,7 +606,7 @@ static ace_error_t ocl_native_launch(void* dev, void* func,
 
     cl_int err = CL_SUCCESS;
     for (int i = 0; i < n && err == CL_SUCCESS; i++) {
-        if (sizes[i] <= 0) {
+        if (sizes[i] == 0) {
             ocl_buffer_t* buf = (ocl_buffer_t*)args[i];
             if (!buf || !buf->mem) { err = CL_INVALID_VALUE; break; }
             err = clSetKernelArg(k, i, sizeof(cl_mem), &buf->mem);

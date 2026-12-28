@@ -97,7 +97,7 @@ static int test_capability_macros(ace_device_t dev, void* user_data) {
 
     int args_dummy = 0;
     void* args[] = { out };
-    int sizes[] = { 0 };
+    size_t sizes[] = { 0 };
     (void)args_dummy;
     ace_error_t err = ace_kernel_invoke(dev, _ace_get_rt_caps(), ACE_DTYPE_FLOAT32,
                                         1, args, sizes, 1);

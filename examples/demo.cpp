@@ -53,7 +53,7 @@ void test_vec_add_float(ace_device_t dev) {
     
     int n = N;
     void* args[] = {&n, buf_a, buf_b, buf_c};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     
     ace_error_t err = ace_kernel_invoke(dev, _ace_get_vec_add(), ACE_DTYPE_FLOAT32, N, args, sizes, 4);
     ace_device_sync(dev);
@@ -90,7 +90,7 @@ void test_vec_add_int(ace_device_t dev) {
     
     int n = N;
     void* args[] = {&n, buf_a, buf_b, buf_c};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     
     ace_error_t err = ace_kernel_invoke(dev, _ace_get_vec_add(), ACE_DTYPE_INT32, N, args, sizes, 4);
     ace_device_sync(dev);
@@ -124,7 +124,7 @@ void test_scale(ace_device_t dev) {
     
     int n = N;
     void* args[] = {&n, &alpha, buf_in, buf_out};
-    int sizes[] = {sizeof(int), sizeof(float), 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(float), 0, 0};
     
     ace_error_t err = ace_kernel_invoke(dev, _ace_get_scale(), ACE_DTYPE_FLOAT32, N, args, sizes, 4);
     ace_device_sync(dev);
@@ -156,7 +156,7 @@ void test_relu(ace_device_t dev) {
     
     int n = N;
     void* args[] = {&n, buf_in, buf_out};
-    int sizes[] = {sizeof(int), 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0};
     
     ace_error_t err = ace_kernel_invoke(dev, _ace_get_relu(), ACE_DTYPE_FLOAT32, N, args, sizes, 3);
     ace_device_sync(dev);

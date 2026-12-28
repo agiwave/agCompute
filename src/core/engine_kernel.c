@@ -78,7 +78,7 @@ kernel_template_t* engine_get_template(ace_kernel_t kernel) {
 
 ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
                                ace_dtype_t dtype, size_t n,
-                               void** args, int* sizes, int nargs) {
+                               void** args, const size_t* sizes, int nargs) {
     if (!dev || !kernel) return ACE_ERROR_INVALID;
     if (!dev->backend || !dev->backend->ops.kernel_launch) {
         return ACE_ERROR_BACKEND;
@@ -100,7 +100,7 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     ace_device_t actual_dev = dev;
 
     for (int i = 0; i < nargs; i++) {
-        if (sizes[i] <= 0) {
+        if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
@@ -109,7 +109,7 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
             }
         } else {
             processed_args[i] = args[i];
-            arg_sizes[i] = (size_t)sizes[i];
+            arg_sizes[i] = sizes[i];
         }
     }
 
@@ -140,7 +140,7 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
 
 ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
                                ace_dtype_t dtype, ace_launch_config_t* config,
-                               void** args, int* sizes, int nargs) {
+                               void** args, const size_t* sizes, int nargs) {
     if (!dev || !kernel) return ACE_ERROR_INVALID;
     if (!dev->backend || !dev->backend->ops.kernel_launch) {
         return ACE_ERROR_BACKEND;
@@ -161,7 +161,7 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
     ace_device_t actual_dev = dev;
 
     for (int i = 0; i < nargs; i++) {
-        if (sizes[i] <= 0) {
+        if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
@@ -170,7 +170,7 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
             }
         } else {
             processed_args[i] = args[i];
-            arg_sizes[i] = (size_t)sizes[i];
+            arg_sizes[i] = sizes[i];
         }
     }
 

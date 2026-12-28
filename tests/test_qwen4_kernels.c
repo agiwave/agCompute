@@ -68,7 +68,7 @@ static int run_rmsnorm(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, bytes, &bo) == ACE_OK);
     int arg_rows = rows, arg_dim = dim; float eps = 1e-5f;
     void* args[] = {&arg_rows, &arg_dim, &eps, bx, bw, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(float), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(float), 0, 0, 0};
     ace_launch_config_t lcfg = q4_launch((size_t)rows, 1, 1, 256, 1, 1);
     ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_q4_rmsnorm(), cfg->dtype,
                                      &lcfg, args, sizes, 6) == ACE_OK);
@@ -108,7 +108,7 @@ static int run_rope(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, bytes, &bo) == ACE_OK);
     int arg_rows = rows, arg_D = D, arg_mode = 0;
     void* args[] = {&arg_rows, &arg_D, &arg_mode, bx, bc, bs, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_q4_rope(), cfg->dtype,
                                      (size_t)(rows * halfd), args, sizes, 7) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, bytes) == ACE_OK);
@@ -145,7 +145,7 @@ static int run_swiglu(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, bytes, &bo) == ACE_OK);
     int arg_n = n;
     void* args[] = {&arg_n, bg, bu, bo};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_q4_swiglu(), cfg->dtype,
                                      (size_t)n, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, bytes) == ACE_OK);
@@ -187,7 +187,7 @@ static int run_gemv_q8(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, ybytes, &bo) == ACE_OK);
     int arg_M = M, arg_N = N, arg_K = K;
     void* args[] = {&arg_M, &arg_N, &arg_K, bx, bw, bs, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
     ace_launch_config_t lcfg = q4_launch((size_t)N, (size_t)M, 1, 256, 1, 1);
     ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_q4_gemv_q8(), cfg->dtype,
                                      &lcfg, args, sizes, 7) == ACE_OK);
@@ -240,7 +240,7 @@ static int run_attention_gqa_i8(ace_device_t dev, const q4_cfg_t* cfg, int causa
     int arg_causal = causal, arg_winsz = winsz;
     void* args[] = {&arg_M, &arg_N, &arg_H, &arg_Hkv, &arg_D, &scale,
                     &arg_causal, &arg_winsz, bq, bkq, bvq, bks, bvs, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
                    sizeof(float), sizeof(int), sizeof(int), 0, 0, 0, 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_q4_attention_gqa_i8(), cfg->dtype,
                                      (size_t)M, args, sizes, 14) == ACE_OK);
@@ -319,7 +319,7 @@ static int run_attention_flash_split(ace_device_t dev, const q4_cfg_t* cfg,
     void* args[] = {&arg_M, &arg_N, &arg_H, &arg_Hkv, &arg_D, &scale,
                     &arg_causal, &arg_winsz, &arg_nsplit,
                     bq, bkq, bvq, bks, bvs, bsc};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
                    sizeof(float), sizeof(int), sizeof(int), sizeof(int),
                    0, 0, 0, 0, 0, 0};
     ace_launch_config_t lcfg;
@@ -331,7 +331,7 @@ static int run_attention_flash_split(ace_device_t dev, const q4_cfg_t* cfg,
 
     int arg_cM = M, arg_cH = H, arg_cD = D, arg_cns = nsplit;
     void* cargs[] = {&arg_cM, &arg_cH, &arg_cD, &arg_cns, bsc, bo};
-    int csizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), 0, 0};
+    size_t csizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_q4_attention_combine(), cfg->dtype,
                                      (size_t)(M * H), cargs, csizes, 6) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, qbytes) == ACE_OK);
@@ -390,7 +390,7 @@ static int run_mixed_cast(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, tbytes, &bo) == ACE_OK);
     int arg_n = n;
     void* args[] = {&arg_n, bx, bh, bo};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_q4_mixed_cast(), cfg->dtype,
                                      (size_t)n, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, tbytes) == ACE_OK);
@@ -426,7 +426,7 @@ static int run_warp_reduce(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, ybytes, &bo) == ACE_OK);
     int arg_rows = rows;
     void* args[] = {&arg_rows, bx, bo};
-    int sizes[] = {sizeof(int), 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0};
     ace_launch_config_t lcfg = q4_launch((size_t)rows, 1, 1, 256, 1, 1);
     ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_q4_warp_reduce(), cfg->dtype,
                                      &lcfg, args, sizes, 3) == ACE_OK);
@@ -472,7 +472,7 @@ static int run_kv_append(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_write(bvsc, hvsc, (size_t)max_seq * n_kv * sizeof(float)) == ACE_OK);
     int apos = pos, akv = kv_dim, anch = n_kv;
     void* args[] = {&apos, &akv, &anch, (void*)&scale, bk, bv, bkq, bvq, bksc, bvsc};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(float), 0, 0, 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(float), 0, 0, 0, 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_q4_kv_append(), cfg->dtype,
                                      (size_t)kv_dim, args, sizes, 10) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bkq, hkq, (size_t)max_seq * kv_dim) == ACE_OK);
@@ -535,7 +535,7 @@ static int run_vec_gemv_q8(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, ybytes, &bo) == ACE_OK);
     int arg_M = M, arg_N = N, arg_K = K;
     void* args[] = {&arg_M, &arg_N, &arg_K, bx, bw, bs, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
     ace_launch_config_t lcfg = q4_launch((size_t)N, (size_t)M, 1, 64, 1, 1);
     ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_q4_gemv_q8_vec(), ACE_DTYPE_FLOAT32,
                                      &lcfg, args, sizes, 7) == ACE_OK);
@@ -580,7 +580,7 @@ static int run_vec_dot_i8(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, nvec * sizeof(int), &bo) == ACE_OK);
     int arg_n = nvec;
     void* args[] = {&arg_n, ba, bb, bo};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_q4_vec_dot_i8(), cfg->dtype,
                                      (size_t)nvec, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, nvec * sizeof(int)) == ACE_OK);
@@ -617,7 +617,7 @@ static int run_vec_half2_unpack(ace_device_t dev, const q4_cfg_t* cfg, int mode)
     ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)nvec * 8 * sizeof(float), &bo) == ACE_OK);
     int arg_n = nvec, arg_mode = mode;
     void* args[] = {&arg_n, &arg_mode, bh, bo};
-    int sizes[] = {sizeof(int), sizeof(int), 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_q4_vec_half2_unpack(), cfg->dtype,
                                      (size_t)nvec, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bo, ho, (size_t)nvec * 8 * sizeof(float)) == ACE_OK);
@@ -660,7 +660,7 @@ static int run_gemv_q8_4rows(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, ybytes, &bo) == ACE_OK);
     int arg_M = M, arg_N = N, arg_K = K;
     void* args[] = {&arg_M, &arg_N, &arg_K, bx, bw, bs, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
     int gx = (N + 3) / 4;
     ace_launch_config_t lcfg = q4_launch((size_t)gx, (size_t)M, 1, 256, 1, 1);
     ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_q4_gemv_q8_4rows(), cfg->dtype,
@@ -728,7 +728,7 @@ static int run_moe_gate_up_i8(ace_device_t dev, const q4_cfg_t* cfg) {
     ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)M * N * cfg->elem_size, &bo) == ACE_OK);
     int arg_M = M, arg_N = N, arg_K = K;
     void* args[] = {&arg_M, &arg_N, &arg_K, bxq, bxs, bwg, bwgs, bwu, bwus, br, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0, 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0, 0, 0, 0, 0};
     ace_launch_config_t lcfg = q4_launch((size_t)N, (size_t)M, 1, 128, 1, 1);
     ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_q4_moe_gate_up_i8(), cfg->dtype,
                                      &lcfg, args, sizes, 11) == ACE_OK);
@@ -947,7 +947,7 @@ static int run_gemv_quant_4rows(ace_device_t dev, const q4_cfg_t* cfg) {
 
         int arg_M = M, arg_N = N, arg_K = K, arg_fmt = 0;
         void* args[7];
-        int sizes[7];
+        size_t sizes[7];
         int nargs;
         ace_kernel_t kern;
         if (fmt == Q4F_Q8P) {
@@ -1060,7 +1060,7 @@ static int run_gdn_case(ace_device_t dev, const q4_cfg_t* cfg,
     int arg_S = S, arg_hk = h_k, arg_hv = h_v, arg_pm = pair_mode;
     void* args[] = {&arg_S, &arg_hk, &arg_hv, &arg_pm,
                     bq, bk, bv, bg, bb, bs, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int),
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int),
                    0, 0, 0, 0, 0, 0, 0};
     ace_launch_config_t lcfg = q4_launch((size_t)h_v, (size_t)((S + 31) / 32), 1, 32, 8, 1);
     ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_q4_gdn_step(), cfg->dtype,

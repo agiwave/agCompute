@@ -82,7 +82,7 @@ int main(void) {
 
     int n = N;
     void* args[] = {&n, aba, abb, abc};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     ace_launch_config_t cfg = ace_launch_1d(N, 128);
     CHECK(ace_kernel_launch_async(dev, _ace_get_interop_vec_add(), ACE_DTYPE_FLOAT32,
                                    &cfg, args, sizes, 4, ast), "ace_kernel_launch_async");

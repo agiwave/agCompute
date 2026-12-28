@@ -122,7 +122,7 @@ ACE_KERNEL(matvec_row,
 ace_launch_config_t cfg = ace_launch_2d(nx, ny, bx, by);
 int n = nx * ny;
 void* args[] = {&n, buf_out};
-int sizes[] = {sizeof(int), 0};
+size_t sizes[] = {sizeof(int), 0};
 ace_kernel_launch(dev, _ace_get_my_kernel(), ACE_DTYPE_FLOAT32,
                   &cfg, args, sizes, 2);
 ```

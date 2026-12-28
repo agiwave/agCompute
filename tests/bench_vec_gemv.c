@@ -56,7 +56,7 @@ static int bench_one(ace_device_t dev, int vec, size_t bsize,
 
     int aM = M, aN = N, aK = K;
     void* args[] = {&aM, &aN, &aK, bx, bw, bs, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0};
     ace_launch_config_t lcfg = q4_launch((size_t)N, (size_t)M, 1, bsize, 1, 1);
     ace_kernel_t kern = vec ? _ace_get_q4_gemv_q8_vec() : _ace_get_q4_gemv_q8();
 

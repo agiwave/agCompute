@@ -87,7 +87,7 @@ static int run_benchmark(ace_device_t dev, size_t n, int iterations, const bench
 
     int arg_n = (int)n;
     void* args[] = {&arg_n, ba, bb, bc};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
 
     /* Warm-up (also triggers kernel compilation). */
     ace_kernel_invoke(dev, tc->kernel, ACE_DTYPE_FLOAT32, n, args, sizes, 4);

@@ -270,7 +270,7 @@ static int test_kernel_registration(ace_device_t dev, void* user_data) {
 
     int dummy = 0;
     void* args[] = {&dummy};
-    int sizes[] = {0};
+    size_t sizes[] = {0};
 
     ACE_TEST_CHECK(ace_kernel_invoke(NULL, k1, ACE_DTYPE_FLOAT32, 1, args, sizes, 1)
                    == ACE_ERROR_INVALID);

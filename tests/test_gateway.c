@@ -85,7 +85,7 @@ int main(void) {
 
     /* 2. 登记热算子：必须改走 ACE_KERNEL，不再调用 native */
     const void* tag_ace = (const void*)0x1002;
-    int arg_sizes[3] = {0, (int)sizeof(int), (int)sizeof(float)};
+    size_t arg_sizes[3] = {0, sizeof(int), sizeof(float)};
     CHECK(ace_gateway_register_kernel(tag_ace,
                                       _ace_get_gw_fill(),
                                       ACE_DTYPE_FLOAT32, arg_sizes, 3, NULL),

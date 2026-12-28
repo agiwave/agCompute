@@ -211,7 +211,7 @@ ace_error_t cuda_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_def,
      * 编组契约：ace_buffer_t 的 ptr 字段存放的是后端 buffer 对象
      * （此处为 cuda_buffer_t*，内含真实 CUdeviceptr）。核心层透传该对象，
      * 由后端自行解引用取真实设备指针。
-     * sizes[i] <= 0 表示该参数是 buffer 对象，否则是标量值指针。 */
+     * sizes[i] == 0 表示该参数是 buffer 对象，否则是标量值指针。 */
     /* 动态共享内存超过 48KB 时需为函数设置上限属性，否则 cuLaunchKernel 失败 */
     if (cfg->shared_mem > 48u * 1024u && cfg->shared_mem > cached->max_dyn_shared) {
         CUresult ar = cuFuncSetAttribute(cached->func,
@@ -228,7 +228,7 @@ ace_error_t cuda_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_def,
     CUdeviceptr ptr_values[32];
 
     for (int i = 0; i < n; i++) {
-        if (sizes && sizes[i] <= 0) {
+        if (sizes && sizes[i] == 0) {
             cuda_buffer_t* buf = (cuda_buffer_t*)args[i];
             ptr_values[i] = buf ? buf->ptr : 0;
             kernel_args[i] = &ptr_values[i];

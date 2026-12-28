@@ -130,7 +130,7 @@ static void test_fill(ace_device_t dev) {
     /* 多标量参数，使用原始 API */
     int n = N;
     void* args[] = {&n, &fill_val, buf_out};
-    int sizes[] = {sizeof(int), sizeof(float), 0};
+    size_t sizes[] = {sizeof(int), sizeof(float), 0};
     ace_kernel_invoke(dev, _ace_get_kernel_fill(), ACE_DTYPE_FLOAT32, N, args, sizes, 3);
     ace_device_sync(dev);
 

@@ -187,7 +187,7 @@ ACE_INVOKE(dev, vec_scale, ACE_DTYPE_FLOAT32, N, n, alpha_val, buf_a, buf_c);
 #define ACE_INVOKE(dev, kernel, dtype, n, ...) \
     ({ \
         void* _args[] = { _ACE_AP(__VA_ARGS__) }; \
-        int _sizes[] = { /* 自动计算大小 */ }; \
+        size_t _sizes[] = { /* 自动计算大小 */ }; \
         ace_kernel_invoke(dev, _ace_get_##kernel(), dtype, n, _args, _sizes, nargs); \
     })
 ```
@@ -202,7 +202,7 @@ ACE_INVOKE(dev, vec_scale, ACE_DTYPE_FLOAT32, N, n, alpha_val, buf_a, buf_c);
 ```c
 /* 超过 8 个参数时使用原始 API */
 void* args[] = {&n, &alpha, &beta, buf1, buf2, buf3, buf4, buf5, buf6};
-int sizes[] = {sizeof(int), sizeof(float), sizeof(float), 0, 0, 0, 0, 0, 0};
+size_t sizes[] = {sizeof(int), sizeof(float), sizeof(float), 0, 0, 0, 0, 0, 0};
 ace_kernel_invoke(dev, _ace_get_kernel(), dtype, N, args, sizes, 9);
 ```
 

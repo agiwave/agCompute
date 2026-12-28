@@ -159,7 +159,7 @@ static int run_rmsnorm(ace_device_t dev, const llm_cfg_t* cfg) {
     int arg_rows = rows, arg_dim = dim;
     float eps = 1e-5f;
     void* args[] = {&arg_rows, &arg_dim, &eps, bx, bw, bout};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(float), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(float), 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_llm_rmsnorm(), cfg->dtype,
                                      (size_t)rows, args, sizes, 6) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bout, hout, bytes) == ACE_OK);
@@ -211,7 +211,7 @@ static int run_swiglu(ace_device_t dev, const llm_cfg_t* cfg) {
 
     int arg_n = n;
     void* args[] = {&arg_n, bg, bu, bout};
-    int sizes[] = {sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_llm_swiglu(), cfg->dtype,
                                      (size_t)n, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bout, hout, bytes) == ACE_OK);
@@ -254,7 +254,7 @@ static int run_softmax(ace_device_t dev, const llm_cfg_t* cfg) {
 
     int arg_rows = rows, arg_dim = dim;
     void* args[] = {&arg_rows, &arg_dim, bx, bout};
-    int sizes[] = {sizeof(int), sizeof(int), 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_llm_softmax(), cfg->dtype,
                                      (size_t)rows, args, sizes, 4) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bout, hout, bytes) == ACE_OK);
@@ -312,7 +312,7 @@ static int run_matvec(ace_device_t dev, const llm_cfg_t* cfg) {
 
     int arg_m = m, arg_k = k;
     void* args[] = {&arg_m, &arg_k, bx, bw, bout};
-    int sizes[] = {sizeof(int), sizeof(int), 0, 0, 0};
+    size_t sizes[] = {sizeof(int), sizeof(int), 0, 0, 0};
     ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_llm_matvec_row(), cfg->dtype,
                                      (size_t)m, args, sizes, 5) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(bout, hout, obytes) == ACE_OK);

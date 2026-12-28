@@ -231,7 +231,7 @@ static size_t vk_pack_scalar_args(void** args, const size_t* sizes, int n, int m
     size_t used = 0;
     int scalar_idx = 0;
     for (int i = 0; i < n && scalar_idx < max_scalars; i++) {
-        if (sizes[i] <= 0) continue;
+        if (sizes[i] == 0) continue;
         size_t sz = sizes[i];
         size_t align = (sz > 4 && (sz % 8) == 0) ? 8 : 4;
         used = (used + align - 1) & ~(align - 1);
@@ -460,7 +460,7 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
         memset(buf_infos, 0, sizeof(buf_infos));
         int buf_idx = 0;
         for (int i = 0; i < n && buf_idx < k->n_buffers && buf_idx < 8; i++) {
-            if (sizes[i] <= 0) {
+            if (sizes[i] == 0) {
                 vk_buffer_t* buf = (vk_buffer_t*)args[i];
                 if (!buf) return ACE_ERROR_DEVICE;
                 buf_infos[buf_idx].buffer = buf->buffer;

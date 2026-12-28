@@ -21,7 +21,7 @@ static int ocl_kernel_debug_enabled(void) {
 
 /* ============================================================================
  * Kernel preparation: compile (or fetch from the per-device cache) the kernel
- * and set all arguments. args[] entries with sizes[i] <= 0 are ocl_buffer_t*.
+ * and set all arguments. args[] entries with sizes[i] == 0 are ocl_buffer_t*.
  * Shared by the synchronous launch path below and the async launch in
  * opencl_runtime_ext.c.
  * ============================================================================ */
@@ -126,7 +126,7 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
         unsigned char val[OCL_ARG_VALUE_MAX];
         size_t sz;
         const void* src;
-        if (sizes[i] <= 0) {
+        if (sizes[i] == 0) {
             /* cl_mem 句柄不可按值缓存：旧缓冲释放后运行时可能复用同一句柄地址，
              * 缓存命中会把内核留在已释放对象上（导致写入丢失/越界）。每次都设参。 */
             ocl_buffer_t* buf = (ocl_buffer_t*)args[i];

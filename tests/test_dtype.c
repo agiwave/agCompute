@@ -213,8 +213,8 @@ static int test_dtype_matrix(ace_device_t dev, void* user_data) {
         int n = MATRIX_N;
         int op_arg = op;
         void* args[] = {&n, &op_arg, alpha_raw, ba, bb, bc};
-        int sizes[] = {
-            (int)sizeof(int), (int)sizeof(int), (int)cfg->elem_size, 0, 0, 0
+        size_t sizes[] = {
+            sizeof(int), sizeof(int), cfg->elem_size, 0, 0, 0
         };
         ace_error_t err = ace_kernel_invoke(dev, _ace_get_dtype_ops(), cfg->dtype,
                                             (size_t)MATRIX_N, args, sizes, 6);

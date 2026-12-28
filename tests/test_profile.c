@@ -42,7 +42,7 @@ static int test_profile_host_only(ace_device_t dev, void* user_data) {
     ace_kernel_profile_set(pf_callback, ACE_PROFILE_HOST, &sink);
 
     void* args[3] = { out, &n, NULL };
-    int sizes[3] = { 0, (int)sizeof(int), (int)sizeof(float) };
+    size_t sizes[3] = { 0, sizeof(int), sizeof(float) };
     float v = 3.5f;
     args[2] = &v;
     ace_launch_config_t cfg = ace_launch_1d((size_t)n, 256);
@@ -83,7 +83,7 @@ static int test_profile_device_async(ace_device_t dev, void* user_data) {
     ace_kernel_profile_set(pf_callback, ACE_PROFILE_HOST, &sink);
 
     void* args[3] = { out, &n, NULL };
-    int sizes[3] = { 0, (int)sizeof(int), (int)sizeof(float) };
+    size_t sizes[3] = { 0, sizeof(int), sizeof(float) };
     float v = 7.25f;
     args[2] = &v;
     ace_launch_config_t cfg = ace_launch_1d((size_t)n, 256);
@@ -123,7 +123,7 @@ static int test_profile_disable(ace_device_t dev, void* user_data) {
     memset(&sink, 0, sizeof(sink));
     ace_kernel_profile_set(pf_callback, ACE_PROFILE_HOST, &sink);
     void* args[3] = { out, &n, NULL };
-    int sizes[3] = { 0, (int)sizeof(int), (int)sizeof(float) };
+    size_t sizes[3] = { 0, sizeof(int), sizeof(float) };
     float v = 1.0f;
     args[2] = &v;
     ace_launch_config_t cfg = ace_launch_1d((size_t)n, 256);

@@ -548,7 +548,7 @@ static int run_gemv(ace_device_t dev, const char* dev_name, const gemv_cfg_t* cf
     int aFmt = (fi->fmt >= FMT_Q8_0) ? (fi->fmt - 1) : 0;
     ace_kernel_t kern = NULL;
     void* args[7];
-    int sizes[7];
+    size_t sizes[7];
     int nargs;
     size_t gx = (size_t)N;
     if (fi->opt) {

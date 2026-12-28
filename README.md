@@ -59,7 +59,7 @@ ace_device_release(dev);
 ```c
 int n = N;
 void* args[] = {&n, ba, bb, bc};
-int sizes[] = {sizeof(int), 0, 0, 0};  /* 0 表示 buffer */
+size_t sizes[] = {sizeof(int), 0, 0, 0};  /* 0 表示 buffer */
 
 ace_kernel_invoke(dev, _ace_get_vec_add(), ACE_DTYPE_FLOAT32, N, args, sizes, 4);
 ace_device_sync(dev);

@@ -34,7 +34,7 @@
  *                     compute pipeline (specialization constants carry the
  *                     workgroup size); launch records into the stream.
  *
- * Marshalling contract (same as all backends): pointer args (sizes[i] <= 0)
+ * Marshalling contract (same as all backends): pointer args (sizes[i] == 0)
  * arrive as backend buffer objects (vk_buffer_t*). Managed and plain buffers
  * share the single vk_buffer_t type (is_managed flag + staging alias), so no
  * type casting or sentinel probing is needed anywhere.
@@ -821,7 +821,7 @@ static ace_error_t vk_native_launch(void* dev, void* func,
     VkDescriptorSetLayoutBinding bindings[8];
     int binding_count = 0;
     for (int i = 0; i < n && binding_count < 8; i++) {
-        if (sizes[i] <= 0) {
+        if (sizes[i] == 0) {
             bindings[binding_count].binding = (uint32_t)binding_count;
             bindings[binding_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[binding_count].descriptorCount = 1;
@@ -870,7 +870,7 @@ static ace_error_t vk_native_launch(void* dev, void* func,
             VkDescriptorBufferInfo infos[8];
             int wi = 0;
             for (int i = 0; i < n && wi < binding_count; i++) {
-                if (sizes[i] <= 0) {
+                if (sizes[i] == 0) {
                     vk_buffer_t* buf = (vk_buffer_t*)args[i];
                     if (!buf) { r = VK_ERROR_INITIALIZATION_FAILED; break; }
                     infos[wi] = (VkDescriptorBufferInfo){

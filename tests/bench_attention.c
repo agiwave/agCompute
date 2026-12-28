@@ -48,7 +48,7 @@ static ace_error_t launch_naive(ace_device_t dev, const attn_shape_t* s,
     int causal = s->causal, winsz = s->winsz;
     void* args[] = {&aM, &aN, &aH, &aHkv, &aD, &scale, &causal, &winsz,
                     bq, bkq, bvq, bks, bvs, bo};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
                    sizeof(float), sizeof(int), sizeof(int),
                    0, 0, 0, 0, 0, 0};
     return ace_kernel_invoke(dev, _ace_get_q4_attention_gqa_i8(), ACE_DTYPE_FLOAT32,
@@ -64,7 +64,7 @@ static ace_error_t launch_flash(ace_device_t dev, const attn_shape_t* s,
     int causal = s->causal, winsz = s->winsz, nsplit = s->nsplit;
     void* args[] = {&aM, &aN, &aH, &aHkv, &aD, &scale, &causal, &winsz, &nsplit,
                     bq, bkq, bvq, bks, bvs, bsc};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), sizeof(int),
                    sizeof(float), sizeof(int), sizeof(int), sizeof(int),
                    0, 0, 0, 0, 0, 0};
     ace_launch_config_t lcfg;
@@ -81,7 +81,7 @@ static ace_error_t launch_flash(ace_device_t dev, const attn_shape_t* s,
     if (err != ACE_OK) return err;
     int cM = M, cH = s->H, cD = s->D, cns = s->nsplit;
     void* cargs[] = {&cM, &cH, &cD, &cns, bsc, bo};
-    int csizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), 0, 0};
+    size_t csizes[] = {sizeof(int), sizeof(int), sizeof(int), sizeof(int), 0, 0};
     return ace_kernel_invoke(dev, _ace_get_q4_attention_combine(), ACE_DTYPE_FLOAT32,
                              (size_t)(M * s->H), cargs, csizes, 6);
 }

@@ -358,7 +358,7 @@ static int verify_tile(ace_device_t dev, const gemm_cfg_t* cfg) {
             ace_buffer_write(bB, hB, bbytes);
             int aM = m, aN = n, aK = kk, alda = lda, aldb = ldb, aldc = ldc, atb = tb;
             void* args[] = {&aM, &aN, &aK, bA, bB, bC, &alda, &aldb, &aldc, &atb};
-            int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0,
+            size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0,
                            sizeof(int), sizeof(int), sizeof(int), sizeof(int)};
             ace_launch_config_t launch = gemm_launch(m, n);
             int bad = 0;
@@ -438,7 +438,7 @@ static int verify_int8(ace_device_t dev, const gemm_cfg_t* cfg, int grouped) {
             if (!grouped) {
                 int aM = m;
                 void* args[] = {&aM, &aN, &aK, bA, bB, bC, &alda, &aldb, &aldc, &atb};
-                int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0,
+                size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0,
                                sizeof(int), sizeof(int), sizeof(int), sizeof(int)};
                 if (ace_kernel_launch(dev, _ace_get_bench_gemm_int8(), cfg->dtype,
                                       &launch, args, sizes, 10) != ACE_OK) bad = 1;
@@ -452,7 +452,7 @@ static int verify_int8(ace_device_t dev, const gemm_cfg_t* cfg, int grouped) {
                     ace_buffer_write(bGS, GS, sizeof(GS));
                     void* args[] = {&aN, &aK, &aE, bA, bB, bC, bG, bGS,
                                     &alda, &aldb, &aldc, &atb};
-                    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0, 0,
+                    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0, 0, 0,
                                    sizeof(int), sizeof(int), sizeof(int), sizeof(int)};
                     if (ace_kernel_launch(dev, _ace_get_bench_gemm_grouped(), cfg->dtype,
                                           &launch, args, sizes, 12) != ACE_OK) bad = 1;
@@ -515,7 +515,7 @@ static void time_gemm(ace_device_t dev, const char* dev_name, const gemm_cfg_t* 
     ace_buffer_write(bB, hB, bbytes);
     int aM = M, aN = N, aK = K, alda = lda, aldb = ldb, aldc = ldc, atb = tb;
     void* args[] = {&aM, &aN, &aK, bA, bB, bC, &alda, &aldb, &aldc, &atb};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0,
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0,
                    sizeof(int), sizeof(int), sizeof(int), sizeof(int)};
     ace_launch_config_t launch = gemm_launch(M, N);
     ace_kernel_t kern = _ace_get_bench_gemm_tile();
@@ -568,7 +568,7 @@ static void time_int8(ace_device_t dev, const char* dev_name, const gemm_cfg_t* 
     ace_buffer_write(bB, hB, bbytes);
     int aM = M, aN = N, aK = K, alda = lda, aldb = ldb, aldc = ldc, atb = tb;
     void* args[] = {&aM, &aN, &aK, bA, bB, bC, &alda, &aldb, &aldc, &atb};
-    int sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0,
+    size_t sizes[] = {sizeof(int), sizeof(int), sizeof(int), 0, 0, 0,
                    sizeof(int), sizeof(int), sizeof(int), sizeof(int)};
     ace_launch_config_t launch = gemm_launch(M, N);
     ace_kernel_t kern = _ace_get_bench_gemm_int8();
