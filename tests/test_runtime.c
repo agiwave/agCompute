@@ -163,14 +163,15 @@ static int test_event_lifecycle(ace_device_t dev, void* user_data) {
     }
 
     /* 流等待事件 + 事件重复记录（覆盖旧记录，不得泄漏/失败）。
-     * wait_event 要求「不阻塞宿主」，Vulkan 的 stream 是 one-shot 重录模型，
-     * 没有持久队列状态可插入等待边，因此显式 NOT_SUPPORTED。 */
+     * wait_event 是与性能直接相关的核心能力，五端都必须支持，
+     * 不接受降级为 NOT_SUPPORTED。 */
     ACE_TEST_CHECK(ace_event_record(stream, e0) == ACE_OK);
-    ace_error_t wer = ace_stream_wait_event(stream, e0, 0);
-    int stream_waits = (wer == ACE_OK);
-    ACE_TEST_CHECK_MSG(stream_waits || wer == ACE_ERROR_NOT_SUPPORTED,
-                       "wait_event: unexpected error %s", ace_error_string(wer));
+    ACE_TEST_CHECK_MSG(ace_stream_wait_event(stream, e0, 0) == ACE_OK,
+                       "wait_event: unexpected error %s",
+                       ace_error_string(ace_stream_wait_event(stream, e0, 0)));
     ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+    /* 事件完成点是「record 之前入队的流工作完成」，须显式等待事件本身 */
+    ACE_TEST_CHECK(ace_event_sync(e0) == ACE_OK);
     ACE_TEST_CHECK(ace_event_query(e0) == ACE_OK);
 
     /* 禁用计时的事件：elapsed_time 应拒绝 */
@@ -186,9 +187,7 @@ static int test_event_lifecycle(ace_device_t dev, void* user_data) {
         ACE_TEST_CHECK(ace_event_elapsed_time(e0, e1, NULL) == ACE_ERROR_INVALID);
     }
     ACE_TEST_CHECK(ace_event_create(dev, 0, NULL) == ACE_ERROR_INVALID);
-    if (stream_waits) {
-        ACE_TEST_CHECK(ace_stream_wait_event(stream, NULL, 0) == ACE_ERROR_INVALID);
-    }
+    ACE_TEST_CHECK(ace_stream_wait_event(stream, NULL, 0) == ACE_ERROR_INVALID);
 
     ace_event_destroy(e_nt);
     ace_event_destroy(e0);

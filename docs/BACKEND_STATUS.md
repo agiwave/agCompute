@@ -166,12 +166,17 @@
   - 正确的 push constants 对齐处理
   - 设备属性完整填充：`vendor` 按 `vendorID` 映射为厂商名（未收录厂商回退 `"Vulkan"`）、
     `arch="vulkan_<major>_<minor>"`（Vulkan 无厂商架构名，用驱动报告的 API 版本表达实现代次）
-  - 流扩展：`sync` / `query`（非阻塞 fence 查询）；事件支持 `query`
-  - **能力降级**（均为显式 `ACE_ERROR_NOT_SUPPORTED`，不伪造语义）：
-    - `ace_event_elapsed_time`：事件经 `vkSignalSemaphore` 在 CPU 侧即达成，
-      不表达 GPU 完成点，无真实设备耗时可报
-    - `ace_stream_wait_event`：要求「不阻塞宿主」，而流是一次性重录 + one-shot
-      提交模型，没有持久队列状态可插入等待边
+  - 流扩展：`sync` / `query`（非阻塞 fence 查询）/ `wait_event`
+  - 事件以「提交一个空批次」实现：批次排在已入队的流工作之后，因此完成即代表
+    `record` 之前的流工作已完成。事件自带 fence 作为宿主侧观测点，
+    `sync` 等 fence、`query` 查 fence 状态；`wait_event` 在下次 `vkQueueSubmit`
+    上挂 `pWaitSemaphores`（timeline 事件另带 `VkTimelineSemaphoreSubmitInfo` 目标值），
+    由队列在 GPU 侧等待，宿主不阻塞
+  - **注意**: `pWaitDstStageMask` 在 Vulkan 规范中可选，但 Intel ANV 与 Mesa
+    在它为 `NULL` 时会在 `vkQueueSubmit` 内部崩溃，因此显式给 `TOP_OF_PIPE`
+  - **能力降级**（显式 `ACE_ERROR_NOT_SUPPORTED`，不伪造语义）：
+    - `ace_event_elapsed_time`：事件只表达完成点、不携带设备侧时间戳，
+      无真实设备耗时可报
 - **扩展要求**:
   - FLOAT16: `GL_EXT_shader_explicit_arithmetic_types_float16`
   - INT64: `GL_EXT_shader_explicit_arithmetic_types_int64`

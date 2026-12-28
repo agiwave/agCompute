@@ -161,6 +161,9 @@ void vk_ext_detect(vk_device_t* dev) {
     /* Timeline semaphores: VK 1.2 feature or KHR fallback struct */
     dev->has_timeline_semaphore = (found_tls && found_tls->timelineSemaphore) ? 1 : 0;
 
+    /* VkSubmitInfo.pWaitSemaphores 是 VK 1.2 核心能力，用它表达 GPU 侧等待边。 */
+    dev->supports_submit_wait = dev->api_version_12;
+
     /* externalMemory: VK 1.1 core feature; fd export depends on driver support.
      * Note: externalMemory is NOT a field of VkPhysicalDeviceVulkan12Features
      * (it lives in the KHR external memory feature chains). Probe the

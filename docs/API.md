@@ -263,14 +263,14 @@ ace_error_t ace_device_sync(ace_device_t dev);
 - **设备能力编译宏**（`ACE_DEVICE_MAX_SHARED_MEMORY` / `ACE_DEVICE_MAX_THREADS` /
   `ACE_DEVICE_COMPUTE_UNITS` / `ACE_DEVICE_WARP_SIZE`）：GPU 后端按设备实际值注入，
   与 `ace_device_props` 一致；CPU 为静态编译，`ACE_DEVICE_COMPUTE_UNITS` 是保守下界（`1`）。
-- **流与事件**：`ace_stream_*` 在所有后端可用；`ace_event_*` 的 `query` 在
-  CPU / CUDA / HIP / OpenCL / Vulkan 均提供，`elapsed_time`（设备侧耗时）仅在
-  CPU / CUDA / HIP / OpenCL 提供——Vulkan 的事件是 CPU 侧信号、不表达 GPU 完成点，
-  调用 `elapsed_time` 返回 `ACE_ERROR_NOT_SUPPORTED` 而非伪造数值。
-  `ace_event_query` 未完成返回 `ACE_ERROR_NOT_READY`；禁用计时（flags bit0）的事件
-  调用 `elapsed_time` 返回 `ACE_ERROR_INVALID`。
-  `ace_stream_wait_event` 要求「不阻塞宿主」，Vulkan 的流是一次性重录模型、
-  没有持久队列状态可插入等待边，因此返回 `ACE_ERROR_NOT_SUPPORTED`。
+- **流与事件**：`ace_stream_*` 与 `ace_event_*`（`create` / `record` / `sync` / `query`）
+  在所有后端可用。事件的完成点是「`record` 之前入队的流工作已完成」，
+  因此 `ace_event_sync` 是真正的 GPU 完成等待，`ace_event_query` 未完成返回
+  `ACE_ERROR_NOT_READY`。`elapsed_time`（设备侧耗时）仅在 CPU / CUDA / HIP / OpenCL
+  提供，Vulkan 返回 `ACE_ERROR_NOT_SUPPORTED` 而非伪造数值；禁用计时（flags bit0）
+  的事件调用 `elapsed_time` 返回 `ACE_ERROR_INVALID`。
+  `ace_stream_wait_event` 要求「不阻塞宿主」，Vulkan 在 `vkQueueSubmit` 上挂
+  等待边实现，五端均可用。
   图捕获（`ace_graph_*`）仅在 CUDA/HIP 提供，其余后端返回 `ACE_ERROR_NOT_SUPPORTED`。
 - **异步内核调用**：`ace_kernel_invoke_async` / `ace_kernel_launch_async` 在所有后端可用；
   没有原生异步入口的后端（如 CPU）退化为同步启动，随后 `ace_stream_sync` 仍成功。

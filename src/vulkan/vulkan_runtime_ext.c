@@ -59,13 +59,33 @@
  * Stream object
  * ============================================================================ */
 
+#define VK_MAX_PENDING_WAITS 8
+
 typedef struct vk_stream_s {
     VkCommandPool pool;
     VkCommandBuffer cmd;
     VkFence fence;
     vk_device_t* dev;
     int in_use;           /* recorded but not yet synced */
+    /* wait_event 登记的待等待信号量：在下次 vkQueueSubmit 时作为
+     * pWaitSemaphores 提交，由队列在 GPU 侧等待，宿主不阻塞。 */
+    VkSemaphore pending_waits[VK_MAX_PENDING_WAITS];
+    /* timeline 事件的等待目标值；binary 事件填 0（binary 无值语义）。
+     * 与 pending_waits 一一对应。 */
+    uint64_t pending_wait_values[VK_MAX_PENDING_WAITS];
+    int pending_wait_count;
 } vk_stream_t;
+
+/* Event handle. Defined ahead of the stream section because stream_wait_event
+ * reads the binary/timeline mode directly. */
+typedef struct vk_event_box_s {
+    VkSemaphore sem;         /* GPU 侧依赖边（wait_event 消费） */
+    VkFence fence;           /* 宿主侧完成点（sync/query 观测） */
+    uint64_t payload;        /* timeline mode: recorded target value */
+    vk_device_t* dev;
+    int timeline;
+    int waited;              /* binary mode: 已被某条流登记为提交等待边 */
+} vk_event_box_t;
 
 static VkQueue vk_default_queue(vk_device_t* vdev) {
     VkQueue q;
@@ -154,8 +174,29 @@ static ace_error_t vk_stream_submit(vk_stream_t* s, VkCommandBuffer cmd) {
         .commandBufferCount = 1,
         .pCommandBuffers = &cmd
     };
+    /* 消费 wait_event 登记的等待边：队列在 GPU 侧等待这些信号量，
+     * 宿主不阻塞，语义与 CUDA/HIP 的 streamWaitEvent 一致。
+     * timeline 事件通过 VkTimelineSemaphoreSubmitInfo 给出目标值。 */
+    VkTimelineSemaphoreSubmitInfo tsi = {
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .waitSemaphoreValueCount = (uint32_t)s->pending_wait_count,
+        .pWaitSemaphoreValues = s->pending_wait_values
+    };
+    if (s->pending_wait_count > 0) {
+        /* pWaitDstStageMask 规范上是可选的，但 Intel ANV 与 Mesa 在它为 NULL 时
+         * 会在 vkQueueSubmit 内部崩溃（NVIDIA 正常）。显式给出 TOP_OF_PIPE，
+         * 语义是「本批次的任何命令执行前完成等待」，正是等待边要的保守语义。 */
+        VkPipelineStageFlags stages[VK_MAX_PENDING_WAITS];
+        for (int i = 0; i < s->pending_wait_count; i++)
+            stages[i] = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        si.waitSemaphoreCount = (uint32_t)s->pending_wait_count;
+        si.pWaitSemaphores = s->pending_waits;
+        si.pWaitDstStageMask = stages;
+        si.pNext = &tsi;
+    }
     if (vkQueueSubmit(vk_default_queue(s->dev), 1, &si, s->fence) != VK_SUCCESS)
         return ACE_ERROR_LAUNCH;
+    s->pending_wait_count = 0;
     s->in_use = 1;
     return ACE_OK;
 }
@@ -183,23 +224,39 @@ static ace_error_t vk_stream_query(void* stream) {
                ? ACE_OK : ACE_ERROR_NOT_READY;
 }
 
+static ace_error_t vk_stream_wait_event(void* stream, void* event, unsigned int flags) {
+    vk_stream_t* s = (vk_stream_t*)stream;
+    vk_event_box_t* box = (vk_event_box_t*)event;
+    (void)flags;
+    if (!s || !box) return ACE_ERROR_INVALID;
+    if (!s->dev->supports_submit_wait) return ACE_ERROR_NOT_SUPPORTED;
+    if (s->pending_wait_count >= VK_MAX_PENDING_WAITS) return ACE_ERROR_NOT_SUPPORTED;
+
+    /* timeline 事件按 payload 目标值等待，可重复登记、可与其它事件同批。
+     * binary 信号量只能被消费一次，且没有值语义，不能与 timeline 同批，
+     * 因此要求批次为空且该事件尚未被登记过。 */
+    if (!box->timeline) {
+        if (s->pending_wait_count > 0 || box->waited) return ACE_ERROR_NOT_SUPPORTED;
+        box->waited = 1;
+    }
+
+    s->pending_waits[s->pending_wait_count] = box->sem;
+    s->pending_wait_values[s->pending_wait_count] = box->payload;
+    s->pending_wait_count++;
+    return ACE_OK;
+}
+
 static const ace_stream_ops_t g_vk_stream_ops = {
     .create  = vk_stream_create,
     .destroy = vk_stream_destroy,
     .sync    = vk_stream_sync,
     .query   = vk_stream_query,
+    .wait_event = vk_stream_wait_event,
 };
 
 /* ============================================================================
  * Event ops (binary semaphore; timeline when available)
  * ============================================================================ */
-
-typedef struct {
-    VkSemaphore sem;
-    uint64_t payload;        /* timeline mode: recorded target value */
-    vk_device_t* dev;
-    int timeline;
-} vk_event_box_t;
 
 static ace_error_t vk_event_create(void* dev, int flags, void** event) {
     vk_device_internal_t* d = (vk_device_internal_t*)dev;
@@ -225,6 +282,12 @@ static ace_error_t vk_event_create(void* dev, int flags, void** event) {
         free(box);
         return ACE_ERROR_DEVICE;
     }
+    VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    if (vkCreateFence(d->dev->device, &fi, NULL, &box->fence) != VK_SUCCESS) {
+        vkDestroySemaphore(d->dev->device, box->sem, NULL);
+        free(box);
+        return ACE_ERROR_DEVICE;
+    }
     *event = (void*)box;
     return ACE_OK;
 }
@@ -232,6 +295,9 @@ static ace_error_t vk_event_create(void* dev, int flags, void** event) {
 static void vk_event_destroy(void* event) {
     vk_event_box_t* box = (vk_event_box_t*)event;
     if (!box) return;
+    /* 先等 GPU 完成再销毁，避免信号量/fence 仍被在飞的提交引用 */
+    vkWaitForFences(box->dev->device, 1, &box->fence, VK_TRUE, UINT64_MAX);
+    vkDestroyFence(box->dev->device, box->fence, NULL);
     vkDestroySemaphore(box->dev->device, box->sem, NULL);
     free(box);
 }
@@ -241,71 +307,42 @@ static ace_error_t vk_event_record(void* stream, void* event) {
     vk_event_box_t* box = (vk_event_box_t*)event;
     if (!s || !box) return ACE_ERROR_DEVICE;
 
-    if (box->timeline) {
-        /* Advance the semaphore payload; waiters target the new value.
-         * Timeline signals are CPU-visible progress markers: ordering
-         * against prior stream work comes from the fence wait inside
-         * vk_stream_idle before the next record, matching how ACE uses
-         * events (CPU-side blocking sync). */
-        box->payload += 1;
-        VkSemaphoreSignalInfo si = {
-            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
-            .semaphore = box->sem,
-            .value = box->payload
-        };
-        return (vkSignalSemaphore(box->dev->device, &si) == VK_SUCCESS)
-                   ? ACE_OK : ACE_ERROR_LAUNCH;
-    }
+    /* 提交一个空批次：它在队列中排在此前全部工作之后，因此批次完成即代表
+     * 「record 之前入队的流工作已完成」——这正是事件的完成点。
+     * 用 vkSignalSemaphore 会在 CPU 侧立即达成，事件就不再代表 GPU 完成点。
+     * 批次同时携带事件自己的 fence 作为宿主侧观测点。 */
+    box->waited = 0;
+    vkResetFences(box->dev->device, 1, &box->fence);
 
-    /* Binary mode: submit an empty batch signalling the semaphore. The batch
-     * runs after all previously submitted work on the queue, so a subsequent
-     * wait orders against prior enqueues. */
+    VkTimelineSemaphoreSubmitInfo tsi = {
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .signalSemaphoreValueCount = box->timeline ? 1 : 0,
+        .pSignalSemaphoreValues = box->timeline ? &box->payload : NULL
+    };
     VkSubmitInfo si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .commandBufferCount = 0,
-        .pCommandBuffers = NULL,
         .signalSemaphoreCount = 1,
-        .pSignalSemaphores = &box->sem
+        .pSignalSemaphores = &box->sem,
+        .pNext = box->timeline ? &tsi : NULL
     };
-    return (vkQueueSubmit(vk_default_queue(box->dev), 1, &si, VK_NULL_HANDLE) == VK_SUCCESS)
+    if (box->timeline) box->payload += 1;
+
+    return (vkQueueSubmit(vk_default_queue(box->dev), 1, &si, box->fence) == VK_SUCCESS)
                ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
 static ace_error_t vk_event_sync(void* event) {
     vk_event_box_t* box = (vk_event_box_t*)event;
     if (!box) return ACE_ERROR_INVALID;
-
-    VkSemaphoreWaitInfo wi = {
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-        .semaphoreCount = 1,
-        .pSemaphores = &box->sem
-    };
-    if (box->timeline) wi.pValues = &box->payload;  /* binary: pValues=NULL */
-    return (vkWaitSemaphores(box->dev->device, &wi, UINT64_MAX) == VK_SUCCESS)
+    return (vkWaitForFences(box->dev->device, 1, &box->fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS)
                ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
 static ace_error_t vk_event_query(void* event) {
     vk_event_box_t* box = (vk_event_box_t*)event;
     if (!box) return ACE_ERROR_INVALID;
-
-    /* record 是 CPU 侧信号：timeline 模式在 vkSignalSemaphore 返回时即已达
-     * 目标值，binary 模式在提交完成后即 signaled。两者都不代表 GPU 完成点，
-     * 因此 query 只回答“事件本身是否已记录”，与 elapsed_time 的缺失一致。 */
-    if (box->timeline) {
-        VkSemaphoreWaitInfo wi = {
-            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-            .semaphoreCount = 1,
-            .pSemaphores = &box->sem,
-            .pValues = &box->payload
-        };
-        return (vkWaitSemaphores(box->dev->device, &wi, 0) == VK_SUCCESS)
-                   ? ACE_OK : ACE_ERROR_NOT_READY;
-    }
-
-    /* binary semaphore 无查询 API：record 已同步提交且队列按序执行，
-     * 提交成功即视为已记录。 */
-    return ACE_OK;
+    return (vkGetFenceStatus(box->dev->device, box->fence) == VK_SUCCESS)
+               ? ACE_OK : ACE_ERROR_NOT_READY;
 }
 
 static const ace_event_ops_t g_vk_event_ops = {
