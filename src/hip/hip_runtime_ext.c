@@ -341,8 +341,9 @@ static ace_error_t hip_import_mem_handle(void* dev, const void* handle,
     return ACE_ERROR_NOT_SUPPORTED;
 }
 
-static void hip_release_mapped_ptr(void* dev, void* ptr) {
+static ace_error_t hip_release_mapped_ptr(void* dev, void* ptr) {
     (void)dev; (void)ptr;
+    return ACE_ERROR_NOT_SUPPORTED;
 }
 
 static ace_error_t hip_alloc_managed(void* dev, size_t size, void** ptr) {

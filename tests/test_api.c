@@ -77,8 +77,13 @@ static int test_device_enumeration(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(ace_device_count(ACE_DEVICE_CPU, NULL) == ACE_ERROR_INVALID);
 
     int invalid_count = -1;
-    ACE_TEST_CHECK(ace_device_count((ace_device_type_t)999, &invalid_count) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_count((ace_device_type_t)999, &invalid_count)
+                   == ACE_ERROR_INVALID);
     ACE_TEST_CHECK(invalid_count == 0);
+    ACE_TEST_CHECK(ace_device_count(ACE_DEVICE_COUNT, &invalid_count)
+                   == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_device_count((ace_device_type_t)-1, &invalid_count)
+                   == ACE_ERROR_INVALID);
 
     ace_device_t cpu = NULL;
     ACE_TEST_CHECK(ace_device_get(ACE_DEVICE_CPU, 0, &cpu) == ACE_OK);
@@ -124,6 +129,12 @@ static int test_dtype_metadata(ace_device_t dev, void* user_data) {
                            "wrong name for dtype %d: %s",
                            (int)cases[i].dtype, ace_dtype_name(cases[i].dtype));
     }
+
+    /* 非法/未知 dtype 不静默当作 float32 */
+    ACE_TEST_CHECK(ace_dtype_size((ace_dtype_t)999) == 0);
+    ACE_TEST_CHECK(ace_dtype_size(ACE_DTYPE_AUTO) == 0);
+    ACE_TEST_CHECK(strcmp(ace_dtype_name((ace_dtype_t)999), "unknown") == 0);
+    ACE_TEST_CHECK(strcmp(ace_dtype_name(ACE_DTYPE_AUTO), "unknown") == 0);
     return ACE_TEST_PASS;
 }
 
@@ -328,6 +339,28 @@ static int test_memory_argument_validation(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(ace_buffer_write(buf, data, sizeof(data)) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_read(buf, out, sizeof(out)) == ACE_OK);
     ACE_TEST_CHECK(memcmp(data, out, sizeof(data)) == 0);
+
+    /* 跨进程内存句柄：参数校验 + CPU 后端明确不支持 */
+    void* handle = NULL;
+    void* mapped = NULL;
+    size_t mapped_size = 0;
+    ACE_TEST_CHECK(ace_buffer_export_mem_handle(NULL, &handle) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_export_mem_handle(buf, NULL) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_export_mem_handle(buf, &handle) == ACE_ERROR_NOT_SUPPORTED);
+    ACE_TEST_CHECK(ace_buffer_release_mem_handle(NULL, (void*)1) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_release_mem_handle(cpu, NULL) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_release_mem_handle(cpu, (void*)1) == ACE_ERROR_NOT_SUPPORTED);
+    ACE_TEST_CHECK(ace_buffer_import_mem_handle(NULL, (void*)1, &mapped, NULL)
+                   == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_import_mem_handle(cpu, NULL, &mapped, NULL)
+                   == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_import_mem_handle(cpu, (void*)1, NULL, NULL)
+                   == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_import_mem_handle(cpu, (void*)1, &mapped, &mapped_size)
+                   == ACE_ERROR_NOT_SUPPORTED);
+    ACE_TEST_CHECK(ace_buffer_release_mapped_ptr(NULL, (void*)1) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_release_mapped_ptr(cpu, NULL) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_buffer_release_mapped_ptr(cpu, (void*)1) == ACE_ERROR_NOT_SUPPORTED);
 
     ACE_TEST_CHECK(ace_device_sync(NULL) == ACE_ERROR_INVALID);
     ace_buffer_free(NULL);

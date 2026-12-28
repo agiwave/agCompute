@@ -366,7 +366,8 @@ typedef struct ace_mem_ext_ops_s {
     ace_error_t (*export_mem_handle)(void* dev, void* buf_ptr, void** handle);
     ace_error_t (*import_mem_handle)(void* dev, const void* handle,
                                      void** ptr, size_t* size);
-    void (*release_mapped_ptr)(void* dev, void* ptr);
+    void (*release_mem_handle)(void* dev, void* handle);
+    ace_error_t (*release_mapped_ptr)(void* dev, void* ptr);
     ace_error_t (*alloc_managed)(void* dev, size_t size, void** ptr);
     ace_error_t (*prefetch)(void* dev, void* buf_ptr, void* target);
     /* 原生句柄触达 */

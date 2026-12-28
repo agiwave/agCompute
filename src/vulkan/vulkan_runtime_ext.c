@@ -474,8 +474,8 @@ static ace_error_t vk_enable_peer(void* dev, void* peer) {
 }
 
 /* Export a buffer's memory as an fd (VK_KHR_external_memory_fd) for
- * cross-process sharing. *handle = int fd cast to pointer (caller closes
- * via release_mapped_ptr). */
+ * cross-process sharing. *handle = int fd cast to pointer; release the handle
+ * with ace_buffer_release_mem_handle (closes the fd). */
 static ace_error_t vk_export_mem_handle(void* dev, void* buf_ptr, void** handle) {
     vk_device_internal_t* d = (vk_device_internal_t*)dev;
     vk_buffer_t* buf = (vk_buffer_t*)buf_ptr;
@@ -504,13 +504,19 @@ static ace_error_t vk_import_mem_handle(void* dev, const void* handle,
     return ACE_ERROR_NOT_SUPPORTED;
 }
 
-static void vk_release_mapped_ptr(void* dev, void* ptr) {
+static void vk_release_mem_handle(void* dev, void* handle) {
     (void)dev;
 #ifdef __unix__
-    if (ptr && (int)(intptr_t)ptr >= 0) close((int)(intptr_t)ptr);
+    if (handle && (int)(intptr_t)handle >= 0) close((int)(intptr_t)handle);
 #else
-    (void)ptr;
+    (void)handle;
 #endif
+}
+
+/* Import is not supported yet, so no mapped pointer can exist to release. */
+static ace_error_t vk_release_mapped_ptr(void* dev, void* ptr) {
+    (void)dev; (void)ptr;
+    return ACE_ERROR_NOT_SUPPORTED;
 }
 
 /* ============================================================================
@@ -631,6 +637,7 @@ static const ace_mem_ext_ops_t g_vk_mem_ext_ops = {
     .enable_peer          = vk_enable_peer,
     .export_mem_handle    = vk_export_mem_handle,
     .import_mem_handle    = vk_import_mem_handle,
+    .release_mem_handle   = vk_release_mem_handle,
     .release_mapped_ptr   = vk_release_mapped_ptr,
     .alloc_managed        = vk_alloc_managed,
     .prefetch             = vk_prefetch,

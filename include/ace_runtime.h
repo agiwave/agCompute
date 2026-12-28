@@ -269,15 +269,26 @@ ACE_API ace_error_t ace_device_can_access_peer(ace_device_t dev, ace_device_t pe
 /* 启用对 peer 设备的 P2P 访问（单向） */
 ACE_API ace_error_t ace_device_enable_peer(ace_device_t dev, ace_device_t peer);
 
-/* 获取 buffer 的跨进程共享内存句柄（opaque，大小由 ace_mem_handle_size 给出） */
+/* 导出 buffer 的跨进程共享内存句柄。handle_out 为 ACE 分配的进程内不透明
+ * 句柄对象，使用完毕调用 ace_buffer_release_mem_handle 释放（不释放底层 buffer）。
+ * 不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
 ACE_API ace_error_t ace_buffer_export_mem_handle(ace_buffer_t buf, void** handle_out);
 
-/* 打开另一进程导出的句柄，得到本进程可用的设备指针 */
+/* 释放 ace_buffer_export_mem_handle 返回的句柄对象（不释放底层 buffer）。
+ * dev 须为导出该句柄的设备。不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
+ACE_API ace_error_t ace_buffer_release_mem_handle(ace_device_t dev, void* handle);
+
+/* 导入句柄，得到本进程可用的设备指针（裸设备指针，非 ace_buffer_t；
+ * 后端支持 ace_buffer_wrap_native 时可包装为 buffer 参与内核调用）。
+ * size_out 可为 NULL（后端不携带大小时写 0）。
+ * 使用完毕调用 ace_buffer_release_mapped_ptr(dev, ptr) 解除映射。
+ * 不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
 ACE_API ace_error_t ace_buffer_import_mem_handle(ace_device_t dev, const void* handle,
                                                  void** ptr_out, size_t* size_out);
 
-/* 释放导入的句柄映射 */
-ACE_API void ace_buffer_release_mapped_ptr(void* ptr);
+/* 释放 ace_buffer_import_mem_handle 得到的设备指针映射（ptr 为 import 的输出，
+ * dev 须与 import 时一致）。不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
+ACE_API ace_error_t ace_buffer_release_mapped_ptr(ace_device_t dev, void* ptr);
 
 /* 统一内存分配（CPU/GPU 共享指针；不支持的后端返回 NOT_SUPPORTED） */
 ACE_API ace_error_t ace_buffer_alloc_managed(ace_device_t dev, size_t size,

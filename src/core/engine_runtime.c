@@ -1012,6 +1012,15 @@ ace_error_t ace_buffer_export_mem_handle(ace_buffer_t buf, void** handle_out) {
                                                          buf->ptr, handle_out);
 }
 
+ace_error_t ace_buffer_release_mem_handle(ace_device_t dev, void* handle) {
+    if (!dev || !handle) return ACE_ERROR_INVALID;
+    if (!dev->backend || !dev->backend->ops.mem_ext ||
+        !dev->backend->ops.mem_ext->release_mem_handle)
+        return ACE_ERROR_NOT_SUPPORTED;
+    dev->backend->ops.mem_ext->release_mem_handle(dev->handle, handle);
+    return ACE_OK;
+}
+
 ace_error_t ace_buffer_import_mem_handle(ace_device_t dev, const void* handle,
                                          void** ptr_out, size_t* size_out) {
     if (!dev || !handle || !ptr_out) return ACE_ERROR_INVALID;
@@ -1020,6 +1029,14 @@ ace_error_t ace_buffer_import_mem_handle(ace_device_t dev, const void* handle,
         return ACE_ERROR_NOT_SUPPORTED;
     return dev->backend->ops.mem_ext->import_mem_handle(dev->handle, handle,
                                                     ptr_out, size_out);
+}
+
+ace_error_t ace_buffer_release_mapped_ptr(ace_device_t dev, void* ptr) {
+    if (!dev || !ptr) return ACE_ERROR_INVALID;
+    if (!dev->backend || !dev->backend->ops.mem_ext ||
+        !dev->backend->ops.mem_ext->release_mapped_ptr)
+        return ACE_ERROR_NOT_SUPPORTED;
+    return dev->backend->ops.mem_ext->release_mapped_ptr(dev->handle, ptr);
 }
 
 ace_error_t ace_buffer_alloc_managed(ace_device_t dev, size_t size, ace_buffer_t* buf) {
@@ -1252,18 +1269,6 @@ ace_error_t ace_native_kernel_launch(ace_kernel_t kernel,
 
     return nk->dev->backend->ops.native->launch(nk->dev->handle, nk->func, cfg,
                                             processed_args, sizes, nargs, stream_handle);
-}
-
-/* ============================================================================
- * IPC mapped pointer release (core wrapper)
- * ============================================================================ */
-
-void ace_buffer_release_mapped_ptr(void* ptr) {
-    /* Imported IPC pointers are not tracked by the core layer yet.
-     * Backends that need explicit unmap/close can hook this via
-     * ace_mem_ext_ops_t::release_mapped_ptr once the core passes device context.
-     * This placeholder keeps the public API stable. */
-    (void)ptr;
 }
 
 /* ============================================================================

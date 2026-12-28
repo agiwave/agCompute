@@ -370,8 +370,9 @@ static ace_error_t ocl_import_mem_handle(void* dev, const void* handle,
     return ACE_ERROR_NOT_SUPPORTED;
 }
 
-static void ocl_release_mapped_ptr(void* dev, void* ptr) {
+static ace_error_t ocl_release_mapped_ptr(void* dev, void* ptr) {
     (void)dev; (void)ptr;
+    return ACE_ERROR_NOT_SUPPORTED;
 }
 
 /* Managed memory: prefer fine-grain system SVM when the platform supports

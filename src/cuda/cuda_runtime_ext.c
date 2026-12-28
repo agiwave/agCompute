@@ -428,11 +428,18 @@ static ace_error_t cuda_import_mem_handle(void* dev, const void* handle,
     return ACE_OK;
 }
 
-static void cuda_release_mapped_ptr(void* dev, void* ptr) {
-    /* Imported IPC pointers are released by the importing side tracking them;
-     * no-op here, kept for ops-table symmetry. */
+static void cuda_release_mem_handle(void* dev, void* handle) {
     (void)dev;
-    (void)ptr;
+    free(handle);
+}
+
+static ace_error_t cuda_release_mapped_ptr(void* dev, void* ptr) {
+    cuda_device_t* d = (cuda_device_t*)dev;
+    if (!d || !ptr) return ACE_ERROR_INVALID;
+    cuCtxSetCurrent(d->context);
+    CUresult r = cuIpcCloseMemHandle((CUdeviceptr)(uintptr_t)ptr);
+    if (r != CUDA_SUCCESS) return ACE_ERROR_BACKEND;
+    return ACE_OK;
 }
 
 static ace_error_t cuda_alloc_managed(void* dev, size_t size, void** ptr) {
@@ -611,6 +618,7 @@ static const ace_mem_ext_ops_t g_cuda_mem_ext_ops = {
     .enable_peer = cuda_enable_peer,
     .export_mem_handle = cuda_export_mem_handle,
     .import_mem_handle = cuda_import_mem_handle,
+    .release_mem_handle = cuda_release_mem_handle,
     .release_mapped_ptr = cuda_release_mapped_ptr,
     .alloc_managed = cuda_alloc_managed,
     .prefetch = cuda_prefetch,

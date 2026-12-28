@@ -142,10 +142,10 @@ typedef enum {
     ACE_DEVICE_CUDA   = 1,
     ACE_DEVICE_OPENCL = 2,
     ACE_DEVICE_VULKAN = 3,
-    ACE_DEVICE_METAL  = 4,
+    ACE_DEVICE_METAL  = 4,  /* 保留值：尚无后端实现，设备数恒为 0 */
     ACE_DEVICE_HIP    = 5,
     ACE_DEVICE_ALL    = 6,  /* 遍历所有类型设备 */
-    ACE_DEVICE_COUNT  = 7,
+    ACE_DEVICE_COUNT  = 7,  /* 枚举哨兵，不是有效设备类型 */
 } ace_device_type_t;
 
 /* ============================================================================
@@ -167,7 +167,7 @@ typedef enum {
     ACE_DTYPE_AUTO    = -1, /* 仅用于 dtype2：第二类型跟随主 dtype */
 } ace_dtype_t;
 
-/* 数据类型大小辅助函数 */
+/* 数据类型大小辅助函数；非法或未知 dtype 返回 0（不猜测类型） */
 static inline size_t ace_dtype_size(ace_dtype_t dtype) {
     switch (dtype) {
         case ACE_DTYPE_FLOAT32:  return 4;
@@ -180,11 +180,11 @@ static inline size_t ace_dtype_size(ace_dtype_t dtype) {
         case ACE_DTYPE_UINT8:    return 1;
         case ACE_DTYPE_INT16:    return 2;
         case ACE_DTYPE_BOOL:     return 1;
-        default:                 return 4;
+        default:                 return 0;
     }
 }
 
-/* 获取数据类型名称 */
+/* 获取数据类型名称；非法或未知 dtype 返回 "unknown" */
 static inline const char* ace_dtype_name(ace_dtype_t dtype) {
     switch (dtype) {
         case ACE_DTYPE_FLOAT32:  return "float32";
@@ -197,7 +197,7 @@ static inline const char* ace_dtype_name(ace_dtype_t dtype) {
         case ACE_DTYPE_UINT8:    return "uint8";
         case ACE_DTYPE_INT16:    return "int16";
         case ACE_DTYPE_BOOL:     return "bool";
-        default:                 return "float32";
+        default:                 return "unknown";
     }
 }
 

@@ -11,6 +11,10 @@ ace_error_t ace_device_count(ace_device_type_t type, int* count) {
     if (!count) return ACE_ERROR_INVALID;
     *count = 0;
 
+    /* 枚举哨兵 ACE_DEVICE_COUNT 及越界值不是有效设备类型 */
+    if ((int)type < 0 || (int)type >= ACE_DEVICE_COUNT)
+        return ACE_ERROR_INVALID;
+
     engine_auto_init();
 
     if (type == ACE_DEVICE_ALL) {
@@ -35,6 +39,8 @@ ace_error_t ace_device_count(ace_device_type_t type, int* count) {
 ace_error_t ace_device_get(ace_device_type_t type, int idx, ace_device_t* dev) {
     if (!dev) return ACE_ERROR_INVALID;
     *dev = NULL;
+    if ((int)type < 0 || (int)type >= ACE_DEVICE_COUNT)
+        return ACE_ERROR_INVALID;
     engine_auto_init();
 
     if (type == ACE_DEVICE_ALL) {
