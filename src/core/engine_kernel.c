@@ -83,6 +83,9 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     if (!dev->backend || !dev->backend->ops.kernel_launch) {
         return ACE_ERROR_BACKEND;
     }
+    if (dtype < ACE_DTYPE_FLOAT32 || dtype > ACE_DTYPE_BOOL) {
+        return ACE_ERROR_INVALID;
+    }
 
     kernel_template_t* tmpl = engine_get_template(kernel);
     if (!tmpl) return ACE_ERROR_COMPILE;
@@ -144,6 +147,9 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
     if (!dev || !kernel) return ACE_ERROR_INVALID;
     if (!dev->backend || !dev->backend->ops.kernel_launch) {
         return ACE_ERROR_BACKEND;
+    }
+    if (dtype < ACE_DTYPE_FLOAT32 || dtype > ACE_DTYPE_BOOL) {
+        return ACE_ERROR_INVALID;
     }
 
     kernel_template_t* tmpl = engine_get_template(kernel);

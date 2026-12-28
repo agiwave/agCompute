@@ -301,6 +301,16 @@ static int test_kernel_registration(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(ace_kernel_launch(dev, k1, ACE_DTYPE_FLOAT32, NULL, NULL, sizes, 1)
                    == ACE_ERROR_INVALID);
 
+    /* 主 dtype 不接受 ACE_DTYPE_AUTO 或越界值（AUTO 仅用于 cfg.dtype2） */
+    ACE_TEST_CHECK(ace_kernel_invoke(dev, k1, ACE_DTYPE_AUTO, 1, args, sizes, 1)
+                   == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_kernel_invoke(dev, k1, (ace_dtype_t)999, 1, args, sizes, 1)
+                   == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_kernel_launch(dev, k1, ACE_DTYPE_AUTO, NULL, args, sizes, 1)
+                   == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_kernel_launch(dev, k1, (ace_dtype_t)999, NULL, args, sizes, 1)
+                   == ACE_ERROR_INVALID);
+
     ace_kernel_t bad_handle = (ace_kernel_t)(uintptr_t)99999;
     ACE_TEST_CHECK(ace_kernel_invoke(dev, bad_handle, ACE_DTYPE_FLOAT32, 1, args, sizes, 1)
                    != ACE_OK);
