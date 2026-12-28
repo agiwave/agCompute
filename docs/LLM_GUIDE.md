@@ -142,15 +142,15 @@ ace_error_t ace_buffer_copy(ace_buffer_t dst, ace_buffer_t src, size_t size);
 - 同一设备：如果后端提供 `mem_copy`，直接调用设备内拷贝（CUDA/HIP/OpenCL/CPU）。
 - 跨设备：自动通过主机内存暂存，再写入目标设备，适用于 CPU/CUDA/OpenCL/HIP 任意设备组合。
 - `size` 不能超过源或目标 buffer 大小；越界返回 `ACE_ERROR_INVALID`。
-- 当前所有 kernel 启动是同步的；跨设备拷贝是整段 buffer（0 偏移）拷贝，适合层间激活/张量搬运。
+- `ace_kernel_invoke` / `ace_kernel_launch` 为同步启动（等待本次启动完成）；流水线场景可使用 `ace_kernel_invoke_async` / `ace_kernel_launch_async` + `ace_stream_*` 异步提交（无原生异步入口的后端如 CPU 退化为同步）。跨设备拷贝是整段 buffer（0 偏移）拷贝，适合层间激活/张量搬运。
 
 ## 5. 当前限制与注意事项
 
-- **共享内存与屏障**：已支持 `ACE_SHARED(type, name, count)` 和 `BARRIER()`，覆盖 CUDA/HIP/OpenCL/CPU。CPU 后端在检测到这两个原语时自动切换为块级调度（每个 block 用 OpenMP 线程组执行，默认共享缓冲区 256KB，可用 `cfg.shared_mem` 调整）；未启用 OpenMP 构建的 CPU 后端会返回错误。OpenCL 动态本地内存和 Vulkan 共享内存仍需后续补齐。
-- **warp/子组原语与 Tensor Core**：已提供 `k_wave_size`/`k_shuffle*`/`k_ballot`、`k_warp_reduce_*`、`atomic_*`、块级归约/扫描、`k_dot4_i8`、混合精度转换等可移植封装；WMMA/MMA（Tensor Core）、向量 load/store 与动态共享内存仍需后续补齐。若 strata 内核依赖这些高级指令，需要后续增加跨后端操作表或后端专用内核入口。
-- **Vulkan**：当前环境已构建并验证（`libvulkan-dev` + `libshaderc-dev`）；`ACE_SHARED`/`BARRIER()` 仍需后续补齐。
+- **共享内存与屏障**：已支持 `ACE_SHARED(type, name, count)` 和 `BARRIER()`，覆盖 CUDA/HIP/OpenCL/Vulkan/CPU。CPU 后端在检测到这两个原语时自动切换为块级调度（每个 block 用 OpenMP 线程组执行，默认共享缓冲区 256KB，可用 `cfg.shared_mem` 调整）；未启用 OpenMP 构建的 CPU 后端会返回错误。
+- **warp/子组原语与 Tensor Core**：已提供 `k_wave_size`/`k_shuffle*`/`k_ballot`、`k_warp_reduce_*`、`atomic_*`、块级归约/扫描、`k_dot4_i8`、混合精度转换等可移植封装；WMMA/MMA（Tensor Core）与向量 load/store 仍需后续补齐。若 strata 内核依赖这些高级指令，需要后续增加跨后端操作表或后端专用内核入口。
+- **Vulkan**：当前环境已构建并验证（`libvulkan-dev` + `libshaderc-dev`）；`ACE_SHARED`/`BARRIER()` 已支持。
 - **OpenCL FP16**：设备不支持 `cl_khr_fp16` 时使用 `ushort` 模拟转换，性能和精度不同于原生 FP16。
-- **异步/流**：现有多数后端调用后会同步等待；高吞吐流水线需要后续的 stream/event 支持。
+- **异步/流**：已提供 `ace_stream_*` / `ace_event_*` / 图捕获与 `ace_kernel_invoke_async` / `ace_kernel_launch_async`；无原生异步入口的后端（如 CPU）退化为同步启动。
 - **大 tensor 跨设备拷贝**：当前通过主机一次性暂存，极大张量需要后续分块/peer copy 支持。
 
 ## 6. 相关文档

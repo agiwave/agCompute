@@ -269,9 +269,9 @@ ACE_KERNEL(vec_add_fp16,
 
 // 执行 FLOAT16 内核
 void* args[] = {&n, buf_a, buf_b, buf_c};
-int types[] = {ACE_VAL, ACE_BUF, ACE_BUF, ACE_BUF};
+size_t sizes[] = {sizeof(int), ACE_ARG_BUFFER, ACE_ARG_BUFFER, ACE_ARG_BUFFER};
 ace_kernel_invoke(dev, _ace_get_vec_add_fp16(),
-                  ACE_DTYPE_FLOAT16, N, args, types, 4);
+                  ACE_DTYPE_FLOAT16, N, args, sizes, 4);
 ```
 
 ### 标量参数示例（SCALE 操作）
@@ -287,7 +287,7 @@ ACE_KERNEL(vec_scale,
 float alpha = 2.0f;
 ace_kernel_invoke(dev, _ace_get_vec_scale(), ACE_DTYPE_FLOAT32, N,
                   (void*[]){&n, &alpha, buf_a, buf_c},
-                  (int[]){sizeof(int), sizeof(float), 0, 0}, 4);
+                  (size_t[]){sizeof(int), sizeof(float), 0, 0}, 4);
 
 // FLOAT16
 uint16_t alpha = ace_float_to_float16(2.0f);

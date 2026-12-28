@@ -349,7 +349,7 @@ ACE_KERNEL(reduce_sum,
 说明：
 - `ACE_SHARED` 声明必须在工作组内所有线程中按相同顺序执行；共享数组总大小受设备共享内存限制。
 - CPU 后端的块级模式由框架自动检测（内核源码出现 `ACE_SHARED(` 或 `BARRIER(` 时启用），每个 block 用 OpenMP 线程组执行；块大小请不超过线程数上限。
-- OpenCL 动态 `cfg.shared_mem` 传递和 Vulkan 共享内存支持仍在后续路线图中。
+- `ACE_SHARED` / `BARRIER()` 已覆盖 CUDA / HIP / OpenCL / Vulkan / CPU 五端；OpenCL 动态 `cfg.shared_mem` 与 Vulkan 共享内存同样可用。
 
 **示例：**
 ```c
@@ -390,6 +390,7 @@ ACE_KERNEL_MIXED(name, code)
 - `cfg.dtype2` 设为 `ACE_DTYPE_AUTO`（默认）时 `ACE_T2` 跟随主 `dtype`；设为具体类型时 `ACE_T2` 独立实例化。
 - 仅 `ACE_KERNEL_MIXED` 承担 `(dtype, dtype2)` 组合实例化成本；普通 `ACE_KERNEL` 保持 `using ACE_T2 = ACE_T;` 单类型零开销。
 - `dtype2` 纳入后端缓存键，不同 `(dtype, dtype2)` 组合互不串编译结果。
+- `cfg.dtype2` 仅通过 `ace_kernel_launch` / `ace_kernel_launch_async` 生效；`ace_kernel_invoke` / `ace_kernel_invoke_async` 为单类型 1D 入口，`ACE_T2` 恒跟随 `dtype`。
 - 五端（CPU/CUDA/HIP/OpenCL/Vulkan）语义一致。
 
 示例（F16 输入 + F32 权重/输出）：
@@ -432,13 +433,13 @@ ACE_DEVICE_LIB(name, code)
 ACE_DEVICE_LIB(q4_shared,
     float ace_lib_silu(float x) { return x / (1.0f + exp(-x)); }
     float ace_lib_dequant_q8(int q, float scale) { return (float)q * scale; }
-)
+);
 
 ACE_KERNEL(lib_act,
     void lib_act(int n, ACE_T* a, ACE_T* o, float scale) {
         if (GID < n) o[GID] = k_from_float(ace_lib_silu(k_to_float(a[GID])) * scale);
     }
-)
+);
 ```
 
 ### ACE_CHECK
@@ -470,7 +471,7 @@ ACE_INVOKE(dev, kernel_name, dtype, n, arg1, arg2, ...);
 - `kernel_name` - 内核名称（与 `ACE_KERNEL` 定义的名称一致）
 - `dtype` - 数据类型（`ace_dtype_t`）
 - `n` - 全局线程数量
-- `arg1, arg2, ...` - 内核参数（支持最多 8 个参数）
+- `arg1, arg2, ...` - 内核参数（C 版最多 16 个；C++ 版最多 32 个）
 
 **参数类型自动识别：**
 - `ace_buffer_t` 类型 → 自动识别为缓冲区（传递指针）
@@ -521,7 +522,7 @@ ACE_INVOKE(dev, vec_scale, ACE_DTYPE_FLOAT32, N, n_val, alpha_val, buf_a, buf_c)
 `ACE_INVOKE` 宏使用 C11 `_Generic` 实现类型自动识别：
 - 内部维护参数指针数组和大小数组
 - 自动区分 buffer（传递指针）和标量（传递地址）
-- 支持 1-8 个参数
+- 支持 1-16 个参数（C++ 编译下为 1-32 个，参数按值收集，可传字面量与表达式）
 
 如需传递更多参数或需要更灵活的控制，请使用原始 `ace_kernel_invoke` API。
 

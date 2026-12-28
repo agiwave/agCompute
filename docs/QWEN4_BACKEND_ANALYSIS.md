@@ -19,7 +19,7 @@ LDS 暂存等），而不是引擎不可用。迁移前先修复了主线在 HIP
 | `src/vulkan/vulkan_type_utils.c` | 多函数源码（helper 翻译、带指针 helper 按调用点特化）；C 整型到 GLSL 类型重写；buffer 元素类型映射（含 `unsigned short`/`short`/`char`）；布尔条件重写；int8/16 扩展；混合精度 `uint16_t`；向量宏 `while(false)`；`k_vdot4_i8` 显式转换；子组归约；设备函数库放在参数宏之前避免命名冲突 |
 | `src/cuda/cuda_kernel.c` / `src/cuda/cuda_backend.h` | 动态共享内存 >48KB 时自动 `cuFuncSetAttribute(MAX_DYNAMIC_SHARED_SIZE_BYTES)` |
 | `src/hip/hip_kernel.c` / `src/hip/hip_runtime_ext.c` / `src/hip/hip_backend.h` | 动态共享内存 >48KB 时自动 `hipFuncSetAttribute` |
-| `tests/qwen4_kernels.h` / `tests/test_qwen4_kernels.c` | 修复设备 buffer 未清零假设；新增 Qwen4 调优迁移内核与正确性测试 |
+| `include/ace_qwen4_kernels.h` / `tests/test_qwen4_kernels.c` | 修复设备 buffer 未清零假设；新增 Qwen4 调优迁移内核与正确性测试 |
 
 ## 已迁移的 Qwen4 调优内核（主线测试用例）
 

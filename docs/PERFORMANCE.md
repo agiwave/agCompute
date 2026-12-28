@@ -165,9 +165,10 @@
 static void on_kernel(const ace_kernel_profile_record_t* r, void* ud) {
     /* r->kernel_name / device / dtype / grid / block / host_us /
        seq / status 均为值拷贝，可安全存档或聚合 */
-    fprintf(stderr, "%llu %-24s grid=(%zu,%zu,%zu) host=%.2fus err=%d\n",
-            r->seq, r->kernel_name, r->grid[0], r->grid[1], r->grid[2],
-            r->host_us, r->status);
+    fprintf(stderr, "%llu %-24s grid=(%llu,%llu,%llu) host=%.2fus err=%d\n",
+            r->seq, r->kernel_name,
+            (unsigned long long)r->grid[0], (unsigned long long)r->grid[1],
+            (unsigned long long)r->grid[2], r->host_us, r->status);
 }
 
 ace_kernel_profile_set(on_kernel, ACE_PROFILE_HOST, NULL);

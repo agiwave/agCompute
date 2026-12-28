@@ -16,7 +16,7 @@
 ## 已完成（v1.2.4）
 
 - **128-bit 向量访存与打包点积原语**（Qwen4 decode 带宽瓶颈第一优先级）：新增 `k_vload4f/k_vstore4f/k_vload4u/k_vstore4u`、`k_vdot4_i8`、`k_f16x2_to_f32/k_bf16x2_to_f32`，五端统一（CUDA/HIP `float4/uint4`、OpenCL `vload4/vstore4`、CPU 参考语义 + 未对齐回退）
-- **Qwen4 向量内核与微基准**：`tests/qwen4_kernels.h` 新增 `q4_gemv_q8_vec`（helper `q4_unpack_dot4` + 向量加载）、`q4_vec_dot_i8`、`q4_vec_half2_unpack`；`tests/bench_vec_gemv.c` 标量 vs 向量 Q8 GEMV 对比（CPU 约 1.2x、OpenCL 约 1.17x），支持可选 block 参数
+- **Qwen4 向量内核与微基准**：`include/ace_qwen4_kernels.h` 新增 `q4_gemv_q8_vec`（helper `q4_unpack_dot4` + 向量加载）、`q4_vec_dot_i8`、`q4_vec_half2_unpack`；`tests/bench_vec_gemv.c` 标量 vs 向量 Q8 GEMV 对比（CPU 约 1.2x、OpenCL 约 1.17x），支持可选 block 参数
 - **CPU 块级集合原语 API 化**：`k_reduce_sum/max/min`、`k_prefix_scan` 与 `_ace_shared_alloc` 从 `include/ace.h` 宏实现收敛到 `engine_primitives.c` / `engine_cpu.c`（`ace_cpu_block_reduce/scan`、`ace_cpu_shared_begin/alloc`），头文件仅一行薄转发、元素运算用 `combine` 回调复用 `X` 自带运算符；共享内存 thread_local 状态由「每内核类每 dtype 一份」收敛为「每线程一份」
 - **修复 CPU 归约屏障风暴**：CPU 块级归约/扫描由 `log2(BSIZE)+1` 次屏障的树形归约改为固定 2 次屏障的顺序归约/扫描，任意 block size 正确；`bench_vec_gemv CPU 64` 从 996 ms/iter 降至 377 ms/iter
 - 修复向量版 `q4_gemv_q8_vec` 归约写回未使用 `work[0]` 的正确性错误
@@ -26,7 +26,7 @@
 - **CPU 复杂原语 API 化**：`k_f16_to_f32/k_f32_to_f16/k_bf16_to_f32/k_f32_to_bf16`、`k_dot4_i8`、`k_fma` 及 13 个 CPU 原子原语（`ace_cpu_atomic_*`）统一由 `src/core/engine_primitives.c` 实现、随 `ace_core` 以 `ACE_API` 导出；`include/ace.h` 仅保留声明 + 一行薄转发，移除 `<intrin.h>` 与 `__atomic`/`Interlocked` 平台分叉
 - **新增混合精度与通用原语**：`k_fma`、`k_ldg`、`k_syncwarp`、`k_warp_reduce_sum/max/min`，以及 16 位 half/bf16 位模式转换（可在单内核内混用多种 dtype）
 - **多函数源码支持**：CUDA/HIP/OpenCL 翻译器用 `ace_split_functions` 切分 helper + 入口函数，helper 编为 `__device__ inline` / `inline`，入口仍为 kernel（Vulkan 待补）
-- **Qwen4-35B-A3B 风格内核套件与端到端推理基准**：`tests/qwen4_kernels.h`（RMSNorm、RoPE、SwiGLU、Q8_PACKED GEMV、GQA+int8 KV 注意力、混合精度转换、warp 归约、int8 量化、残差加、KV 偏移追加），`tests/test_qwen4_kernels.c` 与 `tests/bench_qwen4.c` 覆盖 FLOAT32/FLOAT16/BFLOAT16 × CPU/OpenCL，端到端单解码层与主机参考逐 token 比对
+- **Qwen4-35B-A3B 风格内核套件与端到端推理基准**：`include/ace_qwen4_kernels.h`（RMSNorm、RoPE、SwiGLU、Q8_PACKED GEMV、GQA+int8 KV 注意力、混合精度转换、warp 归约、int8 量化、残差加、KV 偏移追加），`tests/test_qwen4_kernels.c` 与 `tests/bench_qwen4.c` 覆盖 FLOAT32/FLOAT16/BFLOAT16 × CPU/OpenCL，端到端单解码层与主机参考逐 token 比对
 - **CPU 块级调度优化**：持久化 OpenMP team 替代每 block fork/join；基准按后端选择归约块大小，CPU 达千 tok/s 量级
 
 ## 已完成（v1.2.2）
