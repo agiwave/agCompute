@@ -177,7 +177,7 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
      * ace_buffer_t 为后端缓冲对象；内核必须在流所属的设备与后端上执行，
      * 不能因参数缓冲区所属设备不同而改到另一后端配当前流句柄启动。 */
     kernel_template_t* tmpl = engine_get_template(kernel);
-    if (!tmpl) return ACE_ERROR_COMPILE;
+    if (!tmpl) return ACE_ERROR_INVALID;
 
     if (nargs < 0 || nargs > MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
     if (nargs > 0 && (!args || !sizes)) return ACE_ERROR_INVALID;
@@ -238,7 +238,7 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
         return ACE_ERROR_INVALID;
 
     kernel_template_t* tmpl = engine_get_template(kernel);
-    if (!tmpl) return ACE_ERROR_COMPILE;
+    if (!tmpl) return ACE_ERROR_INVALID;
 
     if (nargs < 0 || nargs > MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
     if (nargs > 0 && (!args || !sizes)) return ACE_ERROR_INVALID;

@@ -313,9 +313,9 @@ static int test_kernel_registration(ace_device_t dev, void* user_data) {
 
     ace_kernel_t bad_handle = (ace_kernel_t)(uintptr_t)99999;
     ACE_TEST_CHECK(ace_kernel_invoke(dev, bad_handle, ACE_DTYPE_FLOAT32, 1, args, sizes, 1)
-                   != ACE_OK);
+                   == ACE_ERROR_INVALID);
     ACE_TEST_CHECK(ace_kernel_launch(dev, bad_handle, ACE_DTYPE_FLOAT32, NULL, args, sizes, 1)
-                   != ACE_OK);
+                   == ACE_ERROR_INVALID);
 
     return ACE_TEST_PASS;
 }

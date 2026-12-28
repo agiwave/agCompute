@@ -360,7 +360,8 @@ ACE_API ace_error_t ace_native_module_load_file(ace_device_t dev, const char* pa
 /* 销毁模块 */
 ACE_API void ace_native_module_destroy(ace_module_t module);
 
-/* 查询模块中的内核（按符号名） */
+/* 查询模块中的内核（按符号名）；返回的原生内核句柄仅用于
+ * ace_native_kernel_launch，传给 ace_kernel_invoke/launch 返回 ACE_ERROR_INVALID。 */
 ACE_API ace_error_t ace_native_get_kernel(ace_module_t module, const char* name,
                                           ace_kernel_t* kernel);
 

@@ -88,7 +88,7 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     }
 
     kernel_template_t* tmpl = engine_get_template(kernel);
-    if (!tmpl) return ACE_ERROR_COMPILE;
+    if (!tmpl) return ACE_ERROR_INVALID;
 
     /* 参数数量检查 */
     if (nargs < 0 || nargs > MAX_INVOKE_ARGS) {
@@ -153,7 +153,7 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
     }
 
     kernel_template_t* tmpl = engine_get_template(kernel);
-    if (!tmpl) return ACE_ERROR_COMPILE;
+    if (!tmpl) return ACE_ERROR_INVALID;
 
     /* 参数数量检查 */
     if (nargs < 0 || nargs > MAX_INVOKE_ARGS) {
