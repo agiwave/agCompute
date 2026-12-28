@@ -64,6 +64,17 @@ static ace_error_t compile_spirv(const char* glsl_src, uint32_t** spirv_out,
 
     if (shaderc_result_get_compilation_status(result) != shaderc_compilation_status_success) {
         printf("[Vulkan] Shader compilation error:\n%s\n", shaderc_result_get_error_message(result));
+        /* 编译失败时把展开后的 GLSL 落盘，便于对照 shaderc 报告的行列定位。
+         * 生成的内核是单行 main()，行号只指向宏展开处，没有源码就无从下手。 */
+        const char* dump_path = getenv("ACE_DUMP_GLSL_ON_ERROR");
+        if (dump_path && *dump_path) {
+            FILE* f = fopen(dump_path, "w");
+            if (f) {
+                fwrite(glsl_src, 1, strlen(glsl_src), f);
+                fclose(f);
+                printf("[Vulkan] Expanded GLSL written to %s\n", dump_path);
+            }
+        }
         shaderc_result_release(result);
         return ACE_ERROR_COMPILE;
     }
@@ -389,6 +400,7 @@ static vk_cached_kernel_t* find_cached_kernel(vk_device_internal_t* d, int kerne
  * vk_record_dispatch: bind pipeline + descriptors + push constants and
  * emit vkCmdDispatch into `cmd`. Caller owns begin/end of the command
  * buffer. Descriptors must already have been updated by vk_prepare_kernel.
+ * grid 必须一并传入：漏发 dispatch 会让提交静默成功而不执行任何工作。
  * ============================================================================ */
 
 ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_def,
@@ -455,10 +467,11 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
 
 ace_error_t vk_record_dispatch(vk_device_internal_t* d, VkCommandBuffer cmd,
                                const vk_cached_kernel_t* k,
+                               const size_t grid[3],
                                void** args, size_t* sizes, int n,
                                const uint8_t* push_data, size_t push_size) {
     (void)args; (void)sizes; (void)n;  /* descriptors already updated in prepare */
-    if (!d || !d->dev || !cmd || !k) return ACE_ERROR_DEVICE;
+    if (!d || !d->dev || !cmd || !k || !grid) return ACE_ERROR_DEVICE;
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k->pipeline);
 
@@ -471,6 +484,8 @@ ace_error_t vk_record_dispatch(vk_device_internal_t* d, VkCommandBuffer cmd,
         vkCmdPushConstants(cmd, k->layout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, push_size, push_data);
     }
+
+    vkCmdDispatch(cmd, grid[0], grid[1], grid[2]);
 
     return ACE_OK;
 }
@@ -512,13 +527,12 @@ ace_error_t vk_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
     };
     vkBeginCommandBuffer(cmd, &begin_info);
 
-    err = vk_record_dispatch(d, cmd, k, args, sizes, n, push_data, push_size);
+    err = vk_record_dispatch(d, cmd, k, cfg->grid, args, sizes, n,
+                             push_data, push_size);
     if (err != ACE_OK) {
         vkEndCommandBuffer(cmd);
         return err;
     }
-
-    vkCmdDispatch(cmd, (uint32_t)cfg->grid[0], (uint32_t)cfg->grid[1], (uint32_t)cfg->grid[2]);
 
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
         return ACE_ERROR_LAUNCH;

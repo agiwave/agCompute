@@ -935,7 +935,7 @@ ACE_KERNEL(q4_attention_flash_split,
             int slot4 = LID >> 2;
             int nslots = BSIZE >> 2;
             int npass = (128 + nslots - 1) / nslots;
-            int fast_pv = (BSIZE >= 4 * D);
+            bool fast_pv = (BSIZE >= 4 * D);
             int pcol = LID;
             int pgroup = 0;
             if (fast_pv) {

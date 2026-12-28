@@ -1,4 +1,4 @@
-# AgierCompute 后端状态
+# AgCompute 后端状态
 
 ## 后端实现状态
 
@@ -164,6 +164,14 @@
   - 设备能力检测（shaderFloat16/shaderInt64 等）
   - 根据设备能力自动选择原生或模拟实现
   - 正确的 push constants 对齐处理
+  - 设备属性完整填充：`vendor` 按 `vendorID` 映射为厂商名（未收录厂商回退 `"Vulkan"`）、
+    `arch="vulkan_<major>_<minor>"`（Vulkan 无厂商架构名，用驱动报告的 API 版本表达实现代次）
+  - 流扩展：`sync` / `query`（非阻塞 fence 查询）；事件支持 `query`
+  - **能力降级**（均为显式 `ACE_ERROR_NOT_SUPPORTED`，不伪造语义）：
+    - `ace_event_elapsed_time`：事件经 `vkSignalSemaphore` 在 CPU 侧即达成，
+      不表达 GPU 完成点，无真实设备耗时可报
+    - `ace_stream_wait_event`：要求「不阻塞宿主」，而流是一次性重录 + one-shot
+      提交模型，没有持久队列状态可插入等待边
 - **扩展要求**:
   - FLOAT16: `GL_EXT_shader_explicit_arithmetic_types_float16`
   - INT64: `GL_EXT_shader_explicit_arithmetic_types_int64`

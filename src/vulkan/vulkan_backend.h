@@ -178,8 +178,10 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
                               const uint32_t block[3],
                               const vk_cached_kernel_t** k_out,
                               uint8_t* push_data, size_t* push_size_out);
+/* Records bind + push constants + vkCmdDispatch. Caller owns begin/end. */
 ace_error_t vk_record_dispatch(vk_device_internal_t* d, VkCommandBuffer cmd,
                                const vk_cached_kernel_t* k,
+                               const size_t grid[3],
                                void** args, size_t* sizes, int n,
                                const uint8_t* push_data, size_t push_size);
 

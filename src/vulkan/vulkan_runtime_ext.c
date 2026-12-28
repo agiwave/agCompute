@@ -175,10 +175,19 @@ static ace_error_t vk_stream_begin_record(vk_stream_t* s) {
                ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
+static ace_error_t vk_stream_query(void* stream) {
+    vk_stream_t* s = (vk_stream_t*)stream;
+    if (!s) return ACE_ERROR_INVALID;
+    if (!s->in_use) return ACE_OK;
+    return (vkGetFenceStatus(s->dev->device, s->fence) == VK_SUCCESS)
+               ? ACE_OK : ACE_ERROR_NOT_READY;
+}
+
 static const ace_stream_ops_t g_vk_stream_ops = {
     .create  = vk_stream_create,
     .destroy = vk_stream_destroy,
     .sync    = vk_stream_sync,
+    .query   = vk_stream_query,
 };
 
 /* ============================================================================
@@ -276,11 +285,37 @@ static ace_error_t vk_event_sync(void* event) {
                ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
+static ace_error_t vk_event_query(void* event) {
+    vk_event_box_t* box = (vk_event_box_t*)event;
+    if (!box) return ACE_ERROR_INVALID;
+
+    /* record 是 CPU 侧信号：timeline 模式在 vkSignalSemaphore 返回时即已达
+     * 目标值，binary 模式在提交完成后即 signaled。两者都不代表 GPU 完成点，
+     * 因此 query 只回答“事件本身是否已记录”，与 elapsed_time 的缺失一致。 */
+    if (box->timeline) {
+        VkSemaphoreWaitInfo wi = {
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+            .semaphoreCount = 1,
+            .pSemaphores = &box->sem,
+            .pValues = &box->payload
+        };
+        return (vkWaitSemaphores(box->dev->device, &wi, 0) == VK_SUCCESS)
+                   ? ACE_OK : ACE_ERROR_NOT_READY;
+    }
+
+    /* binary semaphore 无查询 API：record 已同步提交且队列按序执行，
+     * 提交成功即视为已记录。 */
+    return ACE_OK;
+}
+
 static const ace_event_ops_t g_vk_event_ops = {
     .create  = vk_event_create,
     .destroy = vk_event_destroy,
     .record  = vk_event_record,
     .sync    = vk_event_sync,
+    .query   = vk_event_query,
+    /* elapsed_time 保持 NULL：事件不是 GPU 完成点，无真实设备耗时可报。
+     * 需要设备计时的后端请走 CUDA/HIP 的 timestamp 路径。 */
 };
 
 /* ============================================================================
@@ -938,7 +973,7 @@ static ace_error_t vk_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_de
     err = vk_stream_begin_record(s);
     if (err != ACE_OK) return err;
 
-    err = vk_record_dispatch(d, s->cmd, k, args, sizes, n,
+    err = vk_record_dispatch(d, s->cmd, k, cfg->grid, args, sizes, n,
                              push_data, push_size);
     if (err != ACE_OK) { vkEndCommandBuffer(s->cmd); return err; }
 

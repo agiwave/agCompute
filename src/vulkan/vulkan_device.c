@@ -22,7 +22,7 @@ ace_error_t vk_init(ace_backend_info_t* info) {
 
     VkApplicationInfo app_info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "AgierCompute",
+        .pApplicationName = "AgCompute",
         .applicationVersion = 1,
         .pEngineName = "ACE",
         .engineVersion = 1,
@@ -317,6 +317,26 @@ void vk_device_release(void* dev) {
     }
 }
 
+/* VkPhysicalDeviceProperties.vendorID 是 PCI-SIG 厂商号；映射为与其他后端
+ * 一致的可读厂商名。未收录的厂商回退为 "Vulkan"（后端标识，不谎报厂商）。 */
+static const char* vk_vendor_name(uint32_t vendor_id) {
+    switch (vendor_id) {
+        case 0x10DE: return "NVIDIA";
+        case 0x1002: return "AMD";
+        case 0x8086: return "Intel";
+        case 0x15AD: return "VMware";
+        case 0x1AF4: return "Virtio";
+        case 0x1AE3: return "Red Hat";
+        case 0x106B: return "Apple";
+        case 0x13B5: return "Arm";
+        case 0x13CB: return "Qualcomm";
+        case 0x1010: return "ImgTec";
+        case 0x1AC1: return "Allwinnertech";
+        case 0x1FE3: return "MooreThreads";
+        default:     return "Vulkan";
+    }
+}
+
 ace_error_t vk_device_props(void* dev, void* props) {
     vk_device_internal_t* d = (vk_device_internal_t*)dev;
     ace_device_props_t* p = (ace_device_props_t*)props;
@@ -325,7 +345,11 @@ ace_error_t vk_device_props(void* dev, void* props) {
     memset(p, 0, sizeof(*p));
     p->type = (ace_device_type_t)ACE_BACKEND_DEVICE_VULKAN;
     strncpy(p->name, d->dev->props.deviceName, sizeof(p->name) - 1);
-    strcpy(p->vendor, "Vulkan");
+    strncpy(p->vendor, vk_vendor_name(d->dev->props.vendorID), sizeof(p->vendor) - 1);
+    /* Vulkan 无厂商架构名，arch 用驱动报告的 Vulkan 版本表达实现代次 */
+    snprintf(p->arch, sizeof(p->arch), "vulkan_%d_%d",
+             VK_VERSION_MAJOR(d->dev->props.apiVersion),
+             VK_VERSION_MINOR(d->dev->props.apiVersion));
     p->total_memory = d->dev->mem_props.memoryHeaps[0].size;
     p->max_threads = d->dev->props.limits.maxComputeWorkGroupSize[0];
     /* 使用 maxComputeWorkGroupInvocations 估算 compute units */

@@ -100,6 +100,21 @@ static int test_profile_device_async(ace_device_t dev, void* user_data) {
 
     ACE_TEST_CHECK_MSG(sink.count == 4 && !sink.overflow,
                        "expected 4 async profile records, got %d", sink.count);
+    /* 计时事件是可选能力：用一对已执行的事件探测，避免把「后端不支持」
+     * 误判为缺陷。Vulkan 的事件是 CPU 侧信号，不代表 GPU 完成点。 */
+    ace_event_t probe_a = NULL, probe_b = NULL;
+    int device_timed = 0;
+    if (ace_event_create(dev, 0, &probe_a) == ACE_OK &&
+        ace_event_create(dev, 0, &probe_b) == ACE_OK &&
+        ace_event_record(st, probe_a) == ACE_OK &&
+        ace_event_record(st, probe_b) == ACE_OK &&
+        ace_stream_sync(st) == ACE_OK) {
+        float probe_ms = -1.0f;
+        device_timed = (ace_event_elapsed_time(probe_a, probe_b, &probe_ms) == ACE_OK);
+    }
+    if (probe_a) ace_event_destroy(probe_a);
+    if (probe_b) ace_event_destroy(probe_b);
+
     for (int i = 0; i < sink.count; i++) {
         ACE_TEST_CHECK(strcmp(sink.recs[i].kernel_name, "pf_scale") == 0);
         ACE_TEST_CHECK(sink.recs[i].status == ACE_OK);
@@ -109,9 +124,13 @@ static int test_profile_device_async(ace_device_t dev, void* user_data) {
         ace_device_props_t p;
         memset(&p, 0, sizeof(p));
         ace_device_props(dev, &p);
-        if (p.type != ACE_DEVICE_CPU) {
+        if (device_timed && p.type != ACE_DEVICE_CPU) {
             ACE_TEST_CHECK_MSG(sink.recs[i].device_ms >= 0.0,
-                               "GPU backend should report device_ms, got %f",
+                               "backend with timing events should report device_ms, got %f",
+                               sink.recs[i].device_ms);
+        } else if (!device_timed) {
+            ACE_TEST_CHECK_MSG(sink.recs[i].device_ms < 0.0,
+                               "backend without timing events must report device_ms < 0, got %f",
                                sink.recs[i].device_ms);
         }
     }
