@@ -1221,7 +1221,8 @@ static char* vk_translate_device_lib(const char* raw, char struct_names[][64], i
 }
 
 char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, const char* src,
-                           ace_dtype_t dtype, ace_dtype_t dtype2, int* n_buffers, int* n_scalars) {
+                           ace_dtype_t dtype, ace_dtype_t dtype2, const uint32_t block[3],
+                           int* n_buffers, int* n_scalars) {
     (void)name;
     char* clean_src = vk_strip_loop_annotations(src);
     if (clean_src) src = clean_src;
@@ -1559,8 +1560,18 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     const char* sg_reduce = (dtype == ACE_DTYPE_FLOAT32 || dtype == ACE_DTYPE_INT32)
                                 ? VK_SUBGROUP_REDUCE : VK_SUBGROUP_REDUCE_FALLBACK;
 
+    /* 工作组大小直接编译进 GLSL。shaderc/glslang 对 local_size_*_id 生成的
+     * SPIR-V 只带 SpecConstant 却把执行模式写成固定 LocalSize 1 1 1，
+     * RADV 处理这类 specialization 时还会在管线创建中崩溃。 */
+    char local_size_decl[128];
+    snprintf(local_size_decl, sizeof(local_size_decl),
+             "layout(local_size_x = %u, local_size_y = %u, local_size_z = %u) in;\n",
+             block[0] ? block[0] : 1u,
+             block[1] ? block[1] : 1u,
+             block[2] ? block[2] : 1u);
+
     /* 构建基础 GLSL 代码 */
-    size_t len = 16384 + strlen(device_macros) + strlen(buffers) + strlen(push_constants) + strlen(pc_access) +
+    size_t len = 16384 + strlen(local_size_decl) + strlen(device_macros) + strlen(buffers) + strlen(push_constants) + strlen(pc_access) +
                  strlen(ext_all) + strlen(typedef_all) + strlen(shared_decls) +
                  strlen(conversion_macros) + strlen(body) + strlen(af_funcs) + strlen(atomic_ext) +
                  strlen(type->name) + strlen(type2->name) + strlen(devlib) + strlen(helpers_glsl) +
@@ -1576,7 +1587,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
         "%s" /* VK_WAVE_PREFIX */
         "%s" /* VK_MIXED_PREFIX */
         "%s\n" /* devlib (全局设备函数库公共 helper，置于参数/缓冲宏之前避免命名冲突) */
-        "layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;\n"
+        "%s" /* local_size_decl */
     "#define T %s\n" /* type->name */
     "#define T2 %s\n" /* type2->name */
     "%s" /* VK_SUBGROUP_REDUCE */
@@ -1648,6 +1659,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
         VK_WAVE_PREFIX,
         VK_MIXED_PREFIX,
         devlib,
+        local_size_decl,
         type->name,
         type2->name,
         sg_reduce,

@@ -82,7 +82,7 @@ typedef struct {
     VkDescriptorSet desc_set;
     int n_buffers;
     int n_scalars;
-    uint32_t block[3];     /* 当前 pipeline 使用的 specialization 常量（工作组大小） */
+    uint32_t block[3];     /* 当前着色器编译时使用的工作组大小 */
 } vk_cached_kernel_t;
 
 #define MAX_CACHED_KERNELS 64
@@ -122,8 +122,12 @@ static inline const char* vk_get_type_name(const vk_device_internal_t* dev, ace_
     return vk_dtype_info(&dev->dtype_table, dtype)->name;
 }
 
+/* block 为工作组大小，直接编译进 GLSL 的 local_size 限定符。
+ * 不使用 specialization constants：部分驱动（RADV）无法可靠处理
+ * LocalSizeId 的 specialization，且编译期固定与其他后端语义一致。 */
 char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, const char* src,
-                           ace_dtype_t dtype, ace_dtype_t dtype2, int* n_buffers, int* n_scalars);
+                           ace_dtype_t dtype, ace_dtype_t dtype2, const uint32_t block[3],
+                           int* n_buffers, int* n_scalars);
 
 /* ============================================================================
  * Device management (vulkan_device.c)

@@ -89,53 +89,138 @@ static ace_error_t compile_spirv(const char* glsl_src, uint32_t** spirv_out,
 
 #endif /* SHADERC_AVAILABLE */
 
-static ace_error_t create_pipeline_for_block(vk_device_internal_t* d, vk_cached_kernel_t* k,
-                                               const uint32_t block[3]) {
-    uint32_t spec_data[3] = {
-        block[0] ? block[0] : 1,
-        block[1] ? block[1] : 1,
-        block[2] ? block[2] : 1
-    };
-    VkSpecializationMapEntry entries[3] = {
-        { 0, 0 * sizeof(uint32_t), sizeof(uint32_t) },
-        { 1, 1 * sizeof(uint32_t), sizeof(uint32_t) },
-        { 2, 2 * sizeof(uint32_t), sizeof(uint32_t) }
-    };
-    VkSpecializationInfo spec_info = {
-        .mapEntryCount = 3,
-        .pMapEntries = entries,
-        .dataSize = sizeof(spec_data),
-        .pData = spec_data
-    };
+/* 编译着色器模块：工作组大小在 vk_translate_to_glsl 中写入 GLSL 的
+ * local_size 限定符，而不是通过 specialization constants 传入。
+ *
+ * 原因：glslang/shaderc 对 local_size_*_id 生成的 SPIR-V 带 SpecConstant，
+ * 执行模式却是固定的 LocalSize 1 1 1；即使手工修正成 LocalSizeId，RADV
+ * 在应用 specialization 创建管线时仍会段错误。编译期固定工作组大小也
+ * 与其他后端（CUDA/HIP/OpenCL）的语义一致。 */
+static ace_error_t build_shader_module(vk_device_internal_t* d,
+                                        ace_kernel_def_t* kernel_def,
+                                        const uint32_t block[3],
+                                        int* n_buffers, int* n_scalars,
+                                        VkShaderModule* shader_out) {
+    ace_dtype_t dtype = (ace_dtype_t)kernel_def->dtype;
+    ace_dtype_t dtype2 = (ace_dtype_t)kernel_def->dtype2;
+    char* glsl_src = vk_translate_to_glsl(d, kernel_def->name, kernel_def->src, dtype, dtype2,
+                                          block, n_buffers, n_scalars);
 
+    /* 可选调试输出：与 CUDA/OpenCL 一致，仅在 ACE_DEBUG_KERNEL 开启时打印 */
+    {
+        static int debug_enabled = -1;
+        if (debug_enabled < 0) {
+            const char* e = getenv("ACE_DEBUG_KERNEL");
+            debug_enabled = (e && e[0] && e[0] != '0') ? 1 : 0;
+        }
+        if (debug_enabled) {
+            printf("[Vulkan] Generated GLSL for %s (dtype=%d):\n---\n%s\n---\n",
+                   kernel_def->name, dtype, glsl_src);
+        }
+    }
+
+    uint32_t* spirv = NULL;
+    size_t spirv_size = 0;
+#ifdef SHADERC_AVAILABLE
+    ace_error_t err = compile_spirv(glsl_src, &spirv, &spirv_size, kernel_def);
+    if (err != ACE_OK) {
+        free(glsl_src);
+        return ACE_ERROR_COMPILE;
+    }
+
+    /* 保存 SPIR-V 到文件用于调试 */
+    /*
+    FILE* f = fopen("/tmp/test.spv", "wb");
+    if (f) {
+        fwrite(spirv, 1, spirv_size, f);
+        fclose(f);
+    }
+    */
+#else
+    (void)spirv;
+    (void)spirv_size;
+    free(glsl_src);
+    return ACE_ERROR_COMPILE;
+#endif
+
+    if (spirv_size < 4 || spirv[0] != 0x07230203) {
+        printf("[Vulkan] Invalid SPIR-V magic number: 0x%08x\n", spirv[0]);
+        free(spirv);
+        free(glsl_src);
+        return ACE_ERROR_COMPILE;
+    }
+
+    VkShaderModuleCreateInfo sm_info = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = spirv_size,
+        .pCode = spirv
+    };
+    VkResult result = vkCreateShaderModule(d->dev->device, &sm_info, NULL, shader_out);
+    free(spirv);
+    free(glsl_src);
+    return result == VK_SUCCESS ? ACE_OK : ACE_ERROR_COMPILE;
+}
+
+/* 计算管线不含 specialization：工作组大小固定在着色器里。 */
+static ace_error_t create_pipeline_object(vk_device_internal_t* d, vk_cached_kernel_t* k) {
     VkPipelineShaderStageCreateInfo stage_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
         .stage = VK_SHADER_STAGE_COMPUTE_BIT,
         .module = k->shader,
-        .pName = "main",
-        .pSpecializationInfo = &spec_info
+        .pName = "main"
     };
-
     VkComputePipelineCreateInfo pipeline_info = {
         .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage = stage_info,
         .layout = k->layout
     };
-
     VkPipeline new_pipeline = VK_NULL_HANDLE;
-    VkResult result = vkCreateComputePipelines(d->dev->device, VK_NULL_HANDLE, 1,
-                                               &pipeline_info, NULL, &new_pipeline);
-    if (result != VK_SUCCESS) {
+    if (vkCreateComputePipelines(d->dev->device, VK_NULL_HANDLE, 1,
+                                 &pipeline_info, NULL, &new_pipeline) != VK_SUCCESS) {
+        return ACE_ERROR_COMPILE;
+    }
+    if (k->pipeline) vkDestroyPipeline(d->dev->device, k->pipeline, NULL);
+    k->pipeline = new_pipeline;
+    return ACE_OK;
+}
+
+/* 同一内核切换工作组大小时重新编译着色器并替换管线。 */
+static ace_error_t rebuild_kernel_for_block(vk_device_internal_t* d,
+                                             vk_cached_kernel_t* k,
+                                             ace_kernel_def_t* kernel_def,
+                                             const uint32_t block[3]) {
+    int n_buffers = 0, n_scalars = 0;
+    VkShaderModule new_shader = VK_NULL_HANDLE;
+    if (build_shader_module(d, kernel_def, block, &n_buffers, &n_scalars, &new_shader) != ACE_OK)
+        return ACE_ERROR_COMPILE;
+
+    VkPipelineShaderStageCreateInfo stage_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+        .module = new_shader,
+        .pName = "main"
+    };
+    VkComputePipelineCreateInfo pipeline_info = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = stage_info,
+        .layout = k->layout
+    };
+    VkPipeline new_pipeline = VK_NULL_HANDLE;
+    if (vkCreateComputePipelines(d->dev->device, VK_NULL_HANDLE, 1,
+                                 &pipeline_info, NULL, &new_pipeline) != VK_SUCCESS) {
+        vkDestroyShaderModule(d->dev->device, new_shader, NULL);
         return ACE_ERROR_COMPILE;
     }
 
-    if (k->pipeline) {
-        vkDestroyPipeline(d->dev->device, k->pipeline, NULL);
-    }
+    vkDestroyPipeline(d->dev->device, k->pipeline, NULL);
+    vkDestroyShaderModule(d->dev->device, k->shader, NULL);
+    k->shader = new_shader;
     k->pipeline = new_pipeline;
-    k->block[0] = spec_data[0];
-    k->block[1] = spec_data[1];
-    k->block[2] = spec_data[2];
+    k->n_buffers = n_buffers;
+    k->n_scalars = n_scalars;
+    k->block[0] = block[0] ? block[0] : 1u;
+    k->block[1] = block[1] ? block[1] : 1u;
+    k->block[2] = block[2] ? block[2] : 1u;
     return ACE_OK;
 }
 
@@ -181,80 +266,20 @@ static ace_error_t create_pipeline(vk_device_internal_t* d, ace_kernel_def_t* ke
     k->name = strdup(kernel_def->name);
     k->src = strdup(kernel_def->src);
 
-    /* 翻译 GLSL 代码 */
-    ace_dtype_t dtype = (ace_dtype_t)kernel_def->dtype;
-    ace_dtype_t dtype2 = (ace_dtype_t)kernel_def->dtype2;
-    char* glsl_src = vk_translate_to_glsl(d, kernel_def->name, kernel_def->src, dtype, dtype2,
-                                           n_buffers, n_scalars);
-    k->n_buffers = *n_buffers;
-    k->n_scalars = *n_scalars;
-
-    /* 可选调试输出：与 CUDA/OpenCL 一致，仅在 ACE_DEBUG_KERNEL 开启时打印 */
-    {
-        static int debug_enabled = -1;
-        if (debug_enabled < 0) {
-            const char* e = getenv("ACE_DEBUG_KERNEL");
-            debug_enabled = (e && e[0] && e[0] != '0') ? 1 : 0;
-        }
-        if (debug_enabled) {
-            printf("[Vulkan] Generated GLSL for %s (dtype=%d):\n---\n%s\n---\n",
-                   kernel_def->name, dtype, glsl_src);
-        }
-    }
-
-    /* 编译 SPIR-V */
-    uint32_t* spirv = NULL;
-    size_t spirv_size = 0;
-
-#ifdef SHADERC_AVAILABLE
-    ace_error_t err = compile_spirv(glsl_src, &spirv, &spirv_size, kernel_def);
-    if (err != ACE_OK) {
-        free(glsl_src);
-        return ACE_ERROR_COMPILE;
-    }
-
-    /* 保存 SPIR-V 到文件用于调试 */
-    /*
-    FILE* f = fopen("/tmp/test.spv", "wb");
-    if (f) {
-        fwrite(spirv, 1, spirv_size, f);
-        fclose(f);
-    }
-    */
-#else
-    (void)spirv;
-    (void)spirv_size;
-    free(glsl_src);
-    return ACE_ERROR_COMPILE;
-#endif
-
-    /* 验证 SPIR-V 魔数 */
-    if (spirv_size < 4 || spirv[0] != 0x07230203) {
-        printf("[Vulkan] Invalid SPIR-V magic number: 0x%08x\n", spirv[0]);
-        free(spirv);
-        free(glsl_src);
-        return ACE_ERROR_COMPILE;
-    }
-
-    /* 创建 Shader Module */
-    VkShaderModuleCreateInfo sm_info = {
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = spirv_size,
-        .pCode = spirv
-    };
-
-    VkResult result = vkCreateShaderModule(d->dev->device, &sm_info, NULL, &k->shader);
-    if (result != VK_SUCCESS) {
-        free(spirv);
-        free(glsl_src);
+    /* 翻译 GLSL、编译 SPIR-V 并创建 Shader Module；工作组大小编入着色器 */
+    VkResult result;
+    ace_error_t shader_err = build_shader_module(d, kernel_def, block,
+                                                  n_buffers, n_scalars, &k->shader);
+    if (shader_err != ACE_OK) {
         free(k->name);
         free(k->src);
-        return ACE_ERROR_COMPILE;
+        return shader_err;
     }
-
-    /* 现在可以 free spirv 和 glsl */
-    free(spirv);
-    free(glsl_src);
+    k->n_buffers = *n_buffers;
+    k->n_scalars = *n_scalars;
+    k->block[0] = block[0] ? block[0] : 1u;
+    k->block[1] = block[1] ? block[1] : 1u;
+    k->block[2] = block[2] ? block[2] : 1u;
 
     /* 创建 Descriptor Set Layout */
     VkDescriptorSetLayoutBinding bindings[8];
@@ -311,8 +336,8 @@ static ace_error_t create_pipeline(vk_device_internal_t* d, ace_kernel_def_t* ke
         return ACE_ERROR_COMPILE;
     }
 
-    /* 创建 Compute Pipeline（通过 specialization constants 设置工作组大小） */
-    ace_error_t pipeline_err = create_pipeline_for_block(d, k, block);
+    /* 创建 Compute Pipeline（工作组大小已在着色器中固定，无 specialization） */
+    ace_error_t pipeline_err = create_pipeline_object(d, k);
     if (pipeline_err != ACE_OK) {
         vkDestroyPipelineLayout(d->dev->device, k->layout, NULL);
         vkDestroyDescriptorSetLayout(d->dev->device, k->desc_layout, NULL);
@@ -421,7 +446,7 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
         k = &d->kernels[d->kernel_count - 1];
     } else {
         if (k->block[0] != block[0] || k->block[1] != block[1] || k->block[2] != block[2]) {
-            ace_error_t err = create_pipeline_for_block(d, k, (uint32_t*)block);
+            ace_error_t err = rebuild_kernel_for_block(d, k, kernel_def, block);
             if (err != ACE_OK) return err;
         }
     }
