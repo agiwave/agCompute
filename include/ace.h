@@ -27,7 +27,7 @@
  *   ace_buffer_write(a, h_a, N * sizeof(float));
  *   ace_buffer_write(b, h_b, N * sizeof(float));
  *   
- *   // 5. 执行内核（自动异步）
+ *   // 5. 执行内核（同步启动：返回时本次启动已完成）
  *   int n = N;
  *   void* args[] = {&n, a, b, c};
  *   size_t sizes[] = {sizeof(int), ACE_ARG_BUFFER, ACE_ARG_BUFFER, ACE_ARG_BUFFER};
@@ -1085,7 +1085,7 @@ ACE_API ace_kernel_t ace_kernel_register(const char* name, const char* src);
 ACE_API ace_kernel_t ace_kernel_register_cpu(const char* name, const char* src,
                                              ace_cpu_launch_fn_t cpu_launch);
 
-/* 简化的内核调用 - 1D调度，自动异步。
+/* 简化的内核调用 - 1D 调度，同步启动（返回时本次启动已完成）。
  * sizes 为每参数字节数数组：>0 为标量/结构体参数的字节数，ACE_ARG_BUFFER(0)
  * 表示缓冲区参数（args[i] 为 ace_buffer_t）。 */
 ACE_API ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,

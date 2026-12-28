@@ -206,14 +206,21 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
     kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
     ace_launch_config_t cfg = ace_launch_1d(n, 256);
+    ace_profile_ctx_t pc;
+    ace_profile_begin(dev, kernel, NULL, dtype, &cfg, stream, &pc);
+    ace_error_t err;
     if (dev->backend->ops.kernel_launch_async) {
-        return dev->backend->ops.kernel_launch_async(dev->handle, &kernel_def, &cfg,
-                                                     processed_args, arg_sizes, nargs,
-                                                     stream->handle);
+        err = dev->backend->ops.kernel_launch_async(dev->handle, &kernel_def, &cfg,
+                                                    processed_args, arg_sizes, nargs,
+                                                    stream->handle);
+    } else if (dev->backend->ops.kernel_launch) {
+        err = dev->backend->ops.kernel_launch(dev->handle, &kernel_def, &cfg,
+                                              processed_args, arg_sizes, nargs);
+    } else {
+        err = ACE_ERROR_NOT_SUPPORTED;
     }
-    if (!dev->backend->ops.kernel_launch) return ACE_ERROR_NOT_SUPPORTED;
-    return dev->backend->ops.kernel_launch(dev->handle, &kernel_def, &cfg,
-                                           processed_args, arg_sizes, nargs);
+    ace_profile_end(&pc, err);
+    return err;
 }
 
 ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,

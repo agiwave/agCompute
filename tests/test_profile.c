@@ -92,11 +92,13 @@ static int test_profile_device_async(ace_device_t dev, void* user_data) {
                                                   &cfg, args, sizes, 3, st);
         ACE_TEST_CHECK(err == ACE_OK);
     }
+    ACE_TEST_CHECK(ace_kernel_invoke_async(dev, _ace_get_pf_scale(), ACE_DTYPE_FLOAT32,
+                                           (size_t)n, args, sizes, 3, st) == ACE_OK);
     ACE_TEST_CHECK(ace_stream_sync(st) == ACE_OK);
     ace_kernel_profile_set(NULL, 0, NULL);
 
-    ACE_TEST_CHECK_MSG(sink.count == 4 && !sink.overflow,
-                       "expected 4 async profile records, got %d", sink.count);
+    ACE_TEST_CHECK_MSG(sink.count == 5 && !sink.overflow,
+                       "expected 5 async profile records, got %d", sink.count);
     for (int i = 0; i < sink.count; i++) {
         ACE_TEST_CHECK(strcmp(sink.recs[i].kernel_name, "pf_scale") == 0);
         ACE_TEST_CHECK(sink.recs[i].status == ACE_OK);

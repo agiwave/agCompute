@@ -15,7 +15,7 @@
  *     调用方应回退到 ace.h 中的同步基础 API。
  *   - 不透明句柄（ace_stream_t / ace_event_t / ace_graph_t / ace_module_t）
  *     由核心层分配，内部携带后端句柄，跨后端行为一致。
- *   - 与现有 ace_kernel_t 体系兼容：预编译模块经 ace_native_launch 启动，
+ *   - 与现有 ace_kernel_t 体系兼容：预编译模块经 ace_native_kernel_launch 启动，
  *     参数模型（buffer + 标量）与 ace_kernel_invoke 相同。
  */
 #ifndef ACE_RUNTIME_H
@@ -161,8 +161,8 @@ ACE_API void ace_gateway_stats(unsigned long long* launches,
  *     五端统一如此，不提供只在部分后端成立的耗时字段。
  *   - 进程级单一回调槽；再次调用替换旧回调，cb = NULL 关闭剖析。
  *     关闭时启动热路径只有一次指针判空。
- *   - 覆盖 ace_kernel_invoke / ace_kernel_launch / ace_kernel_launch_async
- *     以及网关（含回退到原生内核的启动）。
+ *   - 覆盖 ace_kernel_invoke / ace_kernel_launch / ace_kernel_invoke_async /
+ *     ace_kernel_launch_async 以及网关（含回退到原生内核的启动）。
  * ============================================================================ */
 #define ACE_PROFILE_HOST   0x1u   /* 回报宿主侧启动耗时（微秒） */
 
