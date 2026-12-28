@@ -59,9 +59,7 @@
   `cuStreamSynchronize(CU_STREAM_LEGACY)` / `hipStreamSynchronize(0)`，
   与本次启动所在默认流一致，不再无谓等待其它异步流。
 - **OpenCL**：默认命令队列移除 `CL_QUEUE_PROFILING_ENABLE`；
-  需要设备侧计时时使用 `ace_stream_create` 创建的 profiling 流。
-  禁用计时（`ACE_EVENT_DISABLE_TIMING`）的事件改用轻量
-  `clEnqueueMarkerWithWaitList`，不再入队 4B profiling 拷贝。
+  事件记录统一走轻量 `clEnqueueMarkerWithWaitList`，不再入队 4B profiling 拷贝。
   启动/设参失败在 `ACE_DEBUG=1` 时打印具体 OpenCL 错误码，便于定位。
 - **实测结论**：CUDA 同步启动 19.10 → 14.84 µs（-22%），异步提交
   16.88 → 12.46 µs（-26%）；OpenCL 同步启动 112.20 → 89.38 µs（-20%）。
@@ -69,11 +67,12 @@
   运行时的 `clFinish` 每次命令都有约 90–110 µs 的队列线程唤醒开销。
   **使用建议：批量异步提交 + 单次 `ace_stream_sync`，不要逐次同步启动。**
 
-### 2.4 事件、流与设备侧计时
+### 2.4 事件与流
 
-- OpenCL 事件支持 `query` / `elapsed_time`（profiling 流）；
-  CPU 事件以单调时钟实现；CUDA/HIP 使用原生事件。
-- 新增内核剖析回调后，设备侧计时采用事件对异步回报，不在启动路径插入同步。
+- CUDA/HIP 使用原生事件；OpenCL 使用 `cl_event` + marker；
+  CPU 事件以单调时钟实现；Vulkan 事件见 `docs/BACKEND_STATUS.md`。
+- 事件只表达完成点、不携带设备侧时间戳，五端统一；剖析回调不在启动
+  路径插入同步。
 
 ### 2.5 跨设备拷贝与暂存缓冲
 
@@ -133,27 +132,30 @@
 本机无 Vulkan SDK 与 ROCm，未做实测；已完成代码层对齐：
 - HIP 同步启动与 CUDA 一致改为默认流级 `hipStreamSynchronize`。
 - Vulkan 生成 GLSL 的调试打印改为 `ACE_DEBUG_KERNEL` 门控。
-- 五后端的 `kernel_launch_async` / 事件 `query` / `elapsed_time` /
+- 五后端的 `kernel_launch_async` / 事件 `query` /
   暂存缓冲复用均经核心层统一入口，剖析回调对五后端行为一致。
 
 ---
 
-## 4. 内核调用耗时实时回调（深度调优）
+## 4. 内核启动开销实时回调（深度调优）
 
-### 4.1 为什么不提供"启动即返回设备耗时"的同步回调
+### 4.1 为什么回调只回报宿主侧耗时
 
 内核在 GPU 上是异步执行的。若回调必须在启动时给出设备侧耗时，
 唯一实现方式是每次启动后强插事件并 `sync`，这会把异步流水退化为
 逐次同步（OpenCL 上单次 ≈ 90–115 µs，CUDA ≈ 13 µs），直接破坏
 `ace_kernel_launch_async`、跨设备异步拷贝与图捕获的性能收益。
 
-因此采用**两段式回报**：
+因此回调**只回报宿主侧**：启动时测量 API 提交耗时 `host_us`
+（含参数编组、缓存查找、JIT 首次编译等），在启动返回时立即触发，
+绝不为计时而同步启动流。
 
-1. **宿主侧即时**：启动时测量 API 提交耗时 `host_us`（含参数编组、
-   缓存查找、JIT 首次编译等），回调立即触发；
-2. **设备侧异步**：启用 `ACE_PROFILE_DEVICE` 时在启动流上记录事件对，
-   流执行完成后由后续启动自动非阻塞轮询，或调用
-   `ace_kernel_profile_flush()` 显式按序排空；**不阻塞启动流**。
+**不提供设备侧执行耗时**：ACE 的事件只表达完成点、不携带设备时间戳，
+五端统一如此。原因是若只在部分后端提供 `device_ms`，同一份剖析代码在
+不同后端会得到语义不同的字段，违背跨后端语义一致原则；宁可统一不提供，
+也不提供只在部分后端成立的字段。需要测量设备侧耗时时，
+用外部单调时钟包住 `ace_stream_sync`，或用 `ace_stream_wait_event` +
+`ace_event_sync` 手动插桩一段流的完成时刻。
 
 ### 4.2 API 用法
 
@@ -162,43 +164,36 @@
 
 static void on_kernel(const ace_kernel_profile_record_t* r, void* ud) {
     /* r->kernel_name / device / dtype / grid / block / host_us /
-       device_ms / seq / status 均为值拷贝，可安全存档或聚合 */
-    fprintf(stderr, "%llu %-24s grid=(%zu,%zu,%zu) host=%.2fus dev=%.3fms err=%d\n",
+       seq / status 均为值拷贝，可安全存档或聚合 */
+    fprintf(stderr, "%llu %-24s grid=(%zu,%zu,%zu) host=%.2fus err=%d\n",
             r->seq, r->kernel_name, r->grid[0], r->grid[1], r->grid[2],
-            r->host_us, r->device_ms, r->status);
+            r->host_us, r->status);
 }
 
-ace_kernel_profile_set(on_kernel, ACE_PROFILE_HOST | ACE_PROFILE_DEVICE, NULL);
+ace_kernel_profile_set(on_kernel, ACE_PROFILE_HOST, NULL);
 /* ... 任意组合的 ace_kernel_invoke / ace_kernel_launch(_async) / 网关启动 ... */
-ace_stream_sync(stream);        /* 等待流完成 */
-ace_kernel_profile_flush();     /* 排空尚未回报的设备侧耗时 */
 ace_kernel_profile_set(NULL, 0, NULL);
 ```
 
 - 默认关闭；关闭时启动热路径只有一次回调指针判空（`Profile_Test` 验证关闭后
   不再派发）。
 - 覆盖 ACE JIT 内核与网关回退的原生内核（`kernel_name = "native:0x..."`）。
-- 跨后端一致：不支持计时事件的后端（如 CPU）`device_ms = -1.0`，
-  仍回报 `host_us`，不产生错误。
-- 回调在核心锁外调用，回调内部可安全调用 ACE API；
-  未完成事件最长排队 256 条，队列满时自动降级为仅宿主侧回报。
+- 跨后端一致：五端都在启动返回时同步回报 `host_us`，无条件分叉。
+- 回调在核心锁外调用，回调内部可安全调用 ACE API。
 
 ### 4.3 与现有能力的关系
 
 | 能力 | 适用场景 |
 |------|----------|
-| `ace_event_elapsed_time` | 精确测量某段流上工作耗时（手动插桩） |
+| `ace_kernel_profile_set` | 逐个内核、零侵入地采集启动参数与宿主侧启动开销，供热点分析与自动调优 |
 | `ace_gateway_stats` | 累计启动计数（ACE vs 原生回退） |
-| `ace_kernel_profile_set` | 逐个内核、零侵入地采集执行时间与启动参数，供热点分析与自动调优 |
 | `bench_backends` | 离线横向对比各后端各段开销与回归门禁 |
 
 ---
 
 ## 5. 验证与回归
 
-- `Profile_Test`：9/9（CPU / CUDA / OpenCL；宿主侧即时记录、设备侧异步计时、
-  序号单调、关闭零回调）。
-- `Runtime_Test`：15/15；全量 CTest 17/17 通过（串行 `-j 1`，
-  避免本机 Intel OpenCL CPU 运行时多进程并发编译互相拖慢）。
+- `Profile_Test`：CPU / CUDA / OpenCL / Vulkan 均通过（宿主侧即时记录、
+  异步启动记录数与序号单调、关闭零回调）。
 - 回归中发现并修正的问题见 §2.2（`cl_mem` 句柄缓存）、§2.3（3D NDRange）、
   §2.6（CPU 块级归约语义）。

@@ -153,21 +153,18 @@ ACE_API void ace_gateway_stats(unsigned long long* launches,
  * 内核剖析回调（可选；默认关闭）
  * ============================================================================
  * 面向需要深度调优单个内核的调用方：注册后在每次内核启动时收到一条记录，
- * 包含内核名、设备、dtype、grid/block、宿主侧启动耗时与（可选）设备侧执行耗时。
+ * 包含内核名、设备、dtype、grid/block 与宿主侧启动耗时。
  *
  * 语义约定（跨后端一致）：
- *   - 回调不会因为获取设备侧耗时而阻塞启动流：host_us 在启动时即时回报，
- *     device_ms 由事件对在流执行完成后异步回报（后续启动自动轮询，或调用
- *     ace_kernel_profile_flush() 显式排空）。
- *   - ACE_PROFILE_DEVICE 需要后端支持计时事件；不支持时 device_ms = -1.0，
- *     仍回报 host_us，不产生错误。
+ *   - host_us 在启动时即时回报，回调不会为取设备侧耗时而阻塞启动流。
+ *   - 不提供设备侧执行耗时：事件只表达完成点、不携带设备时间戳，
+ *     五端统一如此，不提供只在部分后端成立的耗时字段。
  *   - 进程级单一回调槽；再次调用替换旧回调，cb = NULL 关闭剖析。
  *     关闭时启动热路径只有一次指针判空。
  *   - 覆盖 ace_kernel_invoke / ace_kernel_launch / ace_kernel_launch_async
  *     以及网关（含回退到原生内核的启动）。
  * ============================================================================ */
 #define ACE_PROFILE_HOST   0x1u   /* 回报宿主侧启动耗时（微秒） */
-#define ACE_PROFILE_DEVICE 0x2u   /* 附加设备侧执行耗时（毫秒），异步回报 */
 
 typedef struct ace_kernel_profile_record_s {
     char kernel_name[64];          /* 内核名（值拷贝；原生回退为 "native:0x..."） */
@@ -176,7 +173,6 @@ typedef struct ace_kernel_profile_record_s {
     size_t grid[3];
     size_t block[3];
     double host_us;                /* 本次启动 API 的宿主侧耗时（微秒） */
-    double device_ms;              /* 设备侧执行耗时（毫秒）；未启用/不支持为 -1.0 */
     unsigned long long seq;        /* 单调序号 */
     int status;                    /* ACE_OK 或启动错误码 */
 } ace_kernel_profile_record_t;
@@ -186,18 +182,12 @@ typedef void (*ace_kernel_profile_cb)(const ace_kernel_profile_record_t* record,
 
 ACE_API void ace_kernel_profile_set(ace_kernel_profile_cb cb, unsigned int flags,
                                     void* user_data);
-/* 排空尚未回报的设备侧计时记录（阻塞等待事件完成，按启动顺序派发回调） */
-ACE_API void ace_kernel_profile_flush(void);
 
 /* ============================================================================
  * Event - 流间同步点
  * ============================================================================ */
 
-
-/* 事件创建标志：禁用计时（位 0，与后端 CUDA/HIP 事件标志约定一致） */
-#define ACE_EVENT_DISABLE_TIMING 0x1
-
-/* 创建事件（flags 可取 ACE_EVENT_DISABLE_TIMING 或 0） */
+/* 创建事件（flags 保留为 0） */
 ACE_API ace_error_t ace_event_create(ace_device_t dev, int flags, ace_event_t* event);
 
 /* 销毁事件 */
@@ -211,9 +201,6 @@ ACE_API ace_error_t ace_event_sync(ace_event_t event);
 
 /* 非阻塞查询事件是否完成：完成返回 ACE_OK，未完成返回 ACE_ERROR_NOT_READY */
 ACE_API ace_error_t ace_event_query(ace_event_t event);
-
-/* 计算两事件间耗时（毫秒）；要求两事件均已记录且未禁用计时 */
-ACE_API ace_error_t ace_event_elapsed_time(ace_event_t start, ace_event_t end, float* ms);
 
 /* ============================================================================
  * Graph - 内核序列捕获与重放（decode 阶段性能关键）

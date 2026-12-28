@@ -715,14 +715,6 @@ ace_error_t ace_event_query(ace_event_t event) {
     return event->dev->backend->ops.events->query(event->handle);
 }
 
-ace_error_t ace_event_elapsed_time(ace_event_t start, ace_event_t end, float* ms) {
-    if (!start || !end || !ms) return ACE_ERROR_INVALID;
-    if (!start->dev || !start->dev->backend || !start->dev->backend->ops.events ||
-        !start->dev->backend->ops.events->elapsed_time)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return start->dev->backend->ops.events->elapsed_time(start->handle, end->handle, ms);
-}
-
 /* ============================================================================
  * Graph
  * ============================================================================ */

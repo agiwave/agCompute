@@ -68,11 +68,11 @@ static ace_error_t ocl_stream_create(void* dev, void** stream) {
     cl_int err = CL_SUCCESS;
     cl_command_queue q = NULL;
 #ifdef CL_VERSION_2_0
-    cl_queue_properties props[] = { CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0 };
+    cl_queue_properties props[] = { CL_QUEUE_PROPERTIES, 0, 0 };
     q = clCreateCommandQueueWithProperties(d->context, d->device, props, &err);
 #endif
     if (!q || err != CL_SUCCESS) {
-        q = clCreateCommandQueue(d->context, d->device, CL_QUEUE_PROFILING_ENABLE, &err);
+        q = clCreateCommandQueue(d->context, d->device, 0, &err);
     }
     if (err != CL_SUCCESS || !q) {
         if (q) clReleaseCommandQueue(q);
@@ -100,7 +100,6 @@ static ace_error_t ocl_stream_sync(void* stream) {
 typedef struct ocl_event_s {
     ocl_device_t* dev;
     cl_event marker;
-    int disable_timing;
 } ocl_event_t;
 
 static ace_error_t ocl_stream_wait_event(void* stream, void* event, unsigned int flags) {
@@ -193,7 +192,6 @@ static const ace_stream_ops_t g_ocl_stream_ops = {
  *   按队列顺序在所有先前工作之后完成。
  * sync(event): clWaitForEvents。
  * query(event): 查询排队命令执行状态（CL_COMPLETE -> OK, 否则 NOT_READY）。
- * elapsed_time(start, end): 读取两个事件的 CL_PROFILING_COMMAND_END（ns -> ms）。
  * ============================================================================ */
 
 static ace_error_t ocl_event_create(void* dev, int flags, void** event) {
@@ -201,8 +199,8 @@ static ace_error_t ocl_event_create(void* dev, int flags, void** event) {
     if (!d || !event) return ACE_ERROR_DEVICE;
     ocl_event_t* e = (ocl_event_t*)calloc(1, sizeof(*e));
     if (!e) return ACE_ERROR_MEM;
+    (void)flags;
     e->dev = d;
-    e->disable_timing = (flags & 1) ? 1 : 0;
     *event = e;
     return ACE_OK;
 }
@@ -220,17 +218,7 @@ static ace_error_t ocl_event_record(void* stream, void* event) {
     if (!q || !e) return ACE_ERROR_DEVICE;
 
     cl_event marker = NULL;
-    cl_int err = CL_INVALID_VALUE;
-    /* 禁用计时时直接入队轻量 marker；否则入队带 profiling 时间戳的 4B 拷贝命令，
-     * 设备内部缓冲不可用时退化为 marker。 */
-    if (!e->disable_timing && e->dev && e->dev->event_src && e->dev->event_dst) {
-        err = clEnqueueCopyBuffer(q, e->dev->event_src, e->dev->event_dst,
-                                  0, 0, 4, 0, NULL, &marker);
-    }
-    if (err != CL_SUCCESS || !marker) {
-        marker = NULL;
-        err = clEnqueueMarkerWithWaitList(q, 0, NULL, &marker);
-    }
+    cl_int err = clEnqueueMarkerWithWaitList(q, 0, NULL, &marker);
     if (err != CL_SUCCESS || !marker) {
         printf("[OpenCL] event record enqueue failed: %d\n", err);
         return ACE_ERROR_LAUNCH;
@@ -266,29 +254,12 @@ static ace_error_t ocl_event_query(void* event) {
     return ACE_ERROR_LAUNCH;
 }
 
-static ace_error_t ocl_event_elapsed_time(void* start, void* end, float* ms) {
-    if (!start || !end || !ms) return ACE_ERROR_INVALID;
-    ocl_event_t* s = (ocl_event_t*)start;
-    ocl_event_t* e = (ocl_event_t*)end;
-    if (s->disable_timing || e->disable_timing) return ACE_ERROR_INVALID;
-    if (!s->marker || !e->marker) return ACE_ERROR_NOT_READY;
-    cl_ulong t0 = 0, t1 = 0;
-    cl_int r0 = clGetEventProfilingInfo(s->marker, CL_PROFILING_COMMAND_END,
-                                        sizeof(t0), &t0, NULL);
-    cl_int r1 = clGetEventProfilingInfo(e->marker, CL_PROFILING_COMMAND_END,
-                                        sizeof(t1), &t1, NULL);
-    if (r0 != CL_SUCCESS || r1 != CL_SUCCESS) return ACE_ERROR_NOT_SUPPORTED;
-    *ms = (float)((double)((long long)t1 - (long long)t0) / 1.0e6);
-    return ACE_OK;
-}
-
 static const ace_event_ops_t g_ocl_event_ops = {
     .create  = ocl_event_create,
     .destroy = ocl_event_destroy,
     .record  = ocl_event_record,
     .sync    = ocl_event_sync,
     .query   = ocl_event_query,
-    .elapsed_time = ocl_event_elapsed_time,
 };
 
 /* ============================================================================

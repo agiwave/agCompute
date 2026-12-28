@@ -139,8 +139,8 @@ static ace_error_t cuda_event_create(void* dev, int flags, void** event) {
 
     cuCtxSetCurrent(d->context);
     CUevent e = NULL;
-    unsigned int f = (flags & 1) ? CU_EVENT_DISABLE_TIMING : 0;
-    CUresult r = cuEventCreate(&e, f);
+    (void)flags;
+    CUresult r = cuEventCreate(&e, 0);
     if (r != CUDA_SUCCESS) {
         printf("[CUDA] cuEventCreate failed: %d\n", r);
         return ACE_ERROR_LAUNCH;
@@ -173,20 +173,12 @@ static ace_error_t cuda_event_query(void* event) {
     return ACE_ERROR_LAUNCH;
 }
 
-static ace_error_t cuda_event_elapsed_time(void* start, void* end, float* ms) {
-    if (!start || !end || !ms) return ACE_ERROR_INVALID;
-    CUresult r = cuEventElapsedTime(ms, (CUevent)start, (CUevent)end);
-    if (r != CUDA_SUCCESS) return ACE_ERROR_LAUNCH;
-    return ACE_OK;
-}
-
 static const ace_event_ops_t g_cuda_event_ops = {
     .create = cuda_event_create,
     .destroy = cuda_event_destroy,
     .record = cuda_event_record,
     .sync = cuda_event_sync,
     .query = cuda_event_query,
-    .elapsed_time = cuda_event_elapsed_time,
 };
 
 /* ============================================================================

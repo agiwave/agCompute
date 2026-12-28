@@ -171,20 +171,12 @@ static ace_error_t hip_event_query(void* event) {
     return ACE_ERROR_LAUNCH;
 }
 
-static ace_error_t hip_event_elapsed_time(void* start, void* end, float* ms) {
-    if (!start || !end || !ms) return ACE_ERROR_INVALID;
-    hipError_t err = hipEventElapsedTime(ms, (hipEvent_t)start, (hipEvent_t)end);
-    if (err != hipSuccess) return ACE_ERROR_LAUNCH;
-    return ACE_OK;
-}
-
 static const ace_event_ops_t g_hip_event_ops = {
     .create = hip_event_create,
     .destroy = hip_event_destroy,
     .record = hip_event_record,
     .sync = hip_event_sync,
     .query = hip_event_query,
-    .elapsed_time = hip_event_elapsed_time,
 };
 
 /* ============================================================================

@@ -125,7 +125,7 @@ static int test_capability_macros(ace_device_t dev, void* user_data) {
 }
 
 /* ============================================================================
- * 3. 流 / 事件生命周期：create -> record -> sync -> query -> elapsed_time
+ * 3. 流 / 事件生命周期：create -> record -> sync -> query
  * ============================================================================ */
 
 static int test_event_lifecycle(ace_device_t dev, void* user_data) {
@@ -151,17 +151,6 @@ static int test_event_lifecycle(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(ace_event_sync(e1) == ACE_OK);
     ACE_TEST_CHECK(ace_event_query(e1) == ACE_OK);
 
-    float ms = -1.0f;
-    ace_error_t er = ace_event_elapsed_time(e0, e1, &ms);
-    /* 计时事件是可选能力：Vulkan 的事件是 CPU 侧信号，不代表 GPU 完成点，
-     * 因此显式返回 NOT_SUPPORTED。后端只允许「成功」或「明确不支持」。 */
-    int timed = (er == ACE_OK);
-    ACE_TEST_CHECK_MSG(timed || er == ACE_ERROR_NOT_SUPPORTED,
-                       "elapsed_time: unexpected error %s", ace_error_string(er));
-    if (timed) {
-        ACE_TEST_CHECK_MSG(ms >= 0.0f && ms < 1.0e6f, "implausible elapsed_time %g ms", ms);
-    }
-
     /* 流等待事件 + 事件重复记录（覆盖旧记录，不得泄漏/失败）。
      * wait_event 是与性能直接相关的核心能力，五端都必须支持，
      * 不接受降级为 NOT_SUPPORTED。 */
@@ -174,22 +163,10 @@ static int test_event_lifecycle(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(ace_event_sync(e0) == ACE_OK);
     ACE_TEST_CHECK(ace_event_query(e0) == ACE_OK);
 
-    /* 禁用计时的事件：elapsed_time 应拒绝 */
-    ace_event_t e_nt = NULL;
-    ACE_TEST_CHECK(ace_event_create(dev, 1, &e_nt) == ACE_OK);
-    ACE_TEST_CHECK(ace_event_record(stream, e_nt) == ACE_OK);
-    ACE_TEST_CHECK(ace_event_sync(e_nt) == ACE_OK);
-    ACE_TEST_CHECK(ace_event_elapsed_time(e0, e_nt, &ms) != ACE_OK);
-
     /* 非法参数 */
-    if (timed) {
-        ACE_TEST_CHECK(ace_event_elapsed_time(NULL, e1, &ms) == ACE_ERROR_INVALID);
-        ACE_TEST_CHECK(ace_event_elapsed_time(e0, e1, NULL) == ACE_ERROR_INVALID);
-    }
     ACE_TEST_CHECK(ace_event_create(dev, 0, NULL) == ACE_ERROR_INVALID);
     ACE_TEST_CHECK(ace_stream_wait_event(stream, NULL, 0) == ACE_ERROR_INVALID);
 
-    ace_event_destroy(e_nt);
     ace_event_destroy(e0);
     ace_event_destroy(e1);
     ace_stream_destroy(stream);

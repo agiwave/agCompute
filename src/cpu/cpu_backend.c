@@ -289,36 +289,18 @@ static const ace_stream_ops_t cpu_stream_ops = {
 };
 
 /* ============================================================================
- * Event（CPU 同步执行模型：事件记录即完成，计时用主机单调时钟）
+ * Event（CPU 同步执行模型：事件记录即完成）
  * ============================================================================ */
 
 typedef struct {
-    double ts_ms;
     int recorded;
-    int disable_timing;
 } cpu_event_t;
 
-static double cpu_now_ms(void) {
-#ifdef _WIN32
-    static LARGE_INTEGER freq = { { 0, 0 } };
-    LARGE_INTEGER cnt;
-    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&cnt);
-    if (freq.QuadPart <= 0) return 0.0;
-    return (double)cnt.QuadPart * 1000.0 / (double)freq.QuadPart;
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
-#endif
-}
-
 static ace_error_t cpu_event_create(void* dev, int flags, void** event) {
-    (void)dev;
+    (void)dev; (void)flags;
     if (!event) return ACE_ERROR_INVALID;
     cpu_event_t* e = (cpu_event_t*)calloc(1, sizeof(*e));
     if (!e) return ACE_ERROR_MEM;
-    e->disable_timing = (flags & 1) ? 1 : 0;
     *event = e;
     return ACE_OK;
 }
@@ -331,7 +313,6 @@ static ace_error_t cpu_event_record(void* stream, void* event) {
     (void)stream;
     if (!event) return ACE_ERROR_INVALID;
     cpu_event_t* e = (cpu_event_t*)event;
-    e->ts_ms = cpu_now_ms();
     e->recorded = 1;
     return ACE_OK;
 }
@@ -347,23 +328,12 @@ static ace_error_t cpu_event_query(void* event) {
     return e->recorded ? ACE_OK : ACE_ERROR_NOT_READY;
 }
 
-static ace_error_t cpu_event_elapsed_time(void* start, void* end, float* ms) {
-    if (!start || !end || !ms) return ACE_ERROR_INVALID;
-    cpu_event_t* s = (cpu_event_t*)start;
-    cpu_event_t* e = (cpu_event_t*)end;
-    if (s->disable_timing || e->disable_timing) return ACE_ERROR_INVALID;
-    if (!s->recorded || !e->recorded) return ACE_ERROR_NOT_READY;
-    *ms = (float)(e->ts_ms - s->ts_ms);
-    return ACE_OK;
-}
-
 static const ace_event_ops_t cpu_event_ops = {
     .create = cpu_event_create,
     .destroy = cpu_event_destroy,
     .record = cpu_event_record,
     .sync = cpu_event_sync,
     .query = cpu_event_query,
-    .elapsed_time = cpu_event_elapsed_time,
 };
 
 /* ============================================================================

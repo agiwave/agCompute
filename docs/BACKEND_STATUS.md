@@ -148,8 +148,8 @@
   - 设备属性完整填充：`vendor`/`arch="opencl"`/`warp_size`/`clock_rate_khz`/`l2_cache_size`/`integrated`；
     子组宽度优先取 `CL_DEVICE_SUB_GROUP_SIZES_INTEL`，默认 fallback 路径 `warp_size=1`，
     `ACE_OCL_SUBGROUPS=1` 启用 native subgroup 时与 `ACE_DEVICE_WARP_SIZE` 一致
-  - 流扩展：`wait_event` / `query` / `is_capturing` / `launch_host_func`；事件支持
-    `query` 与 `elapsed_time`（流以 `CL_QUEUE_PROFILING_ENABLE` 创建，事件记录入队带 profiling 的排队命令）
+  - 流扩展：`wait_event` / `query` / `is_capturing` / `launch_host_func`；
+    事件支持 `query`（命令记录入队轻量 marker，不启用队列 profiling）
   - 内存扩展：`wrap_native`（包装外部 `cl_mem`，`owned=0`）；图捕获无原生 API，返回 `ACE_ERROR_NOT_SUPPORTED`
 - **注意**: 某些设备可能不支持 `cl_khr_fp16` 扩展；部分驱动的 `cl_khr_subgroups` 内建不可用，默认走 workgroup fallback
 
@@ -174,9 +174,6 @@
     由队列在 GPU 侧等待，宿主不阻塞
   - **注意**: `pWaitDstStageMask` 在 Vulkan 规范中可选，但 Intel ANV 与 Mesa
     在它为 `NULL` 时会在 `vkQueueSubmit` 内部崩溃，因此显式给 `TOP_OF_PIPE`
-  - **能力降级**（显式 `ACE_ERROR_NOT_SUPPORTED`，不伪造语义）：
-    - `ace_event_elapsed_time`：事件只表达完成点、不携带设备侧时间戳，
-      无真实设备耗时可报
 - **扩展要求**:
   - FLOAT16: `GL_EXT_shader_explicit_arithmetic_types_float16`
   - INT64: `GL_EXT_shader_explicit_arithmetic_types_int64`
@@ -192,7 +189,7 @@
 - **使用方式**: 与其他后端完全一致；定义 `ACE_KERNEL` 的源文件需按 C++ 编译
 - **支持**: 全部数据类型、标量参数、内存读写和同步；`test_kernel`、`test_dtype`、`test_memory` 均把 CPU 作为真实设备逐一运行
 - **运行时扩展**: 流（`create`/`destroy`/`sync`/`query`/`wait_event`/`is_capturing`/`launch_host_func`）、
-  事件（`record`/`sync`/`query`/`elapsed_time`，主机单调时钟计时）、异步内存与主机内存注册；
+  事件（`record`/`sync`/`query`）、异步内存与主机内存注册；
   无原生 `kernel_launch_async` 时核心层退化为同步启动，`ace_kernel_invoke_async` 同样可用；
   图捕获（`ace_graph_*`）返回 `ACE_ERROR_NOT_SUPPORTED`
 

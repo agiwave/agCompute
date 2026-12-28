@@ -351,8 +351,6 @@ static const ace_event_ops_t g_vk_event_ops = {
     .record  = vk_event_record,
     .sync    = vk_event_sync,
     .query   = vk_event_query,
-    /* elapsed_time 保持 NULL：事件不是 GPU 完成点，无真实设备耗时可报。
-     * 需要设备计时的后端请走 CUDA/HIP 的 timestamp 路径。 */
 };
 
 /* ============================================================================

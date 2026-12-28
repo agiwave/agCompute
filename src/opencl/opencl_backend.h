@@ -66,8 +66,6 @@ typedef struct {
     size_t max_shared_memory;
     int clock_rate_khz;      /* 计算单元最高时钟（kHz）；0=未知 */
     int subgroup_size;       /* 设备最大子组宽度；无子组能力时 1 */
-    cl_mem event_src;        /* 事件记录用 16B 拷贝缓冲（带 profiling） */
-    cl_mem event_dst;
     ocl_mutex_t arg_mutex;   /* clSetKernelArg + 参数缓存保护（OpenCL 要求同一 kernel 串行设参） */
     ocl_kernel_cache_t kernel_cache;
     ocl_dtype_table_t dtype_table;  /* 设备级别的类型表 */

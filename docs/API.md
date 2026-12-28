@@ -266,11 +266,9 @@ ace_error_t ace_device_sync(ace_device_t dev);
 - **流与事件**：`ace_stream_*` 与 `ace_event_*`（`create` / `record` / `sync` / `query`）
   在所有后端可用。事件的完成点是「`record` 之前入队的流工作已完成」，
   因此 `ace_event_sync` 是真正的 GPU 完成等待，`ace_event_query` 未完成返回
-  `ACE_ERROR_NOT_READY`。`elapsed_time`（设备侧耗时）仅在 CPU / CUDA / HIP / OpenCL
-  提供，Vulkan 返回 `ACE_ERROR_NOT_SUPPORTED` 而非伪造数值；禁用计时（flags bit0）
-  的事件调用 `elapsed_time` 返回 `ACE_ERROR_INVALID`。
-  `ace_stream_wait_event` 要求「不阻塞宿主」，Vulkan 在 `vkQueueSubmit` 上挂
-  等待边实现，五端均可用。
+  `ACE_ERROR_NOT_READY`。事件只表达完成点、不携带设备侧时间戳，五端统一不提供
+  设备侧耗时测量。`ace_stream_wait_event` 要求「不阻塞宿主」，Vulkan 在
+  `vkQueueSubmit` 上挂等待边实现，五端均可用。
   图捕获（`ace_graph_*`）仅在 CUDA/HIP 提供，其余后端返回 `ACE_ERROR_NOT_SUPPORTED`。
 - **异步内核调用**：`ace_kernel_invoke_async` / `ace_kernel_launch_async` 在所有后端可用；
   没有原生异步入口的后端（如 CPU）退化为同步启动，随后 `ace_stream_sync` 仍成功。
@@ -283,24 +281,22 @@ ace_error_t ace_device_sync(ace_device_t dev);
 
 ### 内核剖析回调（深度调优）
 
-`ace_runtime.h` 提供可选的内核调用耗时回调机制，用于定位单内核瓶颈：
+`ace_runtime.h` 提供可选的内核启动开销回调机制，用于定位宿主侧瓶颈：
 
 ```c
 static void on_kernel(const ace_kernel_profile_record_t* r, void* ud) {
-    printf("%s host=%.2fus device=%.3fms status=%d\n",
-           r->kernel_name, r->host_us, r->device_ms, r->status);
+    printf("%s host=%.2fus status=%d\n", r->kernel_name, r->host_us, r->status);
 }
-ace_kernel_profile_set(on_kernel, ACE_PROFILE_HOST | ACE_PROFILE_DEVICE, NULL);
+ace_kernel_profile_set(on_kernel, ACE_PROFILE_HOST, NULL);
 /* ... 启动内核（同步/异步/网关路径均覆盖） ... */
-ace_stream_sync(stream);       /* 若使用异步流，先同步流 */
-ace_kernel_profile_flush();    /* 排空并按启动顺序派发尚未回报的设备侧耗时 */
 ace_kernel_profile_set(NULL, 0, NULL);  /* 关闭 */
 ```
 
-- `ACE_PROFILE_HOST`：在启动 API 返回时即时回报宿主侧耗时（`host_us`）。
-- `ACE_PROFILE_DEVICE`：通过事件对记录设备侧执行耗时（`device_ms`），
-  **绝不为了取耗时而阻塞启动流**；记录在事件完成后由后续启动自动轮询或
-  `ace_kernel_profile_flush()` 排空。后端无计时事件时 `device_ms = -1.0`。
+- `ACE_PROFILE_HOST`：在启动 API 返回时即时回报宿主侧耗时（`host_us`），
+  **绝不为了计时而阻塞启动流**。
+- 不提供设备侧执行耗时：事件只表达完成点、不携带设备时间戳，五端统一如此，
+  因此没有只在部分后端成立的耗时字段。需要测量设备侧耗时时用外部计时器
+  包住 `ace_stream_sync`。
 - 默认关闭；关闭时启动热路径只有一次回调指针判空。进程级单一回调槽，
   重复设置替换旧回调。记录中同时包含 `kernel_name` / `device` / `dtype` /
   `grid[3]` / `block[3]` / `seq` / `status`，供自动调优与火焰图使用。

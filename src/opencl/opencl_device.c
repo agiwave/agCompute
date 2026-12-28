@@ -157,17 +157,6 @@ ace_error_t ocl_device_get(int idx, void** dev) {
         d->queue = q;
     }
 
-    /* 事件记录用的极小拷贝缓冲（提供带 profiling 时间戳的排队命令） */
-    {
-        cl_int e1 = CL_SUCCESS, e2 = CL_SUCCESS;
-        d->event_src = clCreateBuffer(d->context, CL_MEM_READ_WRITE, 16, NULL, &e1);
-        d->event_dst = clCreateBuffer(d->context, CL_MEM_READ_WRITE, 16, NULL, &e2);
-        if (e1 != CL_SUCCESS || e2 != CL_SUCCESS) {
-            if (d->event_src) { clReleaseMemObject(d->event_src); d->event_src = NULL; }
-            if (d->event_dst) { clReleaseMemObject(d->event_dst); d->event_dst = NULL; }
-        }
-    }
-
     /* 检查设备扩展支持并初始化类型表 */
     ocl_device_extensions_t exts;
     check_device_extensions(d->device, &exts);
@@ -214,8 +203,6 @@ void ocl_device_release(void* dev) {
                 k = next;
             }
         }
-        if (d->event_src) clReleaseMemObject(d->event_src);
-        if (d->event_dst) clReleaseMemObject(d->event_dst);
         OCL_MUTEX_DESTROY(d->arg_mutex);
         if (d->queue) clReleaseCommandQueue(d->queue);
         if (d->context) clReleaseContext(d->context);

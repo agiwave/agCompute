@@ -113,9 +113,6 @@ typedef struct {
     ace_dtype_t dtype;
     size_t grid[3];
     size_t block[3];
-    ace_stream_t stream;
-    ace_event_t ev_start;
-    ace_event_t ev_end;
     unsigned long long seq;
 } ace_profile_ctx_t;
 

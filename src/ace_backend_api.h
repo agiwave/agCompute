@@ -332,14 +332,13 @@ typedef struct ace_stream_ops_s {
 } ace_stream_ops_t;
 
 typedef struct ace_event_ops_s {
-    /* create flags: bit0 (ACE_EVENT_DISABLE_TIMING) 表示禁用计时以加速事件 */
+    /* create flags 保留，当前未使用 */
     ace_error_t (*create)(void* dev, int flags, void** event);
     void (*destroy)(void* event);
     ace_error_t (*record)(void* stream, void* event);
     ace_error_t (*sync)(void* event);
     /* 可选扩展（NULL = NOT_SUPPORTED），追加于末尾 */
     ace_error_t (*query)(void* event);   /* ACE_OK / ACE_ERROR_NOT_READY */
-    ace_error_t (*elapsed_time)(void* start, void* end, float* ms);
 } ace_event_ops_t;
 
 typedef struct ace_graph_ops_s {
