@@ -139,6 +139,10 @@ typedef enum {
 } ace_device_type_t;
 ```
 
+**说明：**
+- 越界或枚举哨兵（`ACE_DEVICE_COUNT` 等）不是有效设备类型，`ace_device_count` / `ace_device_get` 返回 `ACE_ERROR_INVALID`；`count` 在错误路径下写 `0`。
+- 有效类型但当前进程未加载对应后端（如未实现/未加载的 Metal）时，`ace_device_count` 返回 `ACE_OK` 且 `count = 0`。
+
 **示例：**
 ```c
 /* 遍历所有设备 */
@@ -542,8 +546,13 @@ typedef enum {
     ACE_DTYPE_UINT8   = 7,   /* 8 位无符号整数 */
     ACE_DTYPE_INT16   = 8,   /* 16 位整数 */
     ACE_DTYPE_BOOL    = 9,   /* 布尔值 */
+    ACE_DTYPE_AUTO    = -1,  /* 仅用于 cfg.dtype2：第二类型跟随主 dtype */
 } ace_dtype_t;
 ```
+
+主机侧辅助：`ace_dtype_size(dtype)` 返回元素字节数，`ace_dtype_name(dtype)` 返回类型名；
+非法或未知 dtype 分别返回 `0` / `"unknown"`，不静默当作 `float32`。主 dtype 传
+`ACE_DTYPE_AUTO` 或越界值时，内核启动接口返回 `ACE_ERROR_INVALID`。
 
 ### 类型转换辅助函数
 
@@ -563,7 +572,7 @@ float ace_bfloat16_to_float(uint16_t h);
 uint16_t alpha = ace_float_to_float16(2.0f);
 ace_kernel_invoke(dev, kernel, ACE_DTYPE_FLOAT16, N,
                   (void*[]){&n, &alpha, buf_a, buf_c},
-                  (int[]){sizeof(int), sizeof(uint16_t), 0, 0}, 4);
+                  (size_t[]){sizeof(int), sizeof(uint16_t), 0, 0}, 4);
 ```
 
 ### 量化/打包布局（主机侧元数据）

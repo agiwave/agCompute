@@ -293,7 +293,7 @@ ace_kernel_invoke(dev, _ace_get_vec_scale(), ACE_DTYPE_FLOAT32, N,
 uint16_t alpha = ace_float_to_float16(2.0f);
 ace_kernel_invoke(dev, _ace_get_vec_scale(), ACE_DTYPE_FLOAT16, N,
                   (void*[]){&n, &alpha, buf_a, buf_c},
-                  (int[]){sizeof(int), sizeof(uint16_t), 0, 0}, 4);
+                  (size_t[]){sizeof(int), sizeof(uint16_t), 0, 0}, 4);
 ```
 
 ## 更新日志
