@@ -60,6 +60,9 @@ ace_error_t cuda_device_get(int idx, void** dev) {
     d->max_shared_memory = (size_t)(max_shared > 0 ? max_shared : 0);
     cuDeviceGetAttribute(&d->compute_major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, d->device);
     cuDeviceGetAttribute(&d->compute_minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, d->device);
+    int warp = 0;
+    cuDeviceGetAttribute(&warp, CU_DEVICE_ATTRIBUTE_WARP_SIZE, d->device);
+    d->warp_size = warp;
 
     CUresult ctx_err;
 #if CUDA_VERSION >= 13000
@@ -115,7 +118,7 @@ ace_error_t cuda_device_props(void* dev, void* props) {
     p->max_threads = d->max_threads;
     p->compute_units = d->sm_count;
     p->max_shared_memory = d->max_shared_memory;
-    p->warp_size = 32;
+    p->warp_size = (size_t)(d->warp_size > 0 ? d->warp_size : 32);
     p->compute_major = d->compute_major;
     p->compute_minor = d->compute_minor;
 

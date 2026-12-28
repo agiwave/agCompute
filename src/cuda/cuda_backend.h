@@ -42,6 +42,7 @@ typedef struct {
     size_t max_shared_memory;
     int compute_major;
     int compute_minor;
+    int warp_size;         /* 设备报告的 warp 宽度；查询失败为 0 */
     cuda_kernel_cache_t kernel_cache;
     cuda_dtype_table_t dtype_table;  /* 设备级别的类型表 */
 } cuda_device_t;

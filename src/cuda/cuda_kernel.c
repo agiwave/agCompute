@@ -63,17 +63,19 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     opts[2] = "--std=c++11";
     opts[3] = include_opt;
     /* 设备能力编译宏：动态编译时注入实际设备资源上限，供内核按设备特化 */
-    char dev_shared_opt[96], dev_threads_opt[96], dev_cu_opt[64];
+    char dev_shared_opt[96], dev_threads_opt[96], dev_cu_opt[64], dev_warp_opt[64];
     snprintf(dev_shared_opt, sizeof(dev_shared_opt), "-DACE_DEVICE_MAX_SHARED_MEMORY=%zu",
              d->max_shared_memory ? d->max_shared_memory : (size_t)32768);
     snprintf(dev_threads_opt, sizeof(dev_threads_opt), "-DACE_DEVICE_MAX_THREADS=%d",
              d->max_threads > 0 ? d->max_threads : 256);
     snprintf(dev_cu_opt, sizeof(dev_cu_opt), "-DACE_DEVICE_COMPUTE_UNITS=%d",
              d->sm_count > 0 ? d->sm_count : 1);
+    snprintf(dev_warp_opt, sizeof(dev_warp_opt), "-DACE_DEVICE_WARP_SIZE=%d",
+             d->warp_size > 0 ? d->warp_size : 32);
     opts[opt_count++] = dev_shared_opt;
     opts[opt_count++] = dev_threads_opt;
     opts[opt_count++] = dev_cu_opt;
-    opts[opt_count++] = "-DACE_DEVICE_WARP_SIZE=32";
+    opts[opt_count++] = dev_warp_opt;
 
     /* 每核编译配置：fast-math / 循环展开 / tile 特化宏 / 寄存器上限 */
     char unroll_opt[128], tile_opt[128], rreg_opt[64];

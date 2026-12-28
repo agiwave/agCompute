@@ -30,7 +30,7 @@
 
 | 原语 | CUDA | HIP | OpenCL | Vulkan | CPU |
 |------|------|-----|--------|--------|-----|
-| `k_wave_size` / `k_shuffle*` / `k_ballot` | warp 原生 | wavefront 原生 | 有 subgroups 时原生，默认回退单 lane | 单 lane | 单 lane |
+| `k_wave_size` / `k_shuffle*` / `k_ballot` | warp 原生 | wavefront 原生 | 有 subgroups 时原生，默认回退单 lane | 原生 subgroup（实测 32/64/8） | 单 lane |
 | `k_reduce_sum/max/min`、`k_prefix_scan` | shuffle 快速路径（`wave>=32` 且整除） | 同 CUDA | 原生子组快速路径；回退树形 | 树形 | 树形 |
 | `k_dot4_i8(a,b,c)` | `__dp4a`（sm_61+），更早架构标量 | 选中 gfx 架构 `sdot4`，其余标量 | 标量展开 | GLSL 标量展开 | 标量（`ace_core` API） |
 | `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` 位转换 | 同 CUDA | `ushort`/`as_float`/`as_uint` | GLSL 位操作 | `ace_core` API（RNE） |
