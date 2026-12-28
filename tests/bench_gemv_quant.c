@@ -25,7 +25,7 @@
 
 /* 自定义打包 Q8_PACKED：unsigned int 中 4 个 int8 + 每 32 元素 float 缩放 */
 ACE_KERNEL(bench_gemv_q8,
-    void bench_gemv_q8(int N, int K, T* x, unsigned int* wq, float* sc, T* y) {
+    void bench_gemv_q8(int N, int K, ACE_T* x, unsigned int* wq, float* sc, ACE_T* y) {
         ACE_SHARED(float, work, 256);
         int row = BID_X;
         if (row < N) {
@@ -47,7 +47,7 @@ ACE_KERNEL(bench_gemv_q8,
 
 /* GGUF Q8_0：34 B / 32 元素（fp16 d + 32 个 int8） */
 ACE_KERNEL(bench_gemv_q8_0,
-    void bench_gemv_q8_0(int N, int K, T* x, unsigned char* wq, T* y) {
+    void bench_gemv_q8_0(int N, int K, ACE_T* x, unsigned char* wq, ACE_T* y) {
         ACE_SHARED(float, work, 256);
         int row = BID_X;
         if (row < N) {
@@ -81,7 +81,7 @@ ACE_KERNEL(bench_gemv_q8_0,
 
 /* GGUF Q4_0：18 B / 32 元素（fp16 d + 16 字节 nibble） */
 ACE_KERNEL(bench_gemv_q4_0,
-    void bench_gemv_q4_0(int N, int K, T* x, unsigned char* wq, T* y) {
+    void bench_gemv_q4_0(int N, int K, ACE_T* x, unsigned char* wq, ACE_T* y) {
         ACE_SHARED(float, work, 256);
         int row = BID_X;
         if (row < N) {
@@ -115,7 +115,7 @@ ACE_KERNEL(bench_gemv_q4_0,
 
 /* GGUF Q4_K：144 B / 256 元素（d/dmin fp16 + 12B 缩放 + 128B nibble） */
 ACE_KERNEL(bench_gemv_q4k,
-    void bench_gemv_q4k(int N, int K, T* x, unsigned char* wq, T* y) {
+    void bench_gemv_q4k(int N, int K, ACE_T* x, unsigned char* wq, ACE_T* y) {
         ACE_SHARED(float, work, 256);
         int row = BID_X;
         if (row < N) {
@@ -173,7 +173,7 @@ ACE_KERNEL(bench_gemv_q4k,
 
 /* GGUF Q5_K：176 B / 256 元素（d/dmin fp16 + 12B 缩放 + 32B qh + 128B ql） */
 ACE_KERNEL(bench_gemv_q5k,
-    void bench_gemv_q5k(int N, int K, T* x, unsigned char* wq, T* y) {
+    void bench_gemv_q5k(int N, int K, ACE_T* x, unsigned char* wq, ACE_T* y) {
         ACE_SHARED(float, work, 256);
         int row = BID_X;
         if (row < N) {
@@ -235,7 +235,7 @@ ACE_KERNEL(bench_gemv_q5k,
 
 /* GGUF Q6_K：210 B / 256 元素（d fp16 + 128B ql + 64B qh + 16B int8 缩放） */
 ACE_KERNEL(bench_gemv_q6k,
-    void bench_gemv_q6k(int N, int K, T* x, unsigned char* wq, T* y) {
+    void bench_gemv_q6k(int N, int K, ACE_T* x, unsigned char* wq, ACE_T* y) {
         ACE_SHARED(float, work, 256);
         int row = BID_X;
         if (row < N) {

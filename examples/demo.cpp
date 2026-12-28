@@ -7,25 +7,25 @@
 #include "ace.h"
 
 /* ============================================================================
- * Generic kernel definitions (use T as type placeholder)
+ * Generic kernel definitions (use ACE_T as type placeholder)
  * ============================================================================ */
 
 ACE_KERNEL(vec_add,
-    void vec_add(int n, T* a, T* b, T* c) {
+    void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
 );
 
 ACE_KERNEL(scale,
-    void scale(int n, T alpha, T* in, T* out) {
+    void scale(int n, ACE_T alpha, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = in[i] * alpha;
     }
 );
 
 ACE_KERNEL(relu,
-    void relu(int n, T* in, T* out) {
+    void relu(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = in[i] > 0 ? in[i] : 0;
     }

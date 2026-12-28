@@ -17,95 +17,95 @@
  * ============================================================================ */
 
 ACE_KERNEL(vec_add,
-    void vec_add(int n, T* a, T* b, T* c) {
+    void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
 )
 
 ACE_KERNEL(vec_sub,
-    void vec_sub(int n, T* a, T* b, T* c) {
+    void vec_sub(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] - b[i];
     }
 )
 
 ACE_KERNEL(vec_mul,
-    void vec_mul(int n, T* a, T* b, T* c) {
+    void vec_mul(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] * b[i];
     }
 )
 
 ACE_KERNEL(vec_div,
-    void vec_div(int n, T* a, T* b, T* c) {
+    void vec_div(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] / b[i];
     }
 )
 
 ACE_KERNEL(scale,
-    void scale(int n, T alpha, T* in, T* out) {
+    void scale(int n, ACE_T alpha, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = in[i] * alpha;
     }
 )
 
 ACE_KERNEL(fill,
-    void fill(int n, T val, T* out) {
+    void fill(int n, ACE_T val, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = val;
     }
 )
 
 ACE_KERNEL(copy,
-    void copy(int n, T* in, T* out) {
+    void copy(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = in[i];
     }
 )
 
 ACE_KERNEL(relu,
-    void relu(int n, T* in, T* out) {
+    void relu(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = in[i] > 0 ? in[i] : 0;
     }
 )
 
 ACE_KERNEL(sigmoid,
-    void sigmoid(int n, T* in, T* out) {
+    void sigmoid(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = 1.0 / (1.0 + exp(-in[i]));
     }
 )
 
 ACE_KERNEL(abs_val,
-    void abs_val(int n, T* in, T* out) {
+    void abs_val(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = in[i] < 0 ? -in[i] : in[i];
     }
 )
 
 ACE_KERNEL(square,
-    void square(int n, T* in, T* out) {
+    void square(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = in[i] * in[i];
     }
 )
 
 ACE_KERNEL(math_builtins,
-    void math_builtins(int n, T* in, T* out) {
+    void math_builtins(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) {
-            T x = in[i];
-            T ax = fabs(x);
+            ACE_T x = in[i];
+            ACE_T ax = fabs(x);
             out[i] = sqrt(ax) + exp(x * 0.1f) + sin(x) + cos(x) + log(ax + 1.0f) + pow(ax + 1.0f, 0.5f);
         }
     }
 )
 
 ACE_KERNEL(index_probe,
-    void index_probe(int n, T* out) {
+    void index_probe(int n, ACE_T* out) {
         if (GID < n) {
             int base = GID * 17;
             out[base + 0] = GID;
@@ -130,7 +130,7 @@ ACE_KERNEL(index_probe,
 )
 
 ACE_KERNEL(block_reduce_sum,
-    void block_reduce_sum(int n, T* out) {
+    void block_reduce_sum(int n, ACE_T* out) {
         ACE_SHARED(float, smem, 64);
         int tid = LID;
         int i = GID;
@@ -141,6 +141,17 @@ ACE_KERNEL(block_reduce_sum,
             BARRIER();
         }
         if (tid == 0) out[BID] = k_from_float(smem[0]);
+    }
+)
+
+/* 命名冲突防护验证：普通 ACE_KERNEL 只注入 ACE_T，不定义 T/T2 别名，
+ * 内核体可以自由使用名为 T / T2 的局部变量。 */
+ACE_KERNEL(type_name_no_conflict,
+    void type_name_no_conflict(int n, ACE_T* out) {
+        int T = 3;
+        int T2 = 4;
+        int i = GID;
+        if (i < n) out[i] = (ACE_T)(T + T2) + k_from_float(0.5f);
     }
 )
 
@@ -689,6 +700,34 @@ static int test_large_dispatch(ace_device_t dev, void* user_data) {
     return rc;
 }
 
+static int test_type_placeholder_names(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    const int n = 16;
+    const size_t bytes = (size_t)n * sizeof(float);
+    float out[16];
+    int arg_n = n;
+    void* args[] = {&arg_n, NULL};
+    int sizes[] = {sizeof(int), 0};
+
+    ace_buffer_t bout = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, bytes, &bout) == ACE_OK);
+    args[1] = bout;
+
+    ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_type_name_no_conflict(), ACE_DTYPE_FLOAT32,
+                                     (size_t)n, args, sizes, 2) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bout, out, bytes) == ACE_OK);
+    for (int i = 0; i < n; i++) {
+        if (fabsf(out[i] - 7.5f) > 1e-5f) {
+            ace_test_failf(__FILE__, __LINE__,
+                           "no-legacy-types index %d: got %g expected 7.5", i, out[i]);
+            ace_buffer_free(bout);
+            return ACE_TEST_FAIL;
+        }
+    }
+    ace_buffer_free(bout);
+    return ACE_TEST_PASS;
+}
+
 int main(void) {
     ace_test_case_t cases[] = {
         {"binary_ops", test_binary_ops, NULL},
@@ -701,6 +740,7 @@ int main(void) {
         {"large_dispatch", test_large_dispatch, NULL},
         {"multi_dim_indexing", test_multi_dim_indexing, NULL},
         {"shared_memory_barrier", test_shared_memory_barrier, NULL},
+        {"type_placeholder_names", test_type_placeholder_names, NULL},
     };
     return ace_test_run_devices("Kernel Tests", cases, sizeof(cases) / sizeof(cases[0]));
 }

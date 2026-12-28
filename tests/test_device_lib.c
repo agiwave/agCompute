@@ -4,7 +4,7 @@
  *
  * 验证机制：
  *  - 一份纯 C 风格设备 helper 源码注册一次，被多个不同 ACE_KERNEL 共享调用；
- *  - helper 与 T/T2 无关（dtype 无关），各内核通过 k_to_float/k_from_float
+ *  - helper 与 ACE_T/ACE_T2 无关（dtype 无关），各内核通过 k_to_float/k_from_float
  *    接入，实现跨内核的设备侧公共函数复用；
  *  - CPU 侧在编译期以匿名命名空间展开，GPU 侧由翻译器注入生成的翻译单元；
  *  - dtype2 与设备库版本均纳入缓存键。
@@ -19,7 +19,7 @@
 #include "ace_test.h"
 
 /* 定义一次，供下方所有内核共享；不带 static/inline/__device__ 限定符，
- * 仅用具体类型，不依赖 T/GID/k_*。 */
+ * 仅用具体类型，不依赖 ACE_T/GID/k_*。 */
 ACE_DEVICE_LIB(q4_shared,
     /* 顶层类型声明：设备库/内核源码可定义结构体类型，内核可按值接收结构体参数 */
     typedef struct { int n; float scale; float bias; } ace_lib_params_t;
@@ -30,7 +30,7 @@ ACE_DEVICE_LIB(q4_shared,
 
 /* 内核 1：调用 ace_lib_silu */
 ACE_KERNEL(lib_act,
-    void lib_act(int n, T* a, T* o, float scale) {
+    void lib_act(int n, ACE_T* a, ACE_T* o, float scale) {
         if (GID < n) {
             float y = ace_lib_silu(k_to_float(a[GID])) * scale;
             o[GID] = k_from_float(y);
@@ -40,7 +40,7 @@ ACE_KERNEL(lib_act,
 
 /* 内核 2：调用 ace_lib_dequant_q8 */
 ACE_KERNEL(lib_dequant,
-    void lib_dequant(int n, int* q, T* o, float scale) {
+    void lib_dequant(int n, int* q, ACE_T* o, float scale) {
         if (GID < n) {
             float y = ace_lib_dequant_q8(q[GID], scale);
             o[GID] = k_from_float(y);
@@ -59,7 +59,7 @@ ACE_KERNEL(lib_rotl,
 
 /* 内核 4：按值接收结构体参数（宿主按 sizeof(struct) 传值，与原生内核 ABI 一致） */
 ACE_KERNEL(lib_struct,
-    void lib_struct(ace_lib_params_t p, T* a, T* o) {
+    void lib_struct(ace_lib_params_t p, ACE_T* a, ACE_T* o) {
         if (GID < p.n) {
             o[GID] = k_from_float(k_to_float(a[GID]) * p.scale + p.bias);
         }

@@ -125,7 +125,7 @@ static const char* CUDA_WAVE_PREFIX =
     "auto _acegb = _acegt; _acegb = _acegb - _acegb; if (_acegwid > 0) _acegb = (w)[_acegwid - 1]; BARRIER(); " \
     "if (_acegwid > 0) _acegt = _acegt + _acegb; (w)[LID] = _acegt; BARRIER(); " \
     "} else { (w)[LID]=(v); BARRIER(); " \
-    "for (int _o=1; _o<BSIZE; _o<<=1) { T _t=(LID>=_o)?(w)[LID-_o]:(T)0; BARRIER(); " \
+    "for (int _o=1; _o<BSIZE; _o<<=1) { ACE_T _t=(LID>=_o)?(w)[LID-_o]:(ACE_T)0; BARRIER(); " \
     "if (LID>=_o) (w)[LID]=(w)[LID]+_t; BARRIER(); } } } while(0)\n";
 
 char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char* src, ace_dtype_t dtype,
@@ -206,7 +206,7 @@ char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char
     } else {
         snprintf(conv_macros, sizeof(conv_macros),
                  "#define k_to_float(x) ((float)(x))\n"
-                 "#define k_from_float(x) ((T)(x))\n");
+                 "#define k_from_float(x) ((ACE_T)(x))\n");
     }
     /* 第二类型 T2 的转换辅助（与 T 对称；仅 ACE_KERNEL_MIXED 使用） */
     char conv_macros2[512];
@@ -218,7 +218,7 @@ char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char
     } else {
         snprintf(conv_macros2, sizeof(conv_macros2),
                  "#define k_to_float2(x) ((float)(x))\n"
-                 "#define k_from_float2(x) ((T2)(x))\n");
+                 "#define k_from_float2(x) ((ACE_T2)(x))\n");
     }
     strncat(conv_macros, conv_macros2, sizeof(conv_macros) - strlen(conv_macros) - 1);
 
@@ -232,8 +232,8 @@ char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char
     snprintf(out, total_len,
         "%s"
         "%s\n%s\n%s\n"
-        "#define T %s\n"
-        "#define T2 %s\n"
+        "#define ACE_T %s\n"
+        "#define ACE_T2 %s\n"
         "#define GID_X ((int)(blockIdx.x * blockDim.x + threadIdx.x))\n"
         "#define GID_Y ((int)(blockIdx.y * blockDim.y + threadIdx.y))\n"
         "#define GID_Z ((int)(blockIdx.z * blockDim.z + threadIdx.z))\n"

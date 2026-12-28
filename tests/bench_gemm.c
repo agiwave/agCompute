@@ -18,12 +18,12 @@
 #include "lib/ace_bench.h"
 
 /* ============================================================================
- * 内核 1: 通用 tiled GEMM（FP32/FP16/BF16 输入，T 输出，FP32 累加）
- *   C[M,N] = A[M,K] * B；tb=0 时 B[K,N]，tb!=0 时 B[N,K]^T
+ * 内核 1: 通用 tiled GEMM（FP32/FP16/BF16 输入，ACE_T 输出，FP32 累加）
+ *   C[M,N] = A[M,K] * B；tb=0 时 B[K,N]，tb!=0 时 B[N,K]^ACE_T
  *   启动: block=(16,16,1)（256 线程）, grid=(ceil(N/64), ceil(M/64), 1)
  * ============================================================================ */
 ACE_KERNEL(bench_gemm_tile,
-    void bench_gemm_tile(int M, int N, int K, T* A, T* B, T* C,
+    void bench_gemm_tile(int M, int N, int K, ACE_T* A, ACE_T* B, ACE_T* C,
                          int lda, int ldb, int ldc, int tb) {
         ACE_SHARED(float, As, 64 * 16);
         ACE_SHARED(float, Bs, 16 * 64);
@@ -90,11 +90,11 @@ ACE_KERNEL(bench_gemm_tile,
 )
 
 /* ============================================================================
- * 内核 2: INT8 GEMM（signed char A/B，T 输出），用公开原语 k_dot4_i8 做 4 路点积
+ * 内核 2: INT8 GEMM（signed char A/B，ACE_T 输出），用公开原语 k_dot4_i8 做 4 路点积
  *   CUDA 映射到 __dp4a，HIP 映射到 sdot4，其余后端标量展开。
  * ============================================================================ */
 ACE_KERNEL(bench_gemm_int8,
-    void bench_gemm_int8(int M, int N, int K, signed char* A, signed char* B, T* C,
+    void bench_gemm_int8(int M, int N, int K, signed char* A, signed char* B, ACE_T* C,
                          int lda, int ldb, int ldc, int tb) {
         ACE_SHARED(int, As, 64 * 4);
         ACE_SHARED(int, Bs, 64 * 4);
@@ -178,7 +178,7 @@ ACE_KERNEL(bench_gemm_int8,
  *   G[e]/GS[e] 为按 64 对齐后的全局行起始/行数；B 为 E 个 K*N 权重块连续存放。
  * ============================================================================ */
 ACE_KERNEL(bench_gemm_grouped,
-    void bench_gemm_grouped(int N, int K, int E, signed char* A, signed char* B, T* C,
+    void bench_gemm_grouped(int N, int K, int E, signed char* A, signed char* B, ACE_T* C,
                             const int* G, const int* GS,
                             int lda, int ldb, int ldc, int tb) {
         int gt = BID_Y * 64;

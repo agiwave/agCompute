@@ -13,7 +13,7 @@
 #include "ace_test.h"
 
 ACE_KERNEL(pf_scale,
-    void pf_scale(T* out, int n, T v) {
+    void pf_scale(ACE_T* out, int n, ACE_T v) {
         int i = GID;
         if (i < n) out[i] = v;
     }

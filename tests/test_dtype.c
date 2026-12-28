@@ -20,12 +20,12 @@
  * ============================================================================ */
 
 ACE_KERNEL(dtype_ops,
-    void dtype_ops(int n, int op, T alpha, T* a, T* b, T* c) {
+    void dtype_ops(int n, int op, ACE_T alpha, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) {
-            T x = a[i];
-            T y = b[i];
-            T r = x;
+            ACE_T x = a[i];
+            ACE_T y = b[i];
+            ACE_T r = x;
             if (op == 0) r = kadd(x, y);
             else if (op == 1) r = ksub(x, y);
             else if (op == 2) r = kmul(x, y);

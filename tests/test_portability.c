@@ -37,22 +37,22 @@
 
 /* wave_size 探针：把每个 work-item 看到的 wave 大小写入输出 */
 ACE_KERNEL(port_wave_size,
-    void port_wave_size(int n, T* out) {
+    void port_wave_size(int n, ACE_T* out) {
         int i = GID;
-        if (i < n) out[i] = (T)k_wave_size();
+        if (i < n) out[i] = (ACE_T)k_wave_size();
     }
 )
 
 /* 内存写可见性屏障探针：验证五端都能编译并执行 k_threadfence /
  * k_threadfence_system，且屏障前后写入均正确落盘。 */
 ACE_KERNEL(port_threadfence,
-    void port_threadfence(int n, T* in, T* out) {
+    void port_threadfence(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) {
-            out[i] = in[i] + (T)1;
+            out[i] = in[i] + (ACE_T)1;
             k_threadfence();
             k_threadfence_system();
-            out[n + i] = in[i] * (T)2;
+            out[n + i] = in[i] * (ACE_T)2;
         }
     }
 )
@@ -60,10 +60,10 @@ ACE_KERNEL(port_threadfence,
 /* shuffle 恒等性探针：k_shuffle(v, LID) 在任意 lane 布局下，
  * 用自身 lane 号取自身值应恒等。wave_size=1 时也成立。 */
 ACE_KERNEL(port_shuffle_self,
-    void port_shuffle_self(int n, T* in, T* out) {
+    void port_shuffle_self(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) {
-            T v = in[i];
+            ACE_T v = in[i];
             /* 常量 lane 0：GLSL subgroupBroadcast 要求编译期常量 index；
              * 各后端在 lane0 广播/退化语义下结果均为输入集合中的值。 */
             out[i] = k_shuffle(v, 0);
@@ -74,11 +74,11 @@ ACE_KERNEL(port_shuffle_self,
 /* shuffle_down 归约探针：每个元素加上相邻 lane 的值（若存在）。
  * 仅校验结果 >= 自身且为有限值，避免依赖具体 lane 布局。 */
 ACE_KERNEL(port_shuffle_down,
-    void port_shuffle_down(int n, T* in, T* out) {
+    void port_shuffle_down(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) {
-            T v = in[i];
-            T nv = k_shuffle_down(v, 1);
+            ACE_T v = in[i];
+            ACE_T nv = k_shuffle_down(v, 1);
             out[i] = v + nv;
         }
     }
@@ -87,13 +87,13 @@ ACE_KERNEL(port_shuffle_down,
 /* ballot 探针：把所有 lane 的谓词结果按位打包，写入输出。
  * 校验低位数目与活跃 lane 一致（至少自身位为 1）。 */
 ACE_KERNEL(port_ballot,
-    void port_ballot(int n, T* out) {
+    void port_ballot(int n, ACE_T* out) {
         int i = GID;
         if (i < n) {
             /* 用 int 承接 ballot 掩码（GLSL 无 unsigned 关键字，
              * CPU/CUDA/HIP/OpenCL 的 int 与 k_ballot 返回类型兼容）。 */
             int m = (int)k_ballot(LID_X < 8);
-            out[i] = (T)(m & 0x1);
+            out[i] = (ACE_T)(m & 0x1);
         }
     }
 )
@@ -101,7 +101,7 @@ ACE_KERNEL(port_ballot,
 /* 向量访存探针：k_vsum4 归约连续 4 分量块。
  * 每个输出元素 = 输入中该组 4 个连续分量之和。 */
 ACE_KERNEL(port_vsum4,
-    void port_vsum4(int n, T* in, T* out) {
+    void port_vsum4(int n, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = k_vsum4(in, i);
     }
@@ -109,16 +109,16 @@ ACE_KERNEL(port_vsum4,
 
 /* 向量存储探针：k_vfill4 把每组 4 个连续分量填为组号。 */
 ACE_KERNEL(port_vfill4,
-    void port_vfill4(int n, T* out) {
+    void port_vfill4(int n, ACE_T* out) {
         int i = GID;
-        if (i < n) k_vfill4(out, i, (T)i);
+        if (i < n) k_vfill4(out, i, (ACE_T)i);
     }
 )
 
 /* 循环展开注解探针：ACE_LOOP_UNROLL / ACE_LOOP_UNROLL_N(n) 仅作优化提示，
  * 语义上必须与普通循环完全一致。 */
 ACE_KERNEL(port_loop_unroll,
-    void port_loop_unroll(int n, T* out) {
+    void port_loop_unroll(int n, ACE_T* out) {
         int i = GID;
         if (i < n) {
             float s = 0.0f;
@@ -126,14 +126,14 @@ ACE_KERNEL(port_loop_unroll,
             for (int k = 0; k < 8; ++k) s += (float)(k + 1);
             ACE_LOOP_UNROLL_N(4)
             for (int k = 0; k < 8; ++k) s += (float)(k * i);
-            out[i] = (T)s;
+            out[i] = (ACE_T)s;
         }
     }
 )
 
 /* 原子加探针：对单个累加器做 n 次原子加，每次加 1。
  * 使用 int 元素保证所有后端原生支持（绕开浮点原子能力差异）。
- * 注意：T 为内核 dtype（float），原子加用 int* 需类型一致——
+ * 注意：ACE_T 为内核 dtype（float），原子加用 int* 需类型一致——
  * 这里改用一个 int 累加器参数，dtype 声明为 INT32。 */
 ACE_KERNEL(port_atomic_add,
     void port_atomic_add(int n, int* acc) {
@@ -146,28 +146,28 @@ ACE_KERNEL(port_atomic_add,
  * 结果写入 work[0]，由 tid 0 记录到 out[BID]。
  * 使用端不接触 shuffle/barrier，仅 ACE_SHARED + k_reduce_* 一行调用。 */
 ACE_KERNEL(port_reduce,
-    void port_reduce(int n, T* in, T* out) {
-        ACE_SHARED(T, work, 64);
+    void port_reduce(int n, ACE_T* in, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 64);
         int i = GID;
-        T v = (i < n) ? in[i] : K_ZERO;
+        ACE_T v = (i < n) ? in[i] : K_ZERO;
         k_reduce_sum(v, work);
         if (LID == 0) out[BID] = work[0];
     }
 )
 ACE_KERNEL(port_reduce_max,
-    void port_reduce_max(int n, T* in, T* out) {
-        ACE_SHARED(T, work, 64);
+    void port_reduce_max(int n, ACE_T* in, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 64);
         int i = GID;
-        T v = (i < n) ? in[i] : K_ZERO;
+        ACE_T v = (i < n) ? in[i] : K_ZERO;
         k_reduce_max(v, work);
         if (LID == 0) out[BID] = work[0];
     }
 )
 ACE_KERNEL(port_reduce_min,
-    void port_reduce_min(int n, T* in, T* out) {
-        ACE_SHARED(T, work, 64);
+    void port_reduce_min(int n, ACE_T* in, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 64);
         int i = GID;
-        T v = (i < n) ? in[i] : K_ZERO;
+        ACE_T v = (i < n) ? in[i] : K_ZERO;
         k_reduce_min(v, work);
         if (LID == 0) out[BID] = work[0];
     }
@@ -176,10 +176,10 @@ ACE_KERNEL(port_reduce_min,
 /* 非 2 的幂 block size 归约：block=100，验证树形归约不漏元素。
  * 工作区按 100 声明；归约算法对任意 block 大小正确。 */
 ACE_KERNEL(port_reduce_odd,
-    void port_reduce_odd(int n, T* in, T* out) {
-        ACE_SHARED(T, work, 100);
+    void port_reduce_odd(int n, ACE_T* in, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 100);
         int i = GID;
-        T v = (i < n) ? in[i] : K_ZERO;
+        ACE_T v = (i < n) ? in[i] : K_ZERO;
         k_reduce_sum(v, work);
         if (LID == 0) out[BID] = work[0];
     }
@@ -188,20 +188,20 @@ ACE_KERNEL(port_reduce_odd,
 /* 语义化前缀扫描探针：每个 block 对一段元素做 inclusive scan，
  * 结果写入 out[BID*BSIZE + LID]。使用端不接触 barrier，仅 ACE_SHARED + k_prefix_scan。 */
 ACE_KERNEL(port_scan,
-    void port_scan(int n, T* in, T* out) {
-        ACE_SHARED(T, work, 64);
+    void port_scan(int n, ACE_T* in, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 64);
         int i = GID;
-        T v = (i < n) ? in[i] : K_ZERO;
+        ACE_T v = (i < n) ? in[i] : K_ZERO;
         k_prefix_scan(v, work);
         out[BID * BSIZE + LID] = work[LID];
     }
 )
 /* 非 2 的幂 block size 前缀扫描：block=100，验证扫描算法对任意 block 大小正确。 */
 ACE_KERNEL(port_scan_odd,
-    void port_scan_odd(int n, T* in, T* out) {
-        ACE_SHARED(T, work, 100);
+    void port_scan_odd(int n, ACE_T* in, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 100);
         int i = GID;
-        T v = (i < n) ? in[i] : K_ZERO;
+        ACE_T v = (i < n) ? in[i] : K_ZERO;
         k_prefix_scan(v, work);
         out[BID * BSIZE + LID] = work[LID];
     }
@@ -209,19 +209,19 @@ ACE_KERNEL(port_scan_odd,
 
 /* 大 block 归约/扫描（block=256，多 warp）：验证 shuffle 快速路径的跨 warp 汇总正确 */
 ACE_KERNEL(port_reduce_big,
-    void port_reduce_big(int n, T* in, T* out) {
-        ACE_SHARED(T, work, 256);
+    void port_reduce_big(int n, ACE_T* in, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 256);
         int i = GID;
-        T v = (i < n) ? in[i] : K_ZERO;
+        ACE_T v = (i < n) ? in[i] : K_ZERO;
         k_reduce_sum(v, work);
         if (LID == 0) out[BID] = work[0];
     }
 )
 ACE_KERNEL(port_scan_big,
-    void port_scan_big(int n, T* in, T* out) {
-        ACE_SHARED(T, work, 256);
+    void port_scan_big(int n, ACE_T* in, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 256);
         int i = GID;
-        T v = (i < n) ? in[i] : K_ZERO;
+        ACE_T v = (i < n) ? in[i] : K_ZERO;
         k_prefix_scan(v, work);
         out[BID * BSIZE + LID] = work[LID];
     }
@@ -232,15 +232,15 @@ ACE_KERNEL(port_scan_big,
  * 这样既不依赖「另一个内核探测的 wave 宽度」，也能在 wave64 上验证 32-lane 子组，
  * 并在窄 lane / 无 subgroup 后端按 w 自动退化。 */
 ACE_KERNEL(port_subgroup_reduce,
-    void port_subgroup_reduce(int n, T* in, T* out_sum, T* out_max, T* out_min, T* out_wave) {
+    void port_subgroup_reduce(int n, ACE_T* in, ACE_T* out_sum, ACE_T* out_max, ACE_T* out_min, ACE_T* out_wave) {
         int i = GID;
         int w = k_wave_size() >= 32 ? 32 : k_wave_size();
         if (i < n) {
-            T v = in[i];
+            ACE_T v = in[i];
             out_sum[i] = k_subgroup_reduce_sum(v, w);
             out_max[i] = k_subgroup_reduce_max(v, w);
             out_min[i] = k_subgroup_reduce_min(v, w);
-            out_wave[i] = (T)w;
+            out_wave[i] = (ACE_T)w;
         }
     }
 )
@@ -248,12 +248,12 @@ ACE_KERNEL(port_subgroup_reduce,
 /* 固定宽度 subgroup 下移探针：out[i] = k_shuffle_down_w(in[i], 1, w)，
  * w = min(32, k_wave_size())；子组末尾 lane 越界应返回自身，其余取 in[i+1]。 */
 ACE_KERNEL(port_subgroup_shuffle_down,
-    void port_subgroup_shuffle_down(int n, T* in, T* out, T* out_wave) {
+    void port_subgroup_shuffle_down(int n, ACE_T* in, ACE_T* out, ACE_T* out_wave) {
         int i = GID;
         int w = k_wave_size() >= 32 ? 32 : k_wave_size();
         if (i < n) {
             out[i] = k_shuffle_down_w(in[i], 1, w);
-            out_wave[i] = (T)w;
+            out_wave[i] = (ACE_T)w;
         }
     }
 )
@@ -438,7 +438,7 @@ static int run_atomic_add_n(ace_device_t dev, int n) {
     int acc = 0;
     int out = -1;
 
-    /* 累加器用 int dtype 分配。ACE_KERNEL 的 T 为 int，atomic_add(int*) 原生可用。 */
+    /* 累加器用 int dtype 分配。ACE_KERNEL 的 ACE_T 为 int，atomic_add(int*) 原生可用。 */
     ace_buffer_t bacc = NULL;
     ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(int), &bacc) == ACE_OK);
     ACE_TEST_CHECK(ace_buffer_write(bacc, &acc, sizeof(int)) == ACE_OK);

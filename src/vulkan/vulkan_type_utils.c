@@ -23,9 +23,9 @@
 
 static int is_glsl_scalar_type(const char* s, size_t n) {
     static const char* types[] = {
-        /* T / T2 为 DSL 泛型类型宏（#define T float 等），(T)expr 需重写为
-         * T(expr) 构造器形式，否则 GLSL 不接受 C 风格强转。 */
-        "T", "T2", "float", "double", "int", "uint", "bool",
+        /* ACE_T / ACE_T2 为内核类型占位符（后端注入 #define ACE_T <type> 等），
+         * (ACE_T)expr 需重写为 ACE_T(expr) 构造器形式，否则 GLSL 不接受 C 风格强转。 */
+        "ACE_T", "ACE_T2", "float", "double", "int", "uint", "bool",
         "int64_t", "uint64_t", "float16_t", "uint16_t",
         "int8_t", "uint8_t", "int16_t"
     };
@@ -369,7 +369,7 @@ static const char* VK_WAVE_PREFIX =
     "#define K_SHUFFLE_DOWN(v, d) subgroupShuffleDown(v, d)\n"
     "#define K_SHUFFLE_XOR(v, m) subgroupShuffleXor(v, m)\n"
     "#define K_BALLOT(pred) int(subgroupBallot(pred).x)\n"
-    /* 固定宽度 subgroup 原语：转发到 _aceg_vk_shfl_*_w（在 #define T 之后定义），
+    /* 固定宽度 subgroup 原语：转发到 _aceg_vk_shfl_*_w（在 #define ACE_T 之后定义），
      * 保证 subgroup 内建始终在一致控制流中执行，再做局部选择。 */
     "#define K_SHUFFLE_UP_W(v, d, w) _aceg_vk_shfl_up_w((v), (d), (w))\n"
     "#define K_SHUFFLE_DOWN_W(v, d, w) _aceg_vk_shfl_down_w((v), (d), (w))\n"
@@ -406,9 +406,9 @@ static const char* VK_WAVE_PREFIX =
     "#define k_reduce_min(v, w) do { (w)[LID]=(v); ace_barrier(); " \
         "for (int _n=BSIZE; _n>1; ) { int _h=(_n+1)>>1; if (LID<_h && LID+_h<_n && (w)[LID+_h]<(w)[LID]) (w)[LID]=(w)[LID+_h]; ace_barrier(); _n=_h; } } while(false)\n"
     /* 块级语义化前缀扫描（inclusive）：结束后 (w)[LID]=v[0]+...+v[LID]，对任意 block size 正确。
-     * 注意 GLSL 不支持 C 风格强转 (T)0，改用构造形式 T(0)（T 由 #define T <type> 提供）。 */
+     * 注意 GLSL 不支持 C 风格强转 (ACE_T)0，改用构造形式 ACE_T(0)（由 #define ACE_T <type> 提供）。 */
     "#define k_prefix_scan(v, w) do { (w)[LID]=(v); ace_barrier(); " \
-        "for (int _o=1; _o<BSIZE; _o<<=1) { T _t=(LID>=_o)?(w)[LID-_o]:T(0); ace_barrier(); " \
+        "for (int _o=1; _o<BSIZE; _o<<=1) { ACE_T _t=(LID>=_o)?(w)[LID-_o]:ACE_T(0); ace_barrier(); " \
         "if (LID>=_o) (w)[LID]=(w)[LID]+_t; ace_barrier(); } } while(false)\n";
 
 /* 混合精度转换 / 融合乘加 / 只读缓存 / warp 同步 / warp 归约（GLSL 版，与 T 无关） */
@@ -516,31 +516,31 @@ static const char* VK_MIXED_PREFIX =
  * GLSL 450 核心的 subgroup 内建仅保证 float/int/uint（64 位需扩展），
  * 对其它 dtype 直接注入恒等函数，避免要求 GL_EXT_shader_subgroup_extended_types_*。 */
 static const char* VK_SUBGROUP_REDUCE_FALLBACK =
-    "T _aceg_vk_shfl_up_w(T v, int d, int w) { return v; }\n"
-    "T _aceg_vk_shfl_down_w(T v, int d, int w) { return v; }\n"
-    "T _aceg_vk_shfl_xor_w(T v, int m, int w) { return v; }\n"
-    "T k_subgroup_reduce_sum(T v, int w) { return v; }\n"
-    "T k_subgroup_reduce_max(T v, int w) { return v; }\n"
-    "T k_subgroup_reduce_min(T v, int w) { return v; }\n";
+    "ACE_T _aceg_vk_shfl_up_w(ACE_T v, int d, int w) { return v; }\n"
+    "ACE_T _aceg_vk_shfl_down_w(ACE_T v, int d, int w) { return v; }\n"
+    "ACE_T _aceg_vk_shfl_xor_w(ACE_T v, int m, int w) { return v; }\n"
+    "ACE_T k_subgroup_reduce_sum(ACE_T v, int w) { return v; }\n"
+    "ACE_T k_subgroup_reduce_max(ACE_T v, int w) { return v; }\n"
+    "ACE_T k_subgroup_reduce_min(ACE_T v, int w) { return v; }\n";
 
-/* 固定宽度 subgroup 原语与归约：GLSL 版，T 由 #define T <type> 提供。
+/* 固定宽度 subgroup 原语与归约：GLSL 版，ACE_T 由 #define ACE_T <type> 提供。
  * Vulkan/SPIR-V 要求 subgroup 内建在一致控制流中执行，因此先无条件执行内建，
  * 再用普通分支选择返回值；请求宽度 w > gl_SubgroupSize 时退化为恒等。
  * w == gl_SubgroupSize 时归约直接走原生 subgroupAdd/Max/Min。 */
 static const char* VK_SUBGROUP_REDUCE =
-    "T _aceg_vk_shfl_up_w(T v, int d, int w) {\n"
-    "    T _s = (d == 1) ? subgroupShuffleUp(v, 1) : subgroupShuffleUp(v, d);\n"
+    "ACE_T _aceg_vk_shfl_up_w(ACE_T v, int d, int w) {\n"
+    "    ACE_T _s = (d == 1) ? subgroupShuffleUp(v, 1) : subgroupShuffleUp(v, d);\n"
     "    int _lane = int(gl_SubgroupInvocationID) % (w);\n"
     "    if ((w) > int(gl_SubgroupSize) || _lane < d) return v;\n"
     "    return _s;\n"
     "}\n"
-    "T _aceg_vk_shfl_down_w(T v, int d, int w) {\n"
-    "    T _s = (d == 1) ? subgroupShuffleDown(v, 1) : subgroupShuffleDown(v, d);\n"
+    "ACE_T _aceg_vk_shfl_down_w(ACE_T v, int d, int w) {\n"
+    "    ACE_T _s = (d == 1) ? subgroupShuffleDown(v, 1) : subgroupShuffleDown(v, d);\n"
     "    int _lane = int(gl_SubgroupInvocationID) % (w);\n"
     "    if ((w) > int(gl_SubgroupSize) || _lane + d >= (w)) return v;\n"
     "    return _s;\n"
     "}\n"
-    "T _aceg_vk_shfl_xor_w(T v, int m, int w) {\n"
+    "ACE_T _aceg_vk_shfl_xor_w(ACE_T v, int m, int w) {\n"
     "    if ((w) <= int(gl_SubgroupSize) && (m) < int(gl_SubgroupSize)) {\n"
     "        if (m == 32) return subgroupShuffleXor(v, 32u);\n"
     "        if (m == 16) return subgroupShuffleXor(v, 16u);\n"
@@ -552,7 +552,7 @@ static const char* VK_SUBGROUP_REDUCE =
     "    }\n"
     "    return v;\n"
     "}\n"
-    "T k_subgroup_reduce_sum(T v, int w) {\n"
+    "ACE_T k_subgroup_reduce_sum(ACE_T v, int w) {\n"
     "    if ((w) <= int(gl_SubgroupSize)) {\n"
     "        if ((w) == int(gl_SubgroupSize)) return subgroupAdd(v);\n"
     "        if (w >= 64) v += _aceg_vk_shfl_xor_w(v, 32, w);\n"
@@ -564,10 +564,10 @@ static const char* VK_SUBGROUP_REDUCE =
     "    }\n"
     "    return v;\n"
     "}\n"
-    "T k_subgroup_reduce_max(T v, int w) {\n"
+    "ACE_T k_subgroup_reduce_max(ACE_T v, int w) {\n"
     "    if ((w) <= int(gl_SubgroupSize)) {\n"
     "        if ((w) == int(gl_SubgroupSize)) return subgroupMax(v);\n"
-    "        T _t;\n"
+    "        ACE_T _t;\n"
     "        if (w >= 64) { _t = _aceg_vk_shfl_xor_w(v, 32, w); if (_t > v) v = _t; }\n"
     "        if (w >= 32) { _t = _aceg_vk_shfl_xor_w(v, 16, w); if (_t > v) v = _t; }\n"
     "        if (w >= 16) { _t = _aceg_vk_shfl_xor_w(v, 8, w); if (_t > v) v = _t; }\n"
@@ -577,10 +577,10 @@ static const char* VK_SUBGROUP_REDUCE =
     "    }\n"
     "    return v;\n"
     "}\n"
-    "T k_subgroup_reduce_min(T v, int w) {\n"
+    "ACE_T k_subgroup_reduce_min(ACE_T v, int w) {\n"
     "    if ((w) <= int(gl_SubgroupSize)) {\n"
     "        if ((w) == int(gl_SubgroupSize)) return subgroupMin(v);\n"
-    "        T _t;\n"
+    "        ACE_T _t;\n"
     "        if (w >= 64) { _t = _aceg_vk_shfl_xor_w(v, 32, w); if (_t < v) v = _t; }\n"
     "        if (w >= 32) { _t = _aceg_vk_shfl_xor_w(v, 16, w); if (_t < v) v = _t; }\n"
     "        if (w >= 16) { _t = _aceg_vk_shfl_xor_w(v, 8, w); if (_t < v) v = _t; }\n"
@@ -605,8 +605,8 @@ typedef struct {
 } vk_hparam_t;
 
 static void vk_map_glsl_type(const char* typ, char* out, size_t cap) {
-    if (!strcmp(typ, "T")) snprintf(out, cap, "T");
-    else if (!strcmp(typ, "T2")) snprintf(out, cap, "T2");
+    if (!strcmp(typ, "ACE_T")) snprintf(out, cap, "ACE_T");
+    else if (!strcmp(typ, "ACE_T2")) snprintf(out, cap, "ACE_T2");
     else if (!strcmp(typ, "int") || !strcmp(typ, "int32_t") || !strcmp(typ, "signedint")) snprintf(out, cap, "int");
     else if (!strcmp(typ, "unsignedint") || !strcmp(typ, "uint") || !strcmp(typ, "uint32_t")) snprintf(out, cap, "uint");
     else if (!strcmp(typ, "float")) snprintf(out, cap, "float");
@@ -618,7 +618,7 @@ static void vk_map_glsl_type(const char* typ, char* out, size_t cap) {
     else if (!strcmp(typ, "uint16_t") || !strcmp(typ, "uint16") || !strcmp(typ, "unsignedshort")) snprintf(out, cap, "uint16_t");
     else if (!strcmp(typ, "int8_t") || !strcmp(typ, "int8") || !strcmp(typ, "signedchar") || !strcmp(typ, "char")) snprintf(out, cap, "int8_t");
     else if (!strcmp(typ, "uint8_t") || !strcmp(typ, "uint8") || !strcmp(typ, "unsignedchar")) snprintf(out, cap, "uint8_t");
-    else snprintf(out, cap, "T");
+    else snprintf(out, cap, "ACE_T");
 }
 
 /* 解析参数列表文本（括号内），返回参数个数。 */
@@ -1110,7 +1110,7 @@ static void vk_rewrite_float_suffix(char* s) {
 }
 
 static int vk_is_scalar_c_type(const char* t) {
-    static const char* names[] = {"T","T2","float","double","int","uint","bool",
+    static const char* names[] = {"ACE_T","ACE_T2","float","double","int","uint","bool",
         "int8_t","uint8_t","int16_t","uint16_t","int64_t","uint64_t","float16_t"};
     for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); i++)
         if (!strcmp(t, names[i])) return 1;
@@ -1431,7 +1431,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     } else {
         snprintf(conversion_macros, sizeof(conversion_macros),
                  "#define k_to_float(x) float(x)\n"
-                 "#define k_from_float(x) T(x)\n");
+                 "#define k_from_float(x) ACE_T(x)\n");
     }
     /* 第二类型 T2 的转换辅助（与 T 对称；仅 ACE_KERNEL_MIXED 使用） */
     char conv_macros2[256];
@@ -1443,7 +1443,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     } else {
         snprintf(conv_macros2, sizeof(conv_macros2),
                  "#define k_to_float2(x) float(x)\n"
-                 "#define k_from_float2(x) T2(x)\n");
+                 "#define k_from_float2(x) ACE_T2(x)\n");
     }
     strncat(conversion_macros, conv_macros2,
             sizeof(conversion_macros) - strlen(conversion_macros) - 1);
@@ -1581,17 +1581,17 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     snprintf(out, len,
         "#version 450\n"
         "%s" /* device_macros */
-        "%s" /* ext_all (T + T2 扩展声明) */
+        "%s" /* ext_all (ACE_T + ACE_T2 扩展声明) */
         "%s" /* atomic_ext */
         "%s" /* atomic_prefix */
         "%s" /* VK_WAVE_PREFIX */
         "%s" /* VK_MIXED_PREFIX */
         "%s\n" /* devlib (全局设备函数库公共 helper，置于参数/缓冲宏之前避免命名冲突) */
         "%s" /* local_size_decl */
-    "#define T %s\n" /* type->name */
-    "#define T2 %s\n" /* type2->name */
+    "#define ACE_T %s\n" /* type->name */
+    "#define ACE_T2 %s\n" /* type2->name */
     "%s" /* VK_SUBGROUP_REDUCE */
-    "%s" /* typedef_all (T + T2 仿真类型定义) */
+    "%s" /* typedef_all (ACE_T + ACE_T2 仿真类型定义) */
         "%s" /* buffers */
         "%s" /* push_constants */
         "%s" /* pc_access */

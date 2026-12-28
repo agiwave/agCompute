@@ -19,7 +19,7 @@
 #define REPEAT 2048
 
 ACE_KERNEL(add_one,
-    void add_one(int n, T* data) {
+    void add_one(int n, ACE_T* data) {
         int i = GID;
         if (i < n) {
             /* Use K_ONE and kadd so the same source works for all ACE dtypes

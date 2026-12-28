@@ -29,7 +29,7 @@
 #include <hip/hip_runtime.h>
 
 ACE_KERNEL(interop_vec_add,
-    void interop_vec_add(int n, T* a, T* b, T* c) {
+    void interop_vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }

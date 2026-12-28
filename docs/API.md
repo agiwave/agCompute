@@ -23,7 +23,7 @@ AgCompute 是一个跨平台 GPU 计算框架，采用表驱动架构设计，�
 #include "ace.h"
 
 ACE_KERNEL(vec_add,
-    void vec_add(int n, T* a, T* b, T* c) {
+    void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
@@ -313,6 +313,12 @@ ace_kernel_profile_set(NULL, 0, NULL);  /* 关闭 */
 ACE_KERNEL(name, code)
 ```
 
+**类型占位符：**
+- `ACE_T` - 内核元素类型，由启动时的 `dtype` 决定（如 `ACE_DTYPE_FLOAT32` → `float`）。
+- 仅 `ACE_T` / `ACE_T2` 由框架注入；`T` / `T2` 不再是占位符，内核源码可自由用作局部变量或参数名。
+- 其余保留标识符：`GID*` / `LID*` / `BID*` / `BSIZE*` / `GRID_*` / `NBLOCKS`、
+  `K_ZERO` / `K_ONE` / `K_NEG_ONE`、`k_*` 内核原语、`atomic_*`、`BARRIER`、`ACE_SHARED`。
+
 **内核内建变量与辅助函数：**
 - `GID` / `GID_X` / `GID_Y` / `GID_Z` - 全局线程 ID（1D/2D/3D 一致）
 - `LID` / `LID_X` / `LID_Y` / `LID_Z` - 局部线程 ID
@@ -327,7 +333,7 @@ ACE_KERNEL(name, code)
 共享内存示例：
 ```c
 ACE_KERNEL(reduce_sum,
-    void reduce_sum(int n, T* out) {
+    void reduce_sum(int n, ACE_T* out) {
         ACE_SHARED(float, smem, 64);
         smem[LID] = (GID < n) ? (float)GID : 0.0f;
         BARRIER();
@@ -348,7 +354,7 @@ ACE_KERNEL(reduce_sum,
 **示例：**
 ```c
 ACE_KERNEL(vec_add,
-    void vec_add(int n, T* a, T* b, T* c) {
+    void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
@@ -374,22 +380,22 @@ for (int k = 0; k < n; ++k) { ... }
 
 ### ACE_KERNEL_MIXED
 
-定义同时使用 `T`（主类型，由 `ace_kernel_launch` 的 `dtype` 指定）与 `T2`（第二类型，由 `ace_launch_config_t.dtype2` 指定）的双类型内核。
+定义同时使用 `ACE_T`（主类型，由 `ace_kernel_launch` 的 `dtype` 指定）与 `ACE_T2`（第二类型，由 `ace_launch_config_t.dtype2` 指定）的双类型内核。
 
 ```c
 ACE_KERNEL_MIXED(name, code)
 ```
 
-- `T` 的转换辅助：`k_to_float(x)` / `k_from_float(x)`；`T2` 的转换辅助：`k_to_float2(x)` / `k_from_float2(x)`。
-- `cfg.dtype2` 设为 `ACE_DTYPE_AUTO`（默认）时 `T2` 跟随主 `dtype`；设为具体类型时 `T2` 独立实例化。
-- 仅 `ACE_KERNEL_MIXED` 承担 `(dtype, dtype2)` 组合实例化成本；普通 `ACE_KERNEL` 保持 `using T2 = T;` 单类型零开销。
+- `ACE_T` 的转换辅助：`k_to_float(x)` / `k_from_float(x)`；`ACE_T2` 的转换辅助：`k_to_float2(x)` / `k_from_float2(x)`。
+- `cfg.dtype2` 设为 `ACE_DTYPE_AUTO`（默认）时 `ACE_T2` 跟随主 `dtype`；设为具体类型时 `ACE_T2` 独立实例化。
+- 仅 `ACE_KERNEL_MIXED` 承担 `(dtype, dtype2)` 组合实例化成本；普通 `ACE_KERNEL` 保持 `using ACE_T2 = ACE_T;` 单类型零开销。
 - `dtype2` 纳入后端缓存键，不同 `(dtype, dtype2)` 组合互不串编译结果。
 - 五端（CPU/CUDA/HIP/OpenCL/Vulkan）语义一致。
 
 示例（F16 输入 + F32 权重/输出）：
 ```c
 ACE_KERNEL_MIXED(mix_widen_mul,
-    void mix_widen_mul(T* X, T2* W, T2* Y, int n) {
+    void mix_widen_mul(ACE_T* X, ACE_T2* W, ACE_T2* Y, int n) {
         if (GID < n) {
             float x = k_to_float(X[GID]);
             float w = k_to_float2(W[GID]);
@@ -413,7 +419,7 @@ ACE_DEVICE_LIB(name, code)
 
 **约定：**
 - `code` 内为不带存储类/限定符（无 `static`、`inline`、`__device__`）的普通函数定义；
-- 保持 dtype 无关（不依赖 `T`/`T2`/`GID`/`k_*`），内核通过 `k_to_float` / `k_from_float` 接入；
+- 保持 dtype 无关（不依赖 `ACE_T`/`ACE_T2`/`GID`/`k_*`），内核通过 `k_to_float` / `k_from_float` 接入；
 - 所有库函数名在程序内唯一，且使用五端通用内建（如 `exp` 而非 `expf`，OpenCL C 无 `expf`）。
 
 **生效方式：**
@@ -429,7 +435,7 @@ ACE_DEVICE_LIB(q4_shared,
 )
 
 ACE_KERNEL(lib_act,
-    void lib_act(int n, T* a, T* o, float scale) {
+    void lib_act(int n, ACE_T* a, ACE_T* o, float scale) {
         if (GID < n) o[GID] = k_from_float(ace_lib_silu(k_to_float(a[GID])) * scale);
     }
 )
@@ -486,7 +492,7 @@ ACE_INVOKE(dev, kernel_name, dtype, n, arg1, arg2, ...);
 ```c
 /* 定义内核 */
 ACE_KERNEL(vec_scale,
-    void vec_scale(int n, T alpha, T* a, T* c) {
+    void vec_scale(int n, ACE_T alpha, ACE_T* a, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = alpha * a[i];
     }
@@ -562,7 +568,7 @@ ace_kernel_invoke(dev, kernel, ACE_DTYPE_FLOAT16, N,
 ### 量化/打包布局（主机侧元数据）
 
 量化格式是**块布局**，不是标量类型，因此不加入 `ace_dtype_t`。
-`ace_dtype_t` 决定 `ACE_KERNEL` 中标量模板 `T` 的类型；量化权重在内核里仍写成显式指针类型（如 `unsigned char*` / `unsigned int*`），由用户内核或 `ACE_DEVICE_LIB` 解码。
+`ace_dtype_t` 决定 `ACE_KERNEL` 中标量模板 `ACE_T` 的类型；量化权重在内核里仍写成显式指针类型（如 `unsigned char*` / `unsigned int*`），由用户内核或 `ACE_DEVICE_LIB` 解码。
 
 主机侧可用下面的格式无关结构描述块布局，只用于逻辑元素数与存储字节数换算：
 
@@ -601,7 +607,7 @@ size_t row_bytes = ace_quant_byte_size(&q4_0, K);  /* 每行权重字节数 */
 | 类别 | 原语 | 说明 |
 |------|------|------|
 | 数学 | `kexp` `ksqrt` `krsqrt` `ktanh` `klog` `kpow` `kabs` `kmax` `kmin` `k_fma(a,b,c)` | 浮点数学函数与融合乘加 |
-| 转换 | `k_to_float(x)` `k_from_float(x)` | `T` 与 `float` 互转 |
+| 转换 | `k_to_float(x)` `k_from_float(x)` | `ACE_T` 与 `float` 互转 |
 | 混合精度 | `k_f16_to_f32` `k_f32_to_f16` `k_bf16_to_f32` `k_f32_to_bf16` | 以 `unsigned short` 位模式传递 FP16/BF16，便于单内核混用多种精度；`k_f16_to_f32` 对 NaN 置 quiet 位并保留载荷，五端一致 |
 | 访存/同步 | `k_ldg(p, i)` `k_syncwarp()` `k_threadfence()` `k_threadfence_system()` `ACE_SHARED(type, name, count)` `BARRIER()` | 只读访存、warp 同步、全局写可见性屏障（设备内 / 含宿主）、块内共享内存与屏障（CPU 自动切块级调度）；OpenCL/Vulkan 无独立 host-scope 屏障，两级均映射为全局内存屏障 |
 | Warp/子组 | `k_wave_size()` `k_lane_id()` `k_wave_active_mask()` `k_shuffle(v, lane)` `k_shuffle_up/down(v, d)` `k_shuffle_xor(v, m)` `k_ballot(pred)` `k_warp_reduce_sum/max/min(v)` | `k_lane_id()` 返回当前线程在 32-lane 子组内的编号 `[0,32)`（由设备提供，用户无需手写后端内建）；无子组能力的后端（`k_wave_size()==1`，如 CPU、OpenCL 退化路径）恒为 0，其余 shuffle 原语退化为单 lane 语义 |

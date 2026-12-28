@@ -17,7 +17,7 @@
  * ============================================================================ */
 
 ACE_KERNEL(llm_rmsnorm,
-    void llm_rmsnorm(int rows, int dim, float eps, T* x, T* weight, T* out) {
+    void llm_rmsnorm(int rows, int dim, float eps, ACE_T* x, ACE_T* weight, ACE_T* out) {
         int row = GID;
         if (row < rows) {
             int base = row * dim;
@@ -37,7 +37,7 @@ ACE_KERNEL(llm_rmsnorm,
 )
 
 ACE_KERNEL(llm_swiglu,
-    void llm_swiglu(int n, T* gate, T* up, T* out) {
+    void llm_swiglu(int n, ACE_T* gate, ACE_T* up, ACE_T* out) {
         int i = GID;
         if (i < n) {
             float g = k_to_float(gate[i]);
@@ -49,7 +49,7 @@ ACE_KERNEL(llm_swiglu,
 )
 
 ACE_KERNEL(llm_softmax,
-    void llm_softmax(int rows, int dim, T* x, T* out) {
+    void llm_softmax(int rows, int dim, ACE_T* x, ACE_T* out) {
         int row = GID;
         if (row < rows) {
             int base = row * dim;
@@ -71,7 +71,7 @@ ACE_KERNEL(llm_softmax,
 )
 
 ACE_KERNEL(llm_matvec_row,
-    void llm_matvec_row(int m, int k, T* x, T* w, T* out) {
+    void llm_matvec_row(int m, int k, ACE_T* x, ACE_T* w, ACE_T* out) {
         int row = GID;
         if (row < m) {
             int wbase = row * k;

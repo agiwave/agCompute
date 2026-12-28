@@ -9,9 +9,9 @@
 
 ## 已完成（v1.2.5）
 
-- **双类型内核 `ACE_KERNEL_MIXED` + dtype2 缓存键**：一份内核源码可同时使用 `T`（`dtype`）与 `T2`（`ace_launch_config_t.dtype2`，`ACE_DTYPE_AUTO` 表示跟随主 dtype）两种模板类型，配合 `k_to_float/k_from_float` 与 `k_to_float2/k_from_float2` 转换辅助，实现输入/输出不同精度的单内核（如 F16 输入 + F32 累加输出）。普通 `ACE_KERNEL` 保持单类型（`using T2 = T;`）零组合实例化开销，仅 `ACE_KERNEL_MIXED` 承担 `(dtype, dtype2)` 组合成本（编译成本实验：70 内核 × 100 组合约 45s，故采用按需展开）
-- 五端后端注入 `T2`、`k_to_float2/k_from_float2` 与仿真类型定义（CUDA/HIP/OpenCL/Vulkan；CPU 侧模板分派）；`ace_kernel_def_t` 与 `ace_kernel_cache_key` 纳入 `dtype2`，不同 `(dtype, dtype2)` 组合互不串缓存
-- `tests/test_mixed_dtype.c`（`Mixed_Dtype_Test`）覆盖 5 组 `(T, T2)` × 2 个混合内核，CPU/OpenCL 通过；顺带修正 Vulkan 翻译器 `VK_MIXED_PREFIX` 占位符缺失与参数错位
+- **双类型内核 `ACE_KERNEL_MIXED` + dtype2 缓存键**：一份内核源码可同时使用 `ACE_T`（`dtype`）与 `ACE_T2`（`ace_launch_config_t.dtype2`，`ACE_DTYPE_AUTO` 表示跟随主 dtype）两种模板类型，配合 `k_to_float/k_from_float` 与 `k_to_float2/k_from_float2` 转换辅助，实现输入/输出不同精度的单内核（如 F16 输入 + F32 累加输出）。普通 `ACE_KERNEL` 保持单类型（`using ACE_T2 = ACE_T;`）零组合实例化开销，仅 `ACE_KERNEL_MIXED` 承担 `(dtype, dtype2)` 组合成本（编译成本实验：70 内核 × 100 组合约 45s，故采用按需展开）
+- 五端后端注入 `ACE_T2`、`k_to_float2/k_from_float2` 与仿真类型定义（CUDA/HIP/OpenCL/Vulkan；CPU 侧模板分派）；`ace_kernel_def_t` 与 `ace_kernel_cache_key` 纳入 `dtype2`，不同 `(dtype, dtype2)` 组合互不串缓存
+- `tests/test_mixed_dtype.c`（`Mixed_Dtype_Test`）覆盖 5 组 `(ACE_T, ACE_T2)` × 2 个混合内核，CPU/OpenCL 通过；顺带修正 Vulkan 翻译器 `VK_MIXED_PREFIX` 占位符缺失与参数错位
 
 ## 已完成（v1.2.4）
 

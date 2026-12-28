@@ -25,7 +25,7 @@
 
 /* 热算子：向 out[0..n) 写入 val */
 ACE_KERNEL(gw_fill,
-    void gw_fill(T* out, int n, float val) {
+    void gw_fill(ACE_T* out, int n, float val) {
         if (GID < n) out[GID] = k_from_float(val);
     }
 )

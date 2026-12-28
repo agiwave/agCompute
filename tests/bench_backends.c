@@ -37,7 +37,7 @@ ACE_KERNEL(bb_noop,
 
 /* 纯计算：每线程 8 路独立 FMA × 256 轮 = 4096 FLOPs/线程 */
 ACE_KERNEL(bb_fma,
-    void bb_fma(int n, T* out) {
+    void bb_fma(int n, ACE_T* out) {
         int i = GID;
         if (i < n) {
             float a0 = (float)(i & 7) * 0.001f + 1.0f;
@@ -63,7 +63,7 @@ ACE_KERNEL(bb_fma,
 
 /* 访存流式：c[i] = a[i] + b[i] */
 ACE_KERNEL(bb_vec_add,
-    void bb_vec_add(int n, T* a, T* b, T* c) {
+    void bb_vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
@@ -71,7 +71,7 @@ ACE_KERNEL(bb_vec_add,
 
 /* 64x64 tiled FP32 GEMM（与 bench_gemm 的 bench_gemm_tile 同构，仅测 tb=0） */
 ACE_KERNEL(bb_gemm_tile,
-    void bb_gemm_tile(int M, int N, int K, T* A, T* B, T* C,
+    void bb_gemm_tile(int M, int N, int K, ACE_T* A, ACE_T* B, ACE_T* C,
                       int lda, int ldb, int ldc, int tb) {
         ACE_SHARED(float, As, 64 * 16);
         ACE_SHARED(float, Bs, 16 * 64);
@@ -349,7 +349,7 @@ static double measure_compile_ms(ace_device_t dev, ace_buffer_t out) {
                  tag[0] ? tag : "k", (unsigned)(uintptr_t)&seq & 0xffffu,
                  (unsigned)++seq);
         snprintf(src, sizeof(src),
-                 "void %s(T* out) { if (GID == 0) out[0] = k_from_float(1.0f); }", name);
+                 "void %s(ACE_T* out) { if (GID == 0) out[0] = k_from_float(1.0f); }", name);
         ace_kernel_t k = ace_kernel_register(name, src);
         if (!k) continue;
         ace_launch_config_t cfg = ace_launch_1d(1, 1);

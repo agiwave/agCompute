@@ -13,11 +13,11 @@ LLM 内核常需要：
 
 | 函数 | 作用 |
 |------|------|
-| `k_to_float(x)` | 将 `T` 类型的元素转换为 `float` |
-| `k_from_float(x)` | 将 `float` 转换为 `T` 类型写回 |
+| `k_to_float(x)` | 将 `ACE_T` 类型的元素转换为 `float` |
+| `k_from_float(x)` | 将 `float` 转换为 `ACE_T` 类型写回 |
 | `kexp/klog/kpow/ksqrt/krsqrt/ktanh/kabs/kmax/kmin` | 统一以 FP32 计算的常用数学函数 |
 
-注意：`k_to_float` 用于 `T` 类型的值（如 `x[i]`、`weight[j]`）。整数索引或字面量请直接使用 `(float)dim`，不要传给 `k_to_float`，否则在 FP16/BF16 后端会被当成位模式转换。
+注意：`k_to_float` 用于 `ACE_T` 类型的值（如 `x[i]`、`weight[j]`）。整数索引或字面量请直接使用 `(float)dim`，不要传给 `k_to_float`，否则在 FP16/BF16 后端会被当成位模式转换。
 
 ## 2. 常用 LLM 内核模板
 
@@ -25,7 +25,7 @@ LLM 内核常需要：
 
 ```cpp
 ACE_KERNEL(rmsnorm,
-    void rmsnorm(int rows, int dim, float eps, T* x, T* weight, T* out) {
+    void rmsnorm(int rows, int dim, float eps, ACE_T* x, ACE_T* weight, ACE_T* out) {
         int row = GID;
         if (row < rows) {
             int base = row * dim;
@@ -49,7 +49,7 @@ ACE_KERNEL(rmsnorm,
 
 ```cpp
 ACE_KERNEL(swiglu,
-    void swiglu(int n, T* gate, T* up, T* out) {
+    void swiglu(int n, ACE_T* gate, ACE_T* up, ACE_T* out) {
         int i = GID;
         if (i < n) {
             float g = k_to_float(gate[i]);
@@ -64,7 +64,7 @@ ACE_KERNEL(swiglu,
 
 ```cpp
 ACE_KERNEL(softmax_rows,
-    void softmax_rows(int rows, int dim, T* x, T* out) {
+    void softmax_rows(int rows, int dim, ACE_T* x, ACE_T* out) {
         int row = GID;
         if (row < rows) {
             int base = row * dim;
@@ -86,7 +86,7 @@ ACE_KERNEL(softmax_rows,
 
 ```cpp
 ACE_KERNEL(matvec_row,
-    void matvec_row(int m, int k, T* x, T* w, T* out) {
+    void matvec_row(int m, int k, ACE_T* x, ACE_T* w, ACE_T* out) {
         int row = GID;
         if (row < m) {
             float sum = 0.0f;

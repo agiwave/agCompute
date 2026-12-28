@@ -11,7 +11,7 @@
 #include "ace_test.h"
 
 ACE_KERNEL(md_scale,
-    void md_scale(int n, float alpha, T* in, T* out) {
+    void md_scale(int n, float alpha, ACE_T* in, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = in[i] * alpha;
     }

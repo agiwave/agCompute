@@ -3,8 +3,8 @@
  * @brief 双类型内核 ACE_KERNEL_MIXED 正确性测试（CPU/CUDA/OpenCL/HIP/Vulkan）
  *
  * 验证机制：
- *  - 一份内核源码同时使用 T（dtype）与 T2（cfg->dtype2）两种模板类型；
- *  - k_to_float/k_from_float（T）与 k_to_float2/k_from_float2（T2）转换辅助；
+ *  - 一份内核源码同时使用 ACE_T（dtype）与 ACE_T2（cfg->dtype2）两种模板类型；
+ *  - k_to_float/k_from_float（ACE_T）与 k_to_float2/k_from_float2（ACE_T2）转换辅助；
  *  - 同一内核在不同 (dtype, dtype2) 组合下缓存键隔离，不串编译结果；
  *  - 普通 ACE_KERNEL 不受影响（零组合实例化开销）。
  * 每个用例均与主机参考实现逐元素比对。
@@ -17,9 +17,9 @@
 #include "ace.h"
 #include "ace_test.h"
 
-/* 双类型内核 1：T 输入、T2 权重与输出，验证 T->float 与 float->T2 */
+/* 双类型内核 1：ACE_T 输入、ACE_T2 权重与输出，验证 ACE_T->float 与 float->ACE_T2 */
 ACE_KERNEL_MIXED(mix_widen_mul,
-    void mix_widen_mul(T* X, T2* W, T2* Y, int n) {
+    void mix_widen_mul(ACE_T* X, ACE_T2* W, ACE_T2* Y, int n) {
         if (GID < n) {
             float x = k_to_float(X[GID]);
             float w = k_to_float2(W[GID]);
@@ -28,9 +28,9 @@ ACE_KERNEL_MIXED(mix_widen_mul,
     }
 )
 
-/* 双类型内核 2：T2 输入、T 输入与输出，验证 T2->float 与 float->T */
+/* 双类型内核 2：ACE_T2 输入、ACE_T 输入与输出，验证 ACE_T2->float 与 float->ACE_T */
 ACE_KERNEL_MIXED(mix_narrow_add,
-    void mix_narrow_add(T2* A, T* B, T* Y, int n) {
+    void mix_narrow_add(ACE_T2* A, ACE_T* B, ACE_T* Y, int n) {
         if (GID < n) {
             float a = k_to_float2(A[GID]);
             float b = k_to_float(B[GID]);
@@ -43,8 +43,8 @@ typedef struct {
     ace_dtype_t t;
     ace_dtype_t t2;
     const char* name;
-    float tol_t;   /* T 输出的容差 */
-    float tol_t2;  /* T2 输出的容差 */
+    float tol_t;   /* ACE_T 输出的容差 */
+    float tol_t2;  /* ACE_T2 输出的容差 */
 } mix_pair_t;
 
 static mix_pair_t g_pairs[] = {
@@ -122,7 +122,7 @@ static int run_pair(ace_device_t dev, const mix_pair_t* pair) {
     ace_buffer_free(bx); ace_buffer_free(bw); ace_buffer_free(by);
     free(hx); free(hw); free(hy);
 
-    /* mix_narrow_add：A 为 T2，B/Y 为 T */
+    /* mix_narrow_add：A 为 ACE_T2，B/Y 为 ACE_T */
     unsigned char* ha = (unsigned char*)calloc(1, bt2);
     unsigned char* hb = (unsigned char*)calloc(1, bt);
     unsigned char* ho = (unsigned char*)calloc(1, bt);

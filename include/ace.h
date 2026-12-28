@@ -7,7 +7,7 @@
  * 示例：
  *   // 1. 定义内核
  *   ACE_KERNEL(vec_add,
- *       void vec_add(int n, T* a, T* b, T* c) {
+ *       void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
  *           int i = GID;
  *           if (i < n) c[i] = a[i] + b[i];
  *       }
@@ -85,8 +85,9 @@ extern "C" {
  * 主机侧 16 位浮点转换辅助：ace_float_to_float16 / ace_float16_to_float /
  *   ace_float_to_bfloat16 / ace_bfloat16_to_float（与 ace_float16_t /
  *   ace_bfloat16_t 类型名一致；内核内原语为 k_f16_to_f32 等 k_* 形式）
- * 双类型内核：ACE_KERNEL_MIXED 声明 T 与 T2 两种模板类型，分别由 dtype 与
- *   ace_launch_config_t.dtype2 指定；k_from_float2/k_to_float2 为 T2 的转换辅助
+ * 内核类型占位符：ACE_T（单类型内核）/ ACE_T2（ACE_KERNEL_MIXED 的第二类型，
+ *   由 ace_launch_config_t.dtype2 指定）；k_from_float2/k_to_float2 为 ACE_T2 的转换辅助。
+ *   仅注入这两个命名，T / T2 不再作为占位符，内核可自由用作标识符。
  * 类型：ace_<名称>_t；回调类型：ace_<名称>_fn；不透明句柄：ace_<名称>_t
  * 宏/枚举常量：ACE_<模块>_<名称>，全大写下划线
  * 内核内可移植原语：k_*（见「内核原语」一节，五端统一）
@@ -204,7 +205,7 @@ static inline const char* ace_dtype_name(ace_dtype_t dtype) {
  * 量化/打包数据布局（主机侧元数据）
  *
  * 量化格式是块布局（block layout），不是标量类型：它不参与 ACE_KERNEL 的
- * 标量模板 T 实例化。内核中仍用显式指针类型（unsigned char* / unsigned int*
+ * 标量模板 ACE_T 实例化。内核中仍用显式指针类型（unsigned char* / unsigned int*
  * 等）描述权重缓冲区，并由用户代码或 ACE_DEVICE_LIB 解码。本结构只描述
  * “逻辑元素 <-> 存储字节”的换算，格式与后端无关。
  * ============================================================================ */
@@ -585,7 +586,7 @@ extern "C" {
     inline static thread_local int BSIZE = 1, BSIZE_X = 1, BSIZE_Y = 1, BSIZE_Z = 1; \
     inline static thread_local int NBLOCKS = 1, GRID_X = 1, GRID_Y = 1, GRID_Z = 1; \
     void BARRIER() { ace_cpu_barrier(); } \
-    T K_ZERO = T(0), K_ONE = T(1), K_NEG_ONE = T(-1); \
+    ACE_T K_ZERO = ACE_T(0), K_ONE = ACE_T(1), K_NEG_ONE = ACE_T(-1); \
     template<typename A, typename B> \
     static auto kadd(A a, B b) -> decltype(a + b) { return a + b; } \
     template<typename A, typename B> \
@@ -615,10 +616,10 @@ extern "C" {
     template<typename X> static double log(X x) { return std::log((double)x); } \
     template<typename X, typename Y> static double pow(X x, Y y) { return std::pow((double)x, (double)y); } \
     template<typename X> static float k_to_float(X x) { return (float)x; } \
-    template<typename X> static T k_from_float(X x) { return T((float)x); } \
-    /* T2 为双类型内核的第二类型别名（单类型内核恒等于 T）；转换辅助供混合精度内核使用 */ \
+    template<typename X> static ACE_T k_from_float(X x) { return ACE_T((float)x); } \
+    /* ACE_T2 为双类型内核的第二类型别名（单类型内核恒等于 ACE_T）；转换辅助供混合精度内核使用 */ \
     template<typename X> static float k_to_float2(X x) { return (float)x; } \
-    template<typename X> static T2 k_from_float2(X x) { return T2((float)x); } \
+    template<typename X> static ACE_T2 k_from_float2(X x) { return ACE_T2((float)x); } \
     static float kexp(float x) { return std::exp(x); } \
     static float ksqrt(float x) { return std::sqrt(x); } \
     static float krsqrt(float x) { return 1.0f / std::sqrt(x); } \
@@ -724,7 +725,7 @@ extern "C" {
     static void k_threadfence_system() { ace_cpu_threadfence(); } \
     static unsigned long long k_clock_ns() { return ace_cpu_clock_ns(); } \
     /* ---- 块级语义化归约/扫描（五端统一；由 ace_core 内置实现，头文件仅薄转发） ---- \
-     * 使用端只需 ACE_SHARED(T, work, N) 声明工作区（N >= BSIZE）后调用本函数； \
+     * 使用端只需 ACE_SHARED(ACE_T, work, N) 声明工作区（N >= BSIZE）后调用本函数； \
      * 结果写入 work[0]（归约）或 work[LID]（扫描），对所有线程可见。 \
      * 元素运算通过 combine 回调复用 X 自带运算符，后端只负责屏障与归约/扫描骨架， \
      * 与 GPU 后端 JIT 注入前缀对称，使用端不接触 shuffle/barrier 机制。 */ \
@@ -748,24 +749,24 @@ extern "C" {
 #define ACE_SHARED(type, name, count) \
     type* name = static_cast<type*>(ace_cpu_shared_alloc(sizeof(type) * (size_t)(count)))
 
-/* 辅助：按第二类型 dtype2 分派到 _ace_cpu_dispatch_##name<T, T2>。
+/* 辅助：按第二类型 dtype2 分派到 _ace_cpu_dispatch_##name<ACE_T, ACE_T2>。
  * 仅 ACE_KERNEL_MIXED 展开，避免所有内核都实例化 (dtype, dtype2) 组合。 */
-#define _ACE_CPU_DISPATCH_T2(T, name, dtype2, cfg, args) \
+#define _ACE_CPU_DISPATCH_T2(TMAIN, name, dtype2, cfg, args) \
     switch (dtype2) { \
-        case ACE_DTYPE_FLOAT32:  return _ace_cpu_dispatch_##name<T, float>(cfg, args); \
-        case ACE_DTYPE_FLOAT64:  return _ace_cpu_dispatch_##name<T, double>(cfg, args); \
-        case ACE_DTYPE_INT32:    return _ace_cpu_dispatch_##name<T, int32_t>(cfg, args); \
-        case ACE_DTYPE_INT64:    return _ace_cpu_dispatch_##name<T, int64_t>(cfg, args); \
-        case ACE_DTYPE_FLOAT16:  return _ace_cpu_dispatch_##name<T, ace::fp16>(cfg, args); \
-        case ACE_DTYPE_BFLOAT16: return _ace_cpu_dispatch_##name<T, ace::bf16>(cfg, args); \
-        case ACE_DTYPE_INT8:     return _ace_cpu_dispatch_##name<T, int8_t>(cfg, args); \
-        case ACE_DTYPE_UINT8:    return _ace_cpu_dispatch_##name<T, uint8_t>(cfg, args); \
-        case ACE_DTYPE_INT16:    return _ace_cpu_dispatch_##name<T, int16_t>(cfg, args); \
-        case ACE_DTYPE_BOOL:     return _ace_cpu_dispatch_##name<T, uint8_t>(cfg, args); \
+        case ACE_DTYPE_FLOAT32:  return _ace_cpu_dispatch_##name<TMAIN, float>(cfg, args); \
+        case ACE_DTYPE_FLOAT64:  return _ace_cpu_dispatch_##name<TMAIN, double>(cfg, args); \
+        case ACE_DTYPE_INT32:    return _ace_cpu_dispatch_##name<TMAIN, int32_t>(cfg, args); \
+        case ACE_DTYPE_INT64:    return _ace_cpu_dispatch_##name<TMAIN, int64_t>(cfg, args); \
+        case ACE_DTYPE_FLOAT16:  return _ace_cpu_dispatch_##name<TMAIN, ace::fp16>(cfg, args); \
+        case ACE_DTYPE_BFLOAT16: return _ace_cpu_dispatch_##name<TMAIN, ace::bf16>(cfg, args); \
+        case ACE_DTYPE_INT8:     return _ace_cpu_dispatch_##name<TMAIN, int8_t>(cfg, args); \
+        case ACE_DTYPE_UINT8:    return _ace_cpu_dispatch_##name<TMAIN, uint8_t>(cfg, args); \
+        case ACE_DTYPE_INT16:    return _ace_cpu_dispatch_##name<TMAIN, int16_t>(cfg, args); \
+        case ACE_DTYPE_BOOL:     return _ace_cpu_dispatch_##name<TMAIN, uint8_t>(cfg, args); \
         default:                 return ACE_ERROR_INVALID; \
     }
 
-/* 辅助：线程入口与 T2 分派器（模板实参由两个入口宏传入：单类型 T 或双类型 T, T2） */
+/* 辅助：线程入口与 T2 分派器（模板实参由两个入口宏传入：单类型 ACE_T 或双类型 ACE_T, ACE_T2） */
 #define _ACE_CPU_THREAD_BODY(name, ...) \
     _AceKernel_##name<__VA_ARGS__>* obj = static_cast<_AceKernel_##name<__VA_ARGS__>*>(ctx); \
     ace::cpu::GID = info->gid; ace::cpu::GID_X = info->gid_x; ace::cpu::GID_Y = info->gid_y; ace::cpu::GID_Z = info->gid_z; \
@@ -781,18 +782,20 @@ extern "C" {
     ace_cpu_shared_begin(info->shared_mem, info->shared_mem_size); \
     ace::cpu_call_member(obj, &_AceKernel_##name<__VA_ARGS__>::name, args);
 
-#define ACE_KERNEL(name, code) \
-    static ace_kernel_t k_##name = NULL; \
-    static const char* _ace_src_##name = #code; \
-    template <typename T> \
+/* 类型占位符：ACE_T（单类型内核）/ ACE_T2（双类型内核第二类型）。
+ * 仅此两个命名由框架注入，T / T2 不再保留为占位符，内核可自由用作标识符。 */
+
+/* CPU 侧单类型内核实现 */
+#define _ACE_CPU_KERNEL_DEF(name, code) \
+    template <typename ACE_T> \
     struct _AceKernel_##name { \
-        using T2 = T; \
+        using ACE_T2 = ACE_T; \
         _ACE_CPU_KERNEL_MEMBERS \
         code \
     }; \
-    template <typename T> \
+    template <typename ACE_T> \
     static void _ace_cpu_thread_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
-        _ACE_CPU_THREAD_BODY(name, T) \
+        _ACE_CPU_THREAD_BODY(name, ACE_T) \
     } \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
@@ -848,26 +851,21 @@ extern "C" {
         return k_##name; \
     }
 
-/* 双类型内核：源码内可用 T（主 dtype）与 T2（cfg->dtype2 指定）两种模板类型，
- * 以及 k_to_float/k_from_float（T）与 k_to_float2/k_from_float2（T2）转换辅助。
- * 仅本宏实例化 (dtype, dtype2) 组合，普通 ACE_KERNEL 不受影响。
- * 第二类型在 GPU 侧通过 #define T2 <type2> 注入，五端语义一致。 */
-#define ACE_KERNEL_MIXED(name, code) \
-    static ace_kernel_t k_##name = NULL; \
-    static const char* _ace_src_##name = #code; \
-    template <typename T, typename T2> \
+/* CPU 侧双类型内核实现 */
+#define _ACE_CPU_KERNEL_MIXED_DEF(name, code) \
+    template <typename ACE_T, typename ACE_T2> \
     struct _AceKernel_##name { \
         _ACE_CPU_KERNEL_MEMBERS \
         code \
     }; \
-    template <typename T, typename T2> \
+    template <typename ACE_T, typename ACE_T2> \
     static void _ace_cpu_thread_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
-        _ACE_CPU_THREAD_BODY(name, T, T2) \
+        _ACE_CPU_THREAD_BODY(name, ACE_T, ACE_T2) \
     } \
-    template <typename T, typename T2> \
+    template <typename ACE_T, typename ACE_T2> \
     static ace_error_t _ace_cpu_dispatch_##name(const ace_launch_config_t* cfg, void** args) { \
-        _AceKernel_##name<T, T2> obj; \
-        return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<T, T2>); \
+        _AceKernel_##name<ACE_T, ACE_T2> obj; \
+        return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<ACE_T, ACE_T2>); \
     } \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
@@ -893,6 +891,21 @@ extern "C" {
         if (!k_##name) k_##name = ace_kernel_register_cpu(#name, _ace_src_##name, _ace_cpu_launch_##name); \
         return k_##name; \
     }
+
+/* ACE_KERNEL: 单类型内核。源码内用 ACE_T 表示由 dtype 指定的元素类型。 */
+#define ACE_KERNEL(name, code) \
+    static ace_kernel_t k_##name = NULL; \
+    static const char* _ace_src_##name = #code; \
+    _ACE_CPU_KERNEL_DEF(name, code)
+
+/* 双类型内核：源码内可用 ACE_T（主 dtype）与 ACE_T2（cfg->dtype2 指定）两种模板类型，
+ * 以及 k_to_float/k_from_float（ACE_T）与 k_to_float2/k_from_float2（ACE_T2）转换辅助。
+ * 仅本宏实例化 (dtype, dtype2) 组合，普通 ACE_KERNEL 不受影响。
+ * 第二类型在 GPU 侧通过 #define ACE_T2 <type2> 注入，五端语义一致。 */
+#define ACE_KERNEL_MIXED(name, code) \
+    static ace_kernel_t k_##name = NULL; \
+    static const char* _ace_src_##name = #code; \
+    _ACE_CPU_KERNEL_MIXED_DEF(name, code)
 
 #else
 

@@ -34,14 +34,14 @@ static double get_time_ms(void) {
 }
 
 ACE_KERNEL(bench_vec_add,
-    void bench_vec_add(int n, T* a, T* b, T* c) {
+    void bench_vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
 )
 
 ACE_KERNEL(bench_vec_mul,
-    void bench_vec_mul(int n, T* a, T* b, T* c) {
+    void bench_vec_mul(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] * b[i];
     }

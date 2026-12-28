@@ -259,9 +259,9 @@ cd build && ./bin/benchmark
 ```c
 #include "ace.h"
 
-// 定义内核（使用泛型 T）
+// 定义内核（使用泛型 ACE_T）
 ACE_KERNEL(vec_add_fp16,
-    void vec_add(int n, T* a, T* b, T* c) {
+    void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
@@ -277,7 +277,7 @@ ace_kernel_invoke(dev, _ace_get_vec_add_fp16(),
 ### 标量参数示例（SCALE 操作）
 ```c
 ACE_KERNEL(vec_scale,
-    void vec_scale(int n, T alpha, T* a, T* c) {
+    void vec_scale(int n, ACE_T alpha, ACE_T* a, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = alpha * a[i];
     }
@@ -302,8 +302,8 @@ ace_kernel_invoke(dev, _ace_get_vec_scale(), ACE_DTYPE_FLOAT16, N,
 - ✅ 全局设备函数库 `ACE_DEVICE_LIB`：跨 `ACE_KERNEL` 共享设备侧公共 helper，五端注入 + 缓存键纳入库版本；`Device_Lib_Test` 通过
 
 ### v1.2.5
-- ✅ 双类型内核 `ACE_KERNEL_MIXED` + `dtype2` 缓存键：`T`（dtype）与 `T2`（cfg->dtype2，`ACE_DTYPE_AUTO` 跟随主类型）可在单内核混用，`k_to_float2/k_from_float2` 转换辅助；五端注入 `T2` 与仿真类型定义，CPU 侧模板分派；普通 `ACE_KERNEL` 零组合开销
-- ✅ 新增 `Mixed_Dtype_Test`（5 组 `(T, T2)` × 2 内核，CPU/OpenCL 通过），修正 Vulkan `VK_MIXED_PREFIX` 占位符缺失与参数错位
+- ✅ 双类型内核 `ACE_KERNEL_MIXED` + `dtype2` 缓存键：`ACE_T`（dtype）与 `ACE_T2`（cfg->dtype2，`ACE_DTYPE_AUTO` 跟随主类型）可在单内核混用，`k_to_float2/k_from_float2` 转换辅助；五端注入 `ACE_T2` 与仿真类型定义，CPU 侧模板分派；普通 `ACE_KERNEL` 零组合开销
+- ✅ 新增 `Mixed_Dtype_Test`（5 组 `(ACE_T, ACE_T2)` × 2 内核，CPU/OpenCL 通过），修正 Vulkan `VK_MIXED_PREFIX` 占位符缺失与参数错位
 
 ### v1.2.4
 - ✅ 128-bit 向量访存与打包点积原语（`k_vload4f/k_vstore4f/k_vload4u/k_vstore4u`、`k_vdot4_i8`、`k_f16x2_to_f32/k_bf16x2_to_f32`），五端统一

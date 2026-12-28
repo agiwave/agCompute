@@ -6,7 +6,7 @@
  * MoE、RMSNorm、RoPE、SwiGLU）的核心算子，用 ACE 公开原语实现：
  *   - 多函数源码（helper + 入口函数）：q4_attention_gqa_i8
  *   - 混合精度转换 k_f32_to_f16/k_f16_to_f32、k_bf16_to_f32：q4_mixed_cast
- *   - 融合乘加 k_fma、混合类型参数（T + signed char + unsigned short + float）
+ *   - 融合乘加 k_fma、混合类型参数（ACE_T + signed char + unsigned short + float）
  *   - warp 级归约 k_warp_reduce_sum：q4_warp_reduce
  *   - 块级 shuffle 归约 k_reduce_sum：q4_rmsnorm / q4_gemv_q8
  *
@@ -64,7 +64,7 @@ static inline int q4_attention_half128_supported(ace_device_t dev) {
  * 1. RMSNorm：每 block 处理一行，dim <= BSIZE，shuffle 快速路径归约
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_rmsnorm,
-    void q4_rmsnorm(int rows, int dim, float eps, T* x, T* w, T* out) {
+    void q4_rmsnorm(int rows, int dim, float eps, ACE_T* x, ACE_T* w, ACE_T* out) {
         ACE_SHARED(float, work, 256);
         int row = BID_X;
         if (row < rows) {
@@ -89,7 +89,7 @@ ACE_KERNEL(q4_rmsnorm,
  * 2. RoPE：mode 0 = interleaved（Qwen/HF），mode 1 = half-split（LLaMA）
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_rope,
-    void q4_rope(int rows, int D, int mode, T* X, float* costab, float* sintab, T* Y) {
+    void q4_rope(int rows, int D, int mode, ACE_T* X, float* costab, float* sintab, ACE_T* Y) {
         int idx = GID;
         int halfd = D / 2;
         int total = rows * halfd;
@@ -114,7 +114,7 @@ ACE_KERNEL(q4_rope,
  * 3. SwiGLU：FFN gate/up 激活
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_swiglu,
-    void q4_swiglu(int n, T* gate, T* up, T* out) {
+    void q4_swiglu(int n, ACE_T* gate, ACE_T* up, ACE_T* out) {
         int i = GID;
         if (i < n) {
             float g = k_to_float(gate[i]);
@@ -131,7 +131,7 @@ ACE_KERNEL(q4_swiglu,
  *    Ws：每 32 个 K 元素一个 float 缩放。grid=(N,M)，block=256。
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_gemv_q8,
-    void q4_gemv_q8(int M, int N, int K, T* X, unsigned int* Wq, float* Ws, T* Y) {
+    void q4_gemv_q8(int M, int N, int K, ACE_T* X, unsigned int* Wq, float* Ws, ACE_T* Y) {
         ACE_SHARED(float, work, 256);
         int n = BID_X;
         int m = BID_Y;
@@ -159,7 +159,7 @@ ACE_KERNEL(q4_gemv_q8,
  *    causal / sliding window 掩码；在线 softmax（无需逐 token 分数数组）。
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_attention_gqa_i8,
-    float q4_score_dot(T* Q, int qbase, signed char* Kq, int kvbase, float ks, int D) {
+    float q4_score_dot(ACE_T* Q, int qbase, signed char* Kq, int kvbase, float ks, int D) {
         float score = 0.0f;
         for (int d = 0; d < D; d++) {
             float k = (float)Kq[kvbase + d] * ks;
@@ -169,8 +169,8 @@ ACE_KERNEL(q4_attention_gqa_i8,
     }
     void q4_attention_gqa_i8(int M, int N, int H, int Hkv, int D,
                              float scale, int causal, int winsz,
-                             T* Q, signed char* Kq, signed char* Vq,
-                             float* Ksc, float* Vsc, T* O) {
+                             ACE_T* Q, signed char* Kq, signed char* Vq,
+                             float* Ksc, float* Vsc, ACE_T* O) {
         int m = GID;
         if (m < M) {
             int gq = H / Hkv;
@@ -210,10 +210,10 @@ ACE_KERNEL(q4_attention_gqa_i8,
 )
 
 /* ---------------------------------------------------------------------------
- * 6. 混合精度转换验证：T -> FP16 位模式 -> T，同时验证 k_f32_to_f16 / k_f16_to_f32
+ * 6. 混合精度转换验证：ACE_T -> FP16 位模式 -> ACE_T，同时验证 k_f32_to_f16 / k_f16_to_f32
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_mixed_cast,
-    void q4_mixed_cast(int n, T* x, unsigned short* h16, T* y) {
+    void q4_mixed_cast(int n, ACE_T* x, unsigned short* h16, ACE_T* y) {
         int i = GID;
         if (i < n) {
             unsigned short h = k_f32_to_f16(k_to_float(x[i]));
@@ -227,7 +227,7 @@ ACE_KERNEL(q4_mixed_cast,
  * 7. Warp 归约验证：k_warp_reduce_sum（wave=1 回退也正确）
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_warp_reduce,
-    void q4_warp_reduce(int rows, T* x, T* y) {
+    void q4_warp_reduce(int rows, ACE_T* x, ACE_T* y) {
         ACE_SHARED(float, work, 256);
         int row = BID_X;
         if (row < rows) {
@@ -244,7 +244,7 @@ ACE_KERNEL(q4_warp_reduce,
  * 8. int8 KV 激活量化：q[i] = clamp(round(x[i] / scale), -127, 127)
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_quant_i8,
-    void q4_quant_i8(int n, float scale, T* x, signed char* q) {
+    void q4_quant_i8(int n, float scale, ACE_T* x, signed char* q) {
         int i = GID;
         if (i < n) {
             float v = k_to_float(x[i]) / scale;
@@ -260,7 +260,7 @@ ACE_KERNEL(q4_quant_i8,
  * 9. 残差加：out[i] = a[i] + b[i]
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_add,
-    void q4_add(int n, T* a, T* b, T* out) {
+    void q4_add(int n, ACE_T* a, ACE_T* b, ACE_T* out) {
         int i = GID;
         if (i < n) out[i] = k_from_float(k_to_float(a[i]) + k_to_float(b[i]));
     }
@@ -274,7 +274,7 @@ ACE_KERNEL(q4_add,
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_kv_append,
     void q4_kv_append(int pos, int kv_dim, int n_kv, float scale,
-                      T* k_src, T* v_src, signed char* kq_cache,
+                      ACE_T* k_src, ACE_T* v_src, signed char* kq_cache,
                       signed char* vq_cache, float* ksc_cache, float* vsc_cache) {
         int i = GID;
         int total = kv_dim > n_kv ? kv_dim : n_kv;
@@ -412,8 +412,8 @@ ACE_KERNEL(q4_vec_half2_unpack,
  *     grid=(ceil(N/4), M)，block=256。
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_gemv_q8_4rows,
-    void q4_gemv_q8_4rows(int M, int N, int K, T* X, unsigned int* Wq,
-                          float* Ws, T* Y) {
+    void q4_gemv_q8_4rows(int M, int N, int K, ACE_T* X, unsigned int* Wq,
+                          float* Ws, ACE_T* Y) {
         ACE_SHARED(float, work0, 256);
         ACE_SHARED(float, work1, 256);
         ACE_SHARED(float, work2, 256);
@@ -482,7 +482,7 @@ ACE_KERNEL(q4_moe_gate_up_i8,
                            unsigned int* Xq, float* Xs,
                            unsigned int* Wgq, float* Wgs,
                            unsigned int* Wuq, float* Wus,
-                           int* route, T* out) {
+                           int* route, ACE_T* out) {
         ACE_SHARED(float, workg, 128);
         ACE_SHARED(float, worku, 128);
         int n = BID_X;
@@ -685,7 +685,7 @@ ACE_KERNEL(q4_gemv_gguf_4rows,
         float sx = x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7;
         return d * (float)sc * (sq - 32.0f * sx);
     }
-    void q4_gemv_gguf_4rows(int M, int N, int K, int fmt, T* X, unsigned char* Wq, T* Y) {
+    void q4_gemv_gguf_4rows(int M, int N, int K, int fmt, ACE_T* X, unsigned char* Wq, ACE_T* Y) {
         ACE_SHARED(float, work0, 256);
         ACE_SHARED(float, work1, 256);
         ACE_SHARED(float, work2, 256);
@@ -757,8 +757,8 @@ ACE_KERNEL(q4_gemv_gguf_4rows,
 
 /* Q8_PACKED：每 4 个 int8 打包进一个 uint，每 32 元素一个 float 缩放 */
 ACE_KERNEL(q4_gemv_q8p_4rows,
-    void q4_gemv_q8p_4rows(int M, int N, int K, T* X, unsigned int* Wq,
-                           float* Ws, T* Y) {
+    void q4_gemv_q8p_4rows(int M, int N, int K, ACE_T* X, unsigned int* Wq,
+                           float* Ws, ACE_T* Y) {
         ACE_SHARED(float, work0, 256);
         ACE_SHARED(float, work1, 256);
         ACE_SHARED(float, work2, 256);
@@ -852,7 +852,7 @@ ACE_KERNEL(q4_gemv_q8p_4rows,
 ACE_KERNEL(q4_attention_flash_split,
     void q4_attention_flash_split(int M, int N, int H, int Hkv, int D,
                                   float scale, int causal, int winsz, int nsplit,
-                                  T* Q, signed char* Kq, signed char* Vq,
+                                  ACE_T* Q, signed char* Kq, signed char* Vq,
                                   float* Ksc, float* Vsc, float* scratch) {
         ACE_SHARED(float, qv, 512);
         ACE_SHARED(float, score_buf, 512);
@@ -1145,7 +1145,7 @@ ACE_KERNEL(q4_attention_flash_split,
 ACE_KERNEL(q4_attention_flash_tile,
     void q4_attention_flash_tile(int M, int N, int H, int Hkv, int D,
                                  float scale, int causal, int winsz, int nsplit,
-                                 T* Q, signed char* Kq, signed char* Vq,
+                                 ACE_T* Q, signed char* Kq, signed char* Vq,
                                  float* Ksc, float* Vsc, float* scratch) {
         ACE_SHARED(float, Qs, 4128);
         ACE_SHARED(float, Ks, 2064);
@@ -1382,7 +1382,7 @@ ACE_KERNEL(q4_attention_flash_tile,
 ACE_KERNEL(q4_attention_flash_half64,
     void q4_attention_flash_half64(int M, int N, int H, int Hkv, int D,
                                    float scale, int causal, int winsz, int nsplit,
-                                   T* Q, signed char* Kq, signed char* Vq,
+                                   ACE_T* Q, signed char* Kq, signed char* Vq,
                                    float* Ksc, float* Vsc, float* scratch) {
         ACE_SHARED(unsigned int, Qs, 4160);
         ACE_SHARED(unsigned int, Ks, 1040);
@@ -1597,7 +1597,7 @@ ACE_KERNEL(q4_attention_flash_half64,
 ACE_KERNEL(q4_attention_flash_half128,
     void q4_attention_flash_half128(int M, int N, int H, int Hkv, int D,
                                     float scale, int causal, int winsz, int nsplit,
-                                    T* Q, signed char* Kq, signed char* Vq,
+                                    ACE_T* Q, signed char* Kq, signed char* Vq,
                                     float* Ksc, float* Vsc, float* scratch) {
         ACE_SHARED(unsigned int, Qs, 8320);
         ACE_SHARED(unsigned int, Ks, 1040);
@@ -1909,7 +1909,7 @@ ACE_KERNEL(q4_attention_flash_half128,
 /* 合并 split-KV 的部分结果：grid=1D(M*H)，每线程合并一个 (m,h) 的全部 D 列 */
 ACE_KERNEL(q4_attention_combine,
     void q4_attention_combine(int M, int H, int D, int nsplit,
-                              float* scratch, T* O) {
+                              float* scratch, ACE_T* O) {
         int idx = GID;
         int total = M * H;
         if (idx < total) {
@@ -1957,8 +1957,8 @@ ACE_KERNEL(q4_attention_combine,
  * --------------------------------------------------------------------------- */
 ACE_KERNEL(q4_gdn_step,
     void q4_gdn_step(int S, int h_k, int h_v, int pair_mode,
-                     T* Q, T* K, T* V, float* gate, float* beta,
-                     float* state, T* O) {
+                     ACE_T* Q, ACE_T* K, ACE_T* V, float* gate, float* beta,
+                     float* state, ACE_T* O) {
         ACE_SHARED(float, work, 256);
         int head = BID_X;
         int col = BID_Y * 32 + LID_X;

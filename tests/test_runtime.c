@@ -19,7 +19,7 @@
 
 /* 写入 out[0..n) = val */
 ACE_KERNEL(rt_fill,
-    void rt_fill(T* out, int n, T val) {
+    void rt_fill(ACE_T* out, int n, ACE_T val) {
         int i = GID;
         if (i < n) out[i] = val;
     }

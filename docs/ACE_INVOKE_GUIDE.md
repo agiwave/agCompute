@@ -11,7 +11,7 @@
 
 /* 1. 定义内核 */
 ACE_KERNEL(vec_add,
-    void vec_add(int n, T* a, T* b, T* c) {
+    void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
@@ -100,7 +100,7 @@ ACE_INVOKE(dev, kernel, dtype, N, &n, buf);  // 错误！应传 n 而非 &n
 
 /* 定义内核 */
 ACE_KERNEL(vec_add,
-    void vec_add(int n, T* a, T* b, T* c) {
+    void vec_add(int n, ACE_T* a, ACE_T* b, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = a[i] + b[i];
     }
@@ -148,7 +148,7 @@ int main() {
 ```c
 /* 定义带标量参数的内核 */
 ACE_KERNEL(vec_scale,
-    void vec_scale(int n, T alpha, T* a, T* c) {
+    void vec_scale(int n, ACE_T alpha, ACE_T* a, ACE_T* c) {
         int i = GID;
         if (i < n) c[i] = alpha * a[i];
     }

@@ -111,7 +111,7 @@ static const char* OCL_WAVE_PREFIX_NATIVE =
     "__typeof__(_acegt) _acegb = _acegt; _acegb = _acegb - _acegb; if (_acegwid > 0) _acegb = (w)[_acegwid - 1]; BARRIER(); " \
     "if (_acegwid > 0) _acegt = _acegt + _acegb; (w)[LID] = _acegt; BARRIER(); " \
     "} else { (w)[LID]=(v); BARRIER(); " \
-    "for (int _o=1; _o<BSIZE; _o<<=1) { T _t=(LID>=_o)?(w)[LID-_o]:(T)0; BARRIER(); " \
+    "for (int _o=1; _o<BSIZE; _o<<=1) { ACE_T _t=(LID>=_o)?(w)[LID-_o]:(ACE_T)0; BARRIER(); " \
     "if (LID>=_o) (w)[LID]=(w)[LID]+_t; BARRIER(); } } } while(0)\n"
     /* 可移植 int8x4 点积累加（OpenCL 走标量展开） */
     "inline int _acegDot4i8(int a, int b, int c) {\n"
@@ -160,7 +160,7 @@ static const char* OCL_WAVE_PREFIX_FALLBACK =
         "for (int _n=BSIZE; _n>1; ) { int _h=(_n+1)>>1; if (LID<_h && LID+_h<_n && (w)[LID+_h]<(w)[LID]) (w)[LID]=(w)[LID+_h]; barrier(CLK_LOCAL_MEM_FENCE); _n=_h; } } while(0)\n"
     /* 块级语义化前缀扫描（inclusive）：结束后 (w)[LID]=v[0]+...+v[LID]，对任意 block size 正确 */
     "#define k_prefix_scan(v, w) do { (w)[LID]=(v); barrier(CLK_LOCAL_MEM_FENCE); " \
-        "for (int _o=1; _o<BSIZE; _o<<=1) { T _t=(LID>=_o)?(w)[LID-_o]:(T)0; barrier(CLK_LOCAL_MEM_FENCE); " \
+        "for (int _o=1; _o<BSIZE; _o<<=1) { ACE_T _t=(LID>=_o)?(w)[LID-_o]:(ACE_T)0; barrier(CLK_LOCAL_MEM_FENCE); " \
         "if (LID>=_o) (w)[LID]=(w)[LID]+_t; barrier(CLK_LOCAL_MEM_FENCE); } } while(0)\n"
     /* 可移植 int8x4 点积累加（OpenCL 走标量展开） */
     "inline int _acegDot4i8(int a, int b, int c) {\n"
@@ -440,7 +440,7 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
     } else {
         snprintf(conv_macros, sizeof(conv_macros),
                  "#define k_to_float(x) ((float)(x))\n"
-                 "#define k_from_float(x) ((T)(x))\n");
+                 "#define k_from_float(x) ((ACE_T)(x))\n");
     }
     char conv_macros2[512];
     if (type2->fn_to_f32 && type2->fn_from_f32) {
@@ -451,7 +451,7 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
     } else {
         snprintf(conv_macros2, sizeof(conv_macros2),
                  "#define k_to_float2(x) ((float)(x))\n"
-                 "#define k_from_float2(x) ((T2)(x))\n");
+                 "#define k_from_float2(x) ((ACE_T2)(x))\n");
     }
     strncat(conv_macros, conv_macros2, sizeof(conv_macros) - strlen(conv_macros) - 1);
 
@@ -464,8 +464,8 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
     snprintf(out, total_len,
         "%s"
         "%s\n%s\n%s\n"
-        "#define T %s\n"
-        "#define T2 %s\n"
+        "#define ACE_T %s\n"
+        "#define ACE_T2 %s\n"
         "#define GID_X ((int)get_global_id(0))\n"
         "#define GID_Y ((int)get_global_id(1))\n"
         "#define GID_Z ((int)get_global_id(2))\n"

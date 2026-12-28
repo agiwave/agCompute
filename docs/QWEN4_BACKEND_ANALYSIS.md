@@ -67,7 +67,7 @@ LDS 暂存等），而不是引擎不可用。迁移前先修复了主线在 HIP
 
 - GGUF 的 5 种量化格式不再各写一份 GEMV 内核：共用 `q4_gemv_gguf_4rows`
   的块循环与归约骨架，格式解码封装为同一多函数源码里的 helper；
-- 设备库 `ACE_DEVICE_LIB` 适合放与 T/缓冲区指针无关的纯标量 helper，
+- 设备库 `ACE_DEVICE_LIB` 适合放与 ACE_T/缓冲区指针无关的纯标量 helper，
   可在不同内核间复用；本实现中带权重缓冲区指针的解码 helper 放在内核
   多函数源码内（Vulkan 按调用点做指针特化）；
 - Q8_PACKED 因使用 `unsigned int*` 打包字与独立 scale 数组，保留独立内核；

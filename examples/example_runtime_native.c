@@ -25,7 +25,7 @@
 
 /* 与预编译内核同源的 JIT 内核（经 ACE 字符串模型） */
 ACE_KERNEL(saxpy_jit,
-    void saxpy_jit(int n, T a, T* x, T* y) {
+    void saxpy_jit(int n, ACE_T a, ACE_T* x, ACE_T* y) {
         int i = GID;
         if (i < n) y[i] = a * x[i] + y[i];
     }
