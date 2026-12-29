@@ -11,7 +11,7 @@ Device inventory, capabilities and per-host verification results are maintained 
 
 | ID | Environment | Used for |
 |---|---|---|
-| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5–§3.8 latest results |
+| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5–§3.9 latest results |
 | M2 | Windows host: GTX 960M (NVRTC 11.8) + OpenCL NVIDIA ICD + Vulkan GTX 960M / Intel HD 530 | §3.2–§3.4 internal-mechanism A/B |
 | M3 | Linux host: Ultra 7 265K + RTX A3000 (CUDA 13.1) + OpenCL + HIP gfx906 + Vulkan ×4 | §3.1 launch-floor baseline |
 
@@ -296,6 +296,35 @@ crossed the shared-library boundary (`ace_core`) for each conversion. Bit semant
 `Mixed_Dtype_Test` 6.9 → 6.0 s. Native FP16/BF16 arithmetic and explicit SIMD loop vectorization
 remain future work.
 
+### 3.9 Vulkan Device-Local Memory with Transparent Staging (OPT-M13, M1)
+
+Internal to the Vulkan backend; no API or kernel-source change. `vk_mem_alloc` now selects
+`DEVICE_LOCAL` memory instead of unconditionally mapping host-visible memory:
+`DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` (preferring `HOST_CACHED`) is used when available
+(integrated GPUs keep the direct mapped path); otherwise discrete GPUs get unmapped device-local
+memory, and host transfers go through a reusable per-device staging buffer + `vkCmdCopyBuffer`
+(`vkCmdFillBuffer` for 4-byte-aligned memsets). CPU reads of write-combined mapped memory are
+also routed through the cached staging path, and same-device D2D copies use `vkCmdCopyBuffer`
+directly. The device-level staging buffer is guarded by an atomic busy flag (one-shot allocation
+fallback when busy) and released with the device.
+
+M1 `bench_backends VULKAN` (GTX 1050 Ti, discrete):
+
+| Metric | Before | After |
+|---|---:|---:|
+| `vec_add` (4M) | 11.67 GB/s | **80.82 GB/s** (6.9×) |
+| `gemm_fp32` | 77.80 GFLOPS | **870.73 GFLOPS** (11.2×) |
+| `fma_peak_est` | 2249.57 GFLOPS | 2326.22 GFLOPS |
+| `d2d` (64 MB) | 0.05 GB/s | **41.00 GB/s** |
+| `h2d / d2h` (64 MB) | 6.20 / 0.04 GB/s | 6.62 / 3.75 GB/s |
+| `memset` (64 MB) | 7.06 GB/s | 7.40 GB/s |
+
+Intel UHD 630 (integrated, already on mapped device-local memory): `vec_add` 16.46 → 17.20 GB/s,
+`gemm_fp32` 46.31 → 51.25 GFLOPS, `h2d/d2h` 9.72/9.24 GB/s, no regression. Full `ctest`
+**25/25** passing on 5 devices (CPU / CUDA / OpenCL / Vulkan ×2), wall time ~129 s (Vulkan
+small transfers in tests now pay per-call staging submit/wait overhead; benchmark kernels and
+D2D/host bandwidth on discrete Vulkan improved substantially).
+
 ---
 
 ## 4. Real-Time Kernel Launch Overhead Callback (Deep Tuning)
@@ -350,3 +379,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 - Windows re-baseline (M2, 2026-12-30): full `ctest` **25/25** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test`, `Async_Copy_Test`, `Pipeline_Test` and `Buffer_Pool_Test`; results in §3.2 and §3.3. HIP/ROCm and Metal are not testable on that machine.
 - Current host re-validation (M1, 2026-12-29, commits `0a2db50`, `b2d1670`, `81f2dac`): CUDA 12 graph-instantiate compatibility restored; full `ctest` **25/25** on 5 devices (CPU / CUDA GTX 1050 Ti / OpenCL UHD 630 / Vulkan ×2), wall time 121.9 s; CPU improvements in §3.5. Device list and capabilities: [`DEVICES.md`](DEVICES.md).
 - CPU range-execution callback (M1, 2026-12-29, §3.6): full `ctest` **25/25** on the same 5 devices, wall time 126.0 s; `bench_backends CPU` vec_add 6.77 GB/s, gemm_fp32 0.48 GFLOPS; `bench_launch_geometry CPU` auto 0.435 ms/launch vs fixed-256 14.3 ms/launch (33×).
+- Vulkan device-local memory (M1, 2026-12-29, §3.9): full `ctest` **25/25** on 5 devices, wall time ~129 s; `bench_backends VULKAN` GTX 1050 Ti vec_add 80.82 GB/s, gemm_fp32 870.7 GFLOPS, d2d 41.0 GB/s; UHD 630 unchanged.

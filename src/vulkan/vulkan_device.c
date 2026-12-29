@@ -350,6 +350,11 @@ void vk_device_release(void* dev) {
             free(k->src);
         }
         if (d->timing_pool) vkDestroyQueryPool(d->dev->device, d->timing_pool, NULL);
+        if (d->dev->stage_mem) {
+            if (d->dev->stage_map) vkUnmapMemory(d->dev->device, d->dev->stage_mem);
+            vkFreeMemory(d->dev->device, d->dev->stage_mem, NULL);
+        }
+        if (d->dev->stage_buf) vkDestroyBuffer(d->dev->device, d->dev->stage_buf, NULL);
         if (d->dev->stream_pool) vkDestroyCommandPool(d->dev->device, d->dev->stream_pool, NULL);
         vkDestroyCommandPool(d->dev->device, d->dev->cmd_pool, NULL);
         vkDestroyDevice(d->dev->device, NULL);

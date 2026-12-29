@@ -59,13 +59,13 @@ protocol in §6.
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 45 | 40.2% |
-| `PARTIAL` | 19 | 17.0% |
-| `NOT IMPLEMENTED` | 19 | 17.0% |
+| `IMPLEMENTED` | 46 | 40.7% |
+| `PARTIAL` | 19 | 16.8% |
+| `NOT IMPLEMENTED` | 19 | 16.8% |
 | `DEFERRED` | 2 | 1.8% |
-| `OUT OF SCOPE` | 25 | 22.3% |
+| `OUT OF SCOPE` | 25 | 22.1% |
 | `VALIDATION PENDING` | 1 | 0.9% |
-| **Total tracked techniques** | **112** | 100% |
+| **Total tracked techniques** | **113** | 100% |
 
 > Updated 2026-12-30: C04, T04, O03, M04, M05, T09, O10, M08, B02, M09, O11, B18, P05 promoted
 > `PARTIAL`/`NOT IMPLEMENTED` → `IMPLEMENTED` (commits `9c46f17`, `fd2cd48`, `c3cf6a6`, `bb6ddad`,
@@ -90,6 +90,9 @@ protocol in §6.
 > 2026-12-29 OPT-T10 continuation: FP16/BF16 bit conversion moved to header-inline
 > `ace_detail_*` helpers shared by exported API and `ace::fp16/bf16` operators; `ctest` 25/25,
 > wall 149.0→117.5 s (`Qwen4_Kernel_Test` 48.5→29.2 s).
+> 2026-12-29 OPT-M13 (new): Vulkan allocator prefers device-local memory with transparent
+> staging; discrete GTX 1050 Ti `vec_add` 11.67→80.82 GB/s, `gemm_fp32` 77.8→870.7 GFLOPS
+> (11.2×), `d2d` 0.05→41.0 GB/s; integrated UHD 630 unchanged; `ctest` 25/25.
 
 ### 2.2 Distribution by layer
 
@@ -97,7 +100,7 @@ protocol in §6.
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | C | Compile-time specialization & codegen | 10 | 3 | 3 | 2 | 0 | 2 | 0 |
 | O | Occupancy, launch floor & persistent grid | 11 | 6 | 3 | 1 | 0 | 0 | 1 |
-| M | Memory hierarchy, layout & async pipeline | 12 | 10 | 2 | 0 | 0 | 0 | 0 |
+| M | Memory hierarchy, layout & async pipeline | 13 | 11 | 2 | 0 | 0 | 0 | 0 |
 | P | Inter-kernel overlap, graph & dependency | 6 | 3 | 1 | 2 | 0 | 0 | 0 |
 | T | Tensor cores, ISA tiers & compute | 12 | 4 | 2 | 4 | 1 | 1 | 0 |
 | Q | Quantization & numeric contract | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
@@ -105,7 +108,7 @@ protocol in §6.
 | A | Calibration, profiling & A/B methodology | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
 | B | Backend infrastructure & runtime knobs | 18 | 10 | 4 | 3 | 1 | 0 | 0 |
-| **Total** | | **112** | **45** | **19** | **19** | **2** | **25** | **1** |
+| **Total** | | **113** | **46** | **19** | **19** | **2** | **25** | **1** |
 
 ### 2.3 Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
@@ -167,6 +170,7 @@ protocol in §6.
 | OPT-M10 | Reusable pinned host staging buffer | Strata: `AMD_HIP_PERFORMANCE.md` reusable pinned staging for HIP expert uploads | Reusable host staging buffer in engine; CPU→CUDA 16 MB copy 1.69→4.17 GB/s | IMPLEMENTED | - | `docs/PERFORMANCE.md` H2D baseline |
 | OPT-M11 | Managed allocation and prefetch hints | Strata: pinned + cgroup-aware host RAM mirror | `ace_buffer_alloc_managed`, `ace_buffer_prefetch` | IMPLEMENTED | - | `test_memory.c`, `test_multidevice.c` |
 | OPT-M12 | Native memory handle export / import + ownership release | Strata: cross-process helper buffers | `ace_buffer_export_mem_handle`, `ace_buffer_release_mem_handle`, `ace_buffer_import_mem_handle`, `ace_buffer_release_mapped_ptr` | IMPLEMENTED | - | `test_api.c` ownership assertions; CUDA/HIP/OpenCL/Vulkan mapping |
+| OPT-M13 | Device-local allocation with transparent staging (discrete GPU VRAM vs host-visible memory) | Strata/industry: discrete GPUs must keep buffers in VRAM; host-visible mapped memory caps bandwidth at PCIe speed | `src/vulkan/vulkan_memory.c`: allocator prefers `DEVICE_LOCAL` (`HOST_VISIBLE|COHERENT`, ideally `HOST_CACHED` on integrated; otherwise unmapped device-local on discrete), host transfers via reusable per-device staging buffer + `vkCmdCopyBuffer` (`vkCmdFillBuffer` for aligned memsets), cached-staging readback for write-combined mappings, direct `vkCmdCopyBuffer` D2D; backend-internal, no API change | IMPLEMENTED | P0 / G3 | M1 `bench_backends VULKAN` GTX 1050 Ti: `vec_add` 11.67→80.82 GB/s (6.9×), `gemm_fp32` 77.8→870.7 GFLOPS (11.2×), `d2d` 0.05→41.0 GB/s, `d2h` 0.04→3.75 GB/s; Intel UHD 630 no regression (17.20 GB/s / 51.25 GFLOPS); `ctest` 25/25 |
 
 ### Group P — Inter-Kernel Overlap, Graph Capture and Dependency
 
@@ -373,7 +377,8 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-29 | OPT-B16 | refined (`PARTIAL`) | CPU 1D contiguous-range execution entry (`ace_cpu_thread_range_fn_t` / `ace_cpu_dispatch_range`): per-thread range, incremental coordinate update, direct member call (no per-element indirect call); `bench_backends CPU` vec_add 2.10→6.77–7.10 GB/s, gemm_fp32 0.18→0.40–0.48 GFLOPS; auto vs fixed-256 0.435 vs 14.3 ms/launch (~33×); `ctest` 25/25, wall 126.0 s | `fbdc828` |
 | 2026-12-29 | OPT-B16 | refined (`PARTIAL`) | CPU range entry preloads kernel arguments into a local tuple before the loop (`cpu_load_member_args` / `cpu_call_member_loaded`), keeping reference parameters by reference; `bench_backends CPU` vec_add 6.7–8.7 GB/s, fma_peak_est 3.7–4.2 GFLOPS (host-noisy); `ctest` 25/25, wall 123.6 s | `af5272e` |
 | 2026-12-29 | OPT-O02 | refined (`PARTIAL`) | CUDA auto-fills `max_threads` from launch block size so NVRTC emits `__launch_bounds__` (HIP parity); M1 `bench_backends CUDA` gemm_fp32 1145.7→1204–1229 GFLOPS (+5–7%), vec_add/fma unchanged; `ctest` 25/25, wall 123.6→149.0 s (extra JIT variants for multiple block sizes) | `9d7835b` |
-| 2026-12-29 | OPT-T10 | refined (`PARTIAL`) | FP16/BF16 bit conversion moved to header-inline `ace_detail_*` helpers shared by exported API and `ace::fp16/bf16` operators; `ctest` 25/25, wall 149.0→117.5 s (`Qwen4_Kernel_Test` 48.5→29.2 s, `Data_Type_Test` 6.9→5.8 s, `Mixed_Dtype_Test` 6.9→6.0 s) | this commit |
+| 2026-12-29 | OPT-T10 | refined (`PARTIAL`) | FP16/BF16 bit conversion moved to header-inline `ace_detail_*` helpers shared by exported API and `ace::fp16/bf16` operators; `ctest` 25/25, wall 149.0→117.5 s (`Qwen4_Kernel_Test` 48.5→29.2 s, `Data_Type_Test` 6.9→5.8 s, `Mixed_Dtype_Test` 6.9→6.0 s) | `4b9efb6` |
+| 2026-12-29 | OPT-M13 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Vulkan allocator prefers `DEVICE_LOCAL` memory; reusable per-device staging buffer + `vkCmdCopyBuffer` for host transfers, cached-staging readback for write-combined mappings, direct `vkCmdCopyBuffer` D2D; M1 GTX 1050 Ti `vec_add` 11.67→80.82 GB/s, `gemm_fp32` 77.8→870.7 GFLOPS, `d2d` 0.05→41.0 GB/s; UHD 630 no regression; `ctest` 25/25 | this commit |
 | 2026-12-29 | docs | dedup + device inventory | Added `docs/DEVICES.md` (single source for supported/verified devices); deduplicated README/BACKEND_STATUS/API/PERFORMANCE/ROADMAP/RESEARCH sections to reference it and the tracker | this commit |
 
 ---

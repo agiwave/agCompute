@@ -413,26 +413,31 @@ static const ace_event_ops_t g_vk_event_ops = {
  * Memory extension ops
  * ============================================================================ */
 
-/* The default allocator maps all buffers host-visible (vk_mem_alloc uses
- * HOST_VISIBLE|HOST_COHERENT), so async host transfers degenerate to memcpy.
- * That is still correct and non-blocking from the caller's perspective; a
- * device-local allocator upgrade would swap these for staging-copy paths. */
+/* The default allocator prefers DEVICE_LOCAL memory: host-visible+coherent
+ * device-local on integrated GPUs (mapped path, plain memcpy), or unmapped
+ * device-local on discrete GPUs (staged copy via the queue). */
 static ace_error_t vk_write_async(void* dev, void* dst, const void* src,
                                   size_t size, void* stream) {
-    (void)dev; (void)stream;
+    (void)stream;
     vk_buffer_t* buf = (vk_buffer_t*)dst;
     if (!buf || !buf->dev) return ACE_ERROR_DEVICE;
-    if (!buf->mapped) return ACE_ERROR_NOT_SUPPORTED;
+    if (!buf->mapped) {
+        /* 设备本地缓冲：同步暂存上传，返回时数据已对设备可见 */
+        return vk_mem_write(dev, dst, src, size);
+    }
     memcpy((uint8_t*)buf->mapped, src, size);
     return ACE_OK;
 }
 
 static ace_error_t vk_read_async(void* dev, void* dst, const void* src,
                                  size_t size, void* stream) {
-    (void)dev; (void)stream;
+    (void)stream;
     vk_buffer_t* buf = (vk_buffer_t*)src;
     if (!buf || !buf->dev) return ACE_ERROR_DEVICE;
-    if (!buf->mapped) return ACE_ERROR_NOT_SUPPORTED;
+    if (!buf->mapped || !buf->host_cached) {
+        /* 不可映射或非缓存（write-combined）设备内存：经缓存暂存缓冲回读 */
+        return vk_mem_read(dev, dst, src, size);
+    }
     memcpy(dst, (const uint8_t*)buf->mapped, size);
     return ACE_OK;
 }
@@ -647,6 +652,9 @@ static ace_error_t vk_alloc_managed(void* dev, size_t size, void** ptr) {
     vkMapMemory(d->dev->device, buf->memory, 0, size, 0, &buf->mapped);
 
     buf->is_managed = 1;
+    buf->host_visible = 1;
+    buf->host_cached = (d->dev->mem_props.memoryTypes[idx].propertyFlags &
+                        VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? 1 : 0;
     *ptr = (void*)buf;
     return ACE_OK;
 }

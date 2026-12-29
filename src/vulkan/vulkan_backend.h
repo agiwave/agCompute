@@ -46,6 +46,14 @@ typedef struct {
     PFN_vkGetMemoryFdKHR pfn_mem_fd;      /* exported via VK_KHR_external_memory_fd */
     PFN_vkGetFenceFdKHR pfn_fence_fd;     /* exported via VK_KHR_external_fence_fd */
     PFN_vkGetSemaphoreFdKHR pfn_sem_fd;   /* exported via VK_KHR_external_semaphore_fd */
+
+    /* Per-device reusable host staging buffer for device-local transfers
+     * (guarded by stage_busy; falls back to one-shot allocation when busy). */
+    VkBuffer stage_buf;
+    VkDeviceMemory stage_mem;
+    void* stage_map;
+    size_t stage_cap;
+    volatile int stage_busy;
 } vk_device_t;
 
 /* Unified device-buffer representation.
@@ -67,6 +75,8 @@ typedef struct vk_buffer_s {
     vk_device_t* dev;
     VkBuffer staging;         /* managed-only alias buffer (VK_NULL_HANDLE otherwise) */
     int is_managed;           /* 1 when allocated via mem_ext alloc_managed */
+    int host_visible;         /* 1 when memory type is host-visible (mapped/memcpy path) */
+    int host_cached;          /* 1 when host-visible memory is CPU-cached (fast reads) */
 } vk_buffer_t;
 
 /* 每设备缓存的内核 */
@@ -153,6 +163,8 @@ void vk_mem_free(void* dev, void* ptr);
 ace_error_t vk_mem_write(void* dev, void* dst, const void* src, size_t size);
 ace_error_t vk_mem_read(void* dev, void* dst, const void* src, size_t size);
 ace_error_t vk_mem_memset(void* dev, void* dst, size_t offset, int value, size_t size);
+ace_error_t vk_mem_copy(void* dev, void* dst, const void* src,
+                        size_t dst_offset, size_t src_offset, size_t size);
 ace_error_t vk_mem_copy_2d(void* dev, void* dst, size_t dst_offset, size_t dst_pitch,
                            const void* src, size_t src_offset, size_t src_pitch,
                            size_t width, size_t height);
