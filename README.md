@@ -75,8 +75,8 @@ ace_device_sync(dev);
 ## Supported Backends
 
 CUDA (NVRTC), HIP (hipRTC), OpenCL, Vulkan (shaderc), and CPU (static templates + OpenMP);
-Metal is reserved but not implemented. Device requirements, the verified device inventory for
-the current host, and runtime capability queries are in [docs/DEVICES.md](docs/DEVICES.md).
+Metal is reserved but not implemented. Supported architectures, runtime requirements, verified
+instances and capability queries are in [docs/DEVICES.md](docs/DEVICES.md).
 Use `ACE_DEVICE_ALL` to iterate over all available devices. See [API docs](docs/API.md).
 
 ## Build
@@ -130,7 +130,7 @@ Tests are split into the following core executables by responsibility (plus manu
 | `Native_Interop_Test` | Native stream/pointer wrapping and custom async launch (HIP, conditional build) | HIP |
 
 The current host (CPU + NVIDIA CUDA + OpenCL + Vulkan ×2, 5 devices) passes all 25 CTest
-entries; per-test results, device properties and historical multi-backend baselines are
+entries; per-test results, verified architectures/devices and historical baselines are
 maintained in [docs/DEVICES.md](docs/DEVICES.md). For per-phase cross-backend performance
 analysis see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) and the tuning tracker
 [`docs/PERFORMANCE_MECHANISMS_RESEARCH.md`](docs/PERFORMANCE_MECHANISMS_RESEARCH.md);
@@ -220,7 +220,7 @@ See [Backend Status](docs/BACKEND_STATUS.md) for details.
 
 ## Documentation
 
-- [Devices](docs/DEVICES.md) - Supported backends, verified device inventory, capability queries
+- [Devices](docs/DEVICES.md) - Supported architectures/runtimes, verified devices, capability queries
 - [API Reference](docs/API.md) - Complete API documentation
 - [LLM Kernel Development Guide](docs/LLM_GUIDE.md) - Common LLM kernel patterns, multi-device data movement, and limitations
 - [Performance](docs/PERFORMANCE.md) - Cross-backend measurements and internal tuning mechanisms

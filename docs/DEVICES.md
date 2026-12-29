@@ -1,40 +1,59 @@
-# Supported Devices and Verification Inventory
+# Supported Architectures, Runtime Requirements and Verified Devices
 
-This is the **single source of truth** for which backends/devices AgCompute (ACE) can run on,
-which devices have actually been verified, and how to query device capabilities at runtime.
-Performance numbers live in [`PERFORMANCE.md`](PERFORMANCE.md); per-item tuning status lives in
+This is the **single source of truth** for what AgCompute (ACE) supports, which architecture and
+runtime combinations have been verified, and how to query capabilities at runtime. Performance
+numbers live in [`PERFORMANCE.md`](PERFORMANCE.md); per-item tuning status lives in
 [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md).
+
+## Support model: architecture + capability + runtime version, not device model
+
+ACE does **not** maintain a device-model allowlist. Support is defined by:
+
+1. **Backend + architecture family / instruction tier** (e.g. CUDA `sm_50` baseline vs `sm_80+`
+   async-copy path; HIP wave64/wave32; CPU SSE2/AVX2/AVX-512 tiers; Vulkan 1.1+ feature set).
+2. **Runtime capability bits** reported by the device (`ACE_DEVICE_CAP_*` / `ACE_HAS_*`:
+   `MMA_F16`, `DP4A`, `FP8`, `XMX`, `VNNI`, `NATIVE_F16`) and generic resource metadata
+   (`compute_units`, `warp_size`, `max_threads`, `max_shared_memory`).
+3. **Compiler / driver / runtime version** for the JIT path (NVRTC, hipRTC, OpenCL runtime,
+   Vulkan driver + shaderc). Driver-level quirks are handled internally, never exposed to callers
+   (examples: Mesa Dozen D3D12 bridge ICD filtering, Intel ANV `pWaitDstStageMask` and push-constant
+   alignment, OpenCL subgroup opt-in, CUDA 11/12 graph-instantiate API differences).
+
+Concrete models below are **validation samples only** — they prove an architecture/runtime
+combination works; other models of the same architecture with an equivalent capability set and
+runtime are expected to work without code changes. Likewise, tuning is keyed on architecture tier,
+capability bits and device properties, not on model names.
 
 ---
 
-## 1. Backend Support Matrix
+## 1. Architecture and Runtime Support Matrix
 
-| Backend | Status | Kernel path | Build dependency | Runtime requirement | Notes |
-|---|---|---|---|---|---|
-| CPU | Supported | Static C++ templates (no JIT) | C++20 compiler; OpenMP recommended (`ACE_CPU_ENABLE_OPENMP=ON`) | Any x86-64/ARM64 host | Software SIMT; `ACE_KERNEL` sources must be compiled as C++ |
-| CUDA | Supported | NVRTC runtime compilation | CUDA headers + NVRTC + driver lib (`cuda.h`, `nvrtc`, `cuda`) | NVIDIA GPU + driver | Compute capability 6.0+ recommended; `cp.async` path requires sm_80+ |
-| OpenCL | Supported | Runtime `clBuildProgram` | OpenCL SDK/headers | OpenCL 1.2+ platform/device | FP16/BF16 via extensions or emulation; subgroup path opt-in (`ACE_OCL_SUBGROUPS=1`) |
-| Vulkan | Supported | GLSL → SPIR-V via shaderc | Vulkan SDK + shaderc | Vulkan 1.1+ driver | Non-conformant Mesa Dozen D3D12 bridge ICDs are filtered internally |
-| HIP | Supported (build-gated) | hipRTC runtime compilation | ROCm/HIP SDK (`hip_runtime.h`, `hiprtc`) | AMD GPU + ROCm driver | Auto `__launch_bounds__` from launch threads; wave64 handled via 32-lane subgroup contract |
-| Metal | Reserved, not implemented | — | — | — | `ACE_DEVICE_METAL` reserved, device count is 0 |
+| Backend | Supported architecture / capability scope | Build & runtime versions verified | Notes / documented degradation |
+|---|---|---|---|
+| CPU | x86-64 (SSE2 baseline; runtime AVX / AVX2 / AVX-512F / VNNI tiers) and ARM64 (NEON) | C++20 compiler; OpenMP (libomp) optional but required for block-level `ACE_SHARED`/`BARRIER`; ISA override `ACE_FORCE_CPU_ISA` | Software SIMT; runtime ISA dispatch (`OPT-T09`); kernels compile as C++ |
+| CUDA | NVIDIA GPUs, `sm_50`+ baseline path; `sm_53+` native FP16, `sm_61+` DP4A, `sm_80+` `cp.async` async copy, `sm_80+` `mma.sync` FP16 tile | NVRTC / CUDA 11.8, 12.9, 13.1 (verified); graph instantiate uses `cuGraphInstantiateWithFlags` on CUDA 11+ | Compute capability 6.0+ recommended; below `sm_80`, `ACE_ASYNC_COPY*` degrades to documented work-group scalar copy + barrier with identical results |
+| HIP | AMD GCN / CDNA / RDNA via hipRTC; wave64 (e.g. `gfx906`) and wave32 handled internally (`k_lane_id` 32-lane subgroup contract, auto `__launch_bounds__`) | ROCm 9.0 on `gfx906` (verified on M3 historically) | Build-gated on ROCm/HIP SDK; not testable on the current host |
+| OpenCL | OpenCL 1.2+ devices; FP16 via `cl_khr_fp16`; subgroups opt-in via `ACE_OCL_SUBGROUPS=1` (default `warp_size=1` tree fallback) | Intel OpenCL runtime and NVIDIA CUDA ICD (verified) | FP16/BF16 via extensions or emulation; `cl_khr_subgroups` built-ins are opt-in due to driver divergence |
+| Vulkan | Vulkan 1.1+; optional `shaderFloat16`, `shaderInt8/16/64`, 8/16-bit storage, `shaderFloat64`, buffer float atomics; timeline/external-memory/BDA queried at runtime | LunarG Vulkan SDK 1.4.370.0 + shaderc (verified on Intel ANV, NVIDIA, RADV, llvmpipe) | Non-conformant Mesa Dozen D3D12 bridge ICDs filtered internally; graph capture returns `ACE_ERROR_NOT_SUPPORTED` |
+| Metal | Reserved | — | `ACE_DEVICE_METAL` reserved, device count is 0 |
 
 `ACE_DEVICE_ALL` enumerates every available device across all compiled-in backends.
 
 ---
 
-## 2. Local Verified Devices (current Windows host, 2026-12-29)
+## 2. Verified Device Instances (current Windows host, 2026-12-29)
 
-Host: Intel Core i5-8300H (4 cores / 8 logical threads), 32 GB RAM, Windows, MSYS2-style
-Ninja + clang 17 (llvm-mingw 17.0.6), Release build. Full `ctest`: **25/25 passed** across all
-5 devices below.
+These are validation samples for the matrix above. Host: Intel Core i5-8300H (4 cores / 8 logical
+threads), 32 GB RAM, Windows, Ninja + clang 17 (llvm-mingw 17.0.6), Release build. Full `ctest`:
+**25/25 passed** across all 5 devices below.
 
-| # | Backend | Device | Arch / driver | Compute units | Warp / subgroup | Max threads/block | Shared mem/block | Capability bits | Runtime |
+| # | Backend | Sample device | Architecture tier | Runtime / compiler | Compute units | Warp / subgroup | Max threads/block | Shared mem/block | Capability bits |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | CPU | Intel Core i5-8300H (reported as `CPU`) | `cpu`, 8 logical threads, OpenMP (libomp) | 8 | 1 (no shuffle) | 256 | 256 KB | none | static templates |
-| 1 | CUDA | NVIDIA GeForce GTX 1050 Ti (4 GB) | `sm_61`, 1620 MHz, 6 SM, L2 1 MB | 6 | 32 | 1024 (2048/SM) | 48 KB | `DP4A` + `NATIVE_F16` (`0x22`) | NVRTC 12.9 / CUDA 12.9 |
-| 2 | OpenCL | Intel(R) UHD Graphics 630 | `opencl`, 23 EU, 1000 MHz, L2 512 KB, integrated | 23 | 1 by default (subgroups reported, opt-in) | 256 | 64 KB | `NATIVE_F16` (`0x20`) | Intel OpenCL runtime |
-| 3 | Vulkan | Intel(R) UHD Graphics 630 | `vulkan_1_1`, integrated | 1 (reported) | 32 | 1024 | 32 KB | `NATIVE_F16` (`0x20`) | LunarG Vulkan SDK 1.4.370.0 + shaderc |
-| 4 | Vulkan | NVIDIA GeForce GTX 1050 Ti | `vulkan_1_4` | 1 (reported) | 32 | 1536 | 48 KB | none reported | LunarG Vulkan SDK 1.4.370.0 + shaderc |
+| 0 | CPU | Intel Core i5-8300H (reported as `CPU`) | `cpu`, x86-64, 8 logical threads | static templates, OpenMP libomp | 8 | 1 (no shuffle) | 256 | 256 KB | none |
+| 1 | CUDA | NVIDIA GeForce GTX 1050 Ti (4 GB) | `sm_61` (Pascal), 1620 MHz, 6 SM, L2 1 MB | NVRTC 12.9 / CUDA 12.9 | 6 | 32 | 1024 (2048/SM) | 48 KB | `DP4A` + `NATIVE_F16` (`0x22`) |
+| 2 | OpenCL | Intel(R) UHD Graphics 630 | `opencl`, 23 EU, 1000 MHz, L2 512 KB, integrated | Intel OpenCL runtime | 23 | 1 by default (subgroups reported, opt-in) | 256 | 64 KB | `NATIVE_F16` (`0x20`) |
+| 3 | Vulkan | Intel(R) UHD Graphics 630 | `vulkan_1_1` (Gen9-class), integrated | SDK 1.4.370.0 + shaderc | 1 (reported) | 32 | 1024 | 32 KB | `NATIVE_F16` (`0x20`) |
+| 4 | Vulkan | NVIDIA GeForce GTX 1050 Ti | `vulkan_1_4`, `sm_61`-class hardware | SDK 1.4.370.0 + shaderc | 1 (reported) | 32 | 1536 | 48 KB | none reported |
 
 Feature notes observed on this host:
 - OpenCL UHD 630: `FP16=YES, FP64=YES, INT64=YES, INT8=NO, INT16=NO, SUBGROUPS=YES`.
@@ -45,7 +64,7 @@ Feature notes observed on this host:
 
 ### Test coverage on this host
 
-`ctest --output-on-failure` (25 tests, ~122 s wall time):
+`ctest --output-on-failure` (25 tests, ~122–128 s wall time):
 
 | Group | Tests |
 |---|---|
@@ -77,7 +96,7 @@ for (int i = 0; i < n; i++) {
 }
 ```
 
-Kernel code must not branch on vendor/backend names. Use the neutral capability vocabulary
+Kernel code must not branch on vendor/backend/model names. Use the neutral capability vocabulary
 injected at JIT time (and defined as defaults in `include/ace.h`):
 `ACE_DEVICE_ARCH_TIER`, `ACE_WAVE_SIZE`, `ACE_DEVICE_CAPS`, `ACE_HAS_MMA_F16`, `ACE_HAS_DP4A`,
 `ACE_HAS_FP8`, `ACE_HAS_XMX`, `ACE_HAS_VNNI`, `ACE_HAS_NATIVE_F16`. Launch geometry, buffer
@@ -91,11 +110,11 @@ callers use the same code on every device (see `PERFORMANCE.md` and `API.md`).
 These environments produced the measurements referenced in `PERFORMANCE.md` §3.1–§3.4. They are
 recorded for traceability; re-run the commands on the current host for up-to-date numbers.
 
-| ID | Environment | Devices verified |
+| ID | Environment | Architecture/runtime combinations verified |
 |---|---|---|
-| M1 | Windows, 8 logical cores, OpenMP; MSYS2/Ninja | CPU; CUDA GTX 1050 Ti (NVRTC 12.9); OpenCL Intel UHD 630 — historical `bench_backends` baseline (`PERFORMANCE.md` §2–§3) |
-| M2 | Windows, MSYS2/Ninja, VS 2022 CMake | CPU; CUDA GTX 960M (NVRTC 11.8, sm_50); OpenCL NVIDIA CUDA ICD; Vulkan GTX 960M + Intel HD 530 (SDK 1.4.370.0) — 5 devices, `ctest` 25/25 (`PERFORMANCE.md` §3.2–§3.4) |
-| M3 | Linux, Intel Core Ultra 7 265K (20 threads, AVX2) | CPU; CUDA RTX A3000 Laptop (CUDA 13.1); OpenCL; HIP gfx906 (ROCm 9.0); Vulkan ×4 (Intel ARL, RADV VEGA20, RTX A3000, llvmpipe) — 8 devices, `ctest` 22/22 (`PERFORMANCE.md` §3.1) |
+| M1 | Windows, 8 logical cores, OpenMP; MSYS2/Ninja | CPU x86-64; CUDA `sm_61` (NVRTC 12.9); OpenCL Intel UHD 630 — historical `bench_backends` baseline (`PERFORMANCE.md` §2–§3) |
+| M2 | Windows, MSYS2/Ninja, VS 2022 CMake | CPU x86-64; CUDA `sm_50` (NVRTC 11.8); OpenCL NVIDIA CUDA ICD; Vulkan 1.1+ on Intel Gen9-class + NVIDIA Maxwell — 5 devices, `ctest` 25/25 (`PERFORMANCE.md` §3.2–§3.4) |
+| M3 | Linux, Intel Core Ultra 7 265K (20 threads, AVX2) | CPU x86-64 AVX2; CUDA RTX A3000 (CUDA 13.1); OpenCL; HIP `gfx906` wave64 (ROCm 9.0); Vulkan ×4 (Intel ARL, RADV VEGA20, RTX A3000, llvmpipe) — 8 devices, `ctest` 22/22 (`PERFORMANCE.md` §3.1) |
 
 ---
 
@@ -103,10 +122,10 @@ recorded for traceability; re-run the commands on the current host for up-to-dat
 
 | Capability | Status on current host | Behavior |
 |---|---|---|
-| HIP / ROCm (AMD gfx906) | Not built (no ROCm toolchain) | Backend disabled at configure time; code paths kept in sync, verified on M3 historically |
+| HIP / ROCm (AMD `gfx906`/wave64) | Not built (no ROCm toolchain) | Backend disabled at configure time; code paths kept in sync, verified on M3 historically |
 | Metal | Not implemented | `ace_device_count(ACE_DEVICE_METAL)` returns 0 |
-| CUDA `cp.async` (sm_80+) | Not executable on sm_61 | `ACE_ASYNC_COPY*` falls back to documented work-group scalar copy + barrier; results identical |
+| CUDA `cp.async` (`sm_80+`) | Not executable on `sm_61` | `ACE_ASYNC_COPY*` falls back to documented work-group scalar copy + barrier; results identical |
 | CUDA graphs (`ace_graph_*`) | Supported (CUDA 12.9) | Small 32-node graph replay is slower than batched async submission (`PERFORMANCE.md` §3.1) |
 | OpenCL native subgroups | Opt-in (`ACE_OCL_SUBGROUPS=1`) | Default `warp_size=1` fallback; tree reductions used |
 | Vulkan graph capture | Not supported | `ace_graph_*` returns `ACE_ERROR_NOT_SUPPORTED` |
-| Dynamic shared memory > 48 KB | Not available on GTX 1050 Ti (48 KB) / Vulkan Intel (32 KB) | CUDA/HIP opt-in path exists and is applied automatically when device allows |
+| Dynamic shared memory > 48 KB | Device-dependent (`sm_61` / Vulkan Intel report 48 KB / 32 KB) | CUDA/HIP opt-in path exists and is applied automatically when device allows |

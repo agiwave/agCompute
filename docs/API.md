@@ -751,8 +751,8 @@ int main(void) {
 
 The table-driven backend architecture (device-scoped dtype tables + globally unique kernel ops
 tables) and per-backend implementation details are documented in
-[`BACKEND_STATUS.md`](BACKEND_STATUS.md). The supported backend/device inventory, verified devices
-on the current host, and capability-query guidance are in [`DEVICES.md`](DEVICES.md).
+[`BACKEND_STATUS.md`](BACKEND_STATUS.md). Supported architectures/runtimes, verified devices and
+capability-query guidance are in [`DEVICES.md`](DEVICES.md).
 
 > Use `ACE_DEVICE_ALL` to iterate all available devices; kernels select behavior by neutral
 > capability macros (`ACE_HAS_*`, `ACE_ARCH_AT_LEAST`), never by vendor or backend name.

@@ -213,8 +213,8 @@ Each backend contains:
 
 ## Test Status and Verification
 
-The device inventory, verified devices on the current host, test-suite coverage and historical
-multi-backend baselines are maintained in [`DEVICES.md`](DEVICES.md). Performance measurements and
+Supported architectures/runtimes, verified devices, test-suite coverage and historical
+baselines are maintained in [`DEVICES.md`](DEVICES.md). Performance measurements and
 internal tuning mechanisms are in [`PERFORMANCE.md`](PERFORMANCE.md); per-technique status is in
 [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md).
 
