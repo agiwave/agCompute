@@ -457,6 +457,8 @@ static const char* VK_MIXED_PREFIX =
     "    if ((u & 0x7FFFFFFFu) > 0x7F800000u) return uint16_t((u >> 16) | 0x40u);\n"
     "    return uint16_t((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);\n"
     "}\n"
+    "uint k_f32_to_u32_bits(float f) { return floatBitsToUint(f); }\n"
+    "float k_u32_to_f32_bits(uint b) { return uintBitsToFloat(b); }\n"
     "#define k_fma(a, b, c) fma(float(a), float(b), float(c))\n"
     "#define k_ldg(p, i) ((p)[(i)])\n"
     "#define k_syncwarp() ace_barrier()\n"

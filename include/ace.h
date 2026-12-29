@@ -553,6 +553,16 @@ inline float k_f16_to_f32(unsigned short h) { return ace_cpu_f16_to_f32(h); }
 inline unsigned short k_f32_to_f16(float f) { return ace_cpu_f32_to_f16(f); }
 inline float k_bf16_to_f32(unsigned short h) { return ace_cpu_bf16_to_f32(h); }
 inline unsigned short k_f32_to_bf16(float f) { return ace_cpu_f32_to_bf16(f); }
+inline unsigned int k_f32_to_u32_bits(float f) {
+    union { float f; unsigned int u; } cv;
+    cv.f = f;
+    return cv.u;
+}
+inline float k_u32_to_f32_bits(unsigned int u) {
+    union { float f; unsigned int u; } cv;
+    cv.u = u;
+    return cv.f;
+}
 inline float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); }
 template<typename X> inline X k_ldg(const X* p, int i) { return p[i]; }
 template<typename X> inline X k_warp_reduce_sum(X v) { return v; }
@@ -714,6 +724,10 @@ extern "C" {
     static unsigned short k_f32_to_f16(float f) { return ace_cpu_f32_to_f16(f); } \
     static float k_bf16_to_f32(unsigned short h) { return ace_cpu_bf16_to_f32(h); } \
     static unsigned short k_f32_to_bf16(float f) { return ace_cpu_f32_to_bf16(f); } \
+    static unsigned int k_f32_to_u32_bits(float f) { \
+        union { float f; unsigned int u; } cv; cv.f = f; return cv.u; } \
+    static float k_u32_to_f32_bits(unsigned int u) { \
+        union { float f; unsigned int u; } cv; cv.u = u; return cv.f; } \
     /* ---- 融合乘加 / 只读缓存加载 / warp 级归约 / warp 同步 ---- */ \
     static float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); } \
     template<typename X> static X k_ldg(const X* p, int i) { return p[i]; } \

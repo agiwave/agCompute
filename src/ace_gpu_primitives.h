@@ -99,6 +99,8 @@ static const char* ACE_GPU_MIXED_PREFIX =
     "    if ((u & 0x7FFFFFFFu) > 0x7F800000u) return (unsigned short)((u >> 16) | 0x40u);\n"
     "    return (unsigned short)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);\n"
     "}\n"
+    "__device__ inline unsigned int k_f32_to_u32_bits(float f) { return __float_as_uint(f); }\n"
+    "__device__ inline float k_u32_to_f32_bits(unsigned int u) { return __uint_as_float(u); }\n"
     "#define k_fma(a, b, c) fmaf((a), (b), (c))\n"
     "#define k_ldg(p, i) __ldg((p) + (i))\n"
     "#define k_syncwarp() __syncwarp()\n"
