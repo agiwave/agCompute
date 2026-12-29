@@ -43,6 +43,7 @@ ace_kernel_t ace_kernel_register_cpu(const char* name, const char* src,
     g_templates[g_template_count].cpu_launch = cpu_launch;
     g_templates[g_template_count].config = ace_compile_default();
     g_templates[g_template_count].has_config = 0;
+    g_templates[g_template_count].needs_block = -1;
     g_template_count++;
 
     return (ace_kernel_t)(intptr_t)g_template_count;
@@ -125,7 +126,7 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     kernel_def.cpu_launch = tmpl->cpu_launch;
     kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
-    ace_launch_config_t cfg = ace_launch_1d(n, 256);
+    ace_launch_config_t cfg = ace_device_auto_launch_1d(actual_dev, kernel, n);
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, &cfg, NULL, &pc);
     ace_error_t err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def, &cfg, processed_args, arg_sizes, nargs);

@@ -40,6 +40,7 @@ set_source_files_properties(
     test_profile.c
     test_arch_guards.c
     test_perf_primitives.c
+    test_launch_geometry.c
     test_native_interop.c
     bench_qwen4.c
     bench_vec_gemv.c
@@ -219,6 +220,16 @@ endif()
 add_test(NAME Perf_Primitives_Test COMMAND test_perf_primitives)
 set_tests_properties(Perf_Primitives_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
 
+# OPT-O02/B16: core-internal device-agnostic 1D launch geometry policy.
+add_executable(test_launch_geometry test_launch_geometry.c)
+if(WIN32)
+    target_link_libraries(test_launch_geometry PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_launch_geometry PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Launch_Geometry_Test COMMAND test_launch_geometry)
+set_tests_properties(Launch_Geometry_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+
 # OPT-T09: CPU ISA layered dispatch — capability-bit sanity, dot4_i8 parity
 # against the portable reference (native AND base-downgraded paths).
 # Registered twice: default env and with ACE_FORCE_CPU_ISA=base override.
@@ -287,12 +298,19 @@ else()
 endif()
 
 # OPT-O06: launch floor — N×sync vs batched async+single sync vs graph replay
-set_source_files_properties(bench_launch_floor.c PROPERTIES LANGUAGE CXX)
+set_source_files_properties(bench_launch_floor.c bench_launch_geometry.c PROPERTIES LANGUAGE CXX)
 add_executable(bench_launch_floor bench_launch_floor.c)
 if(WIN32)
     target_link_libraries(bench_launch_floor PRIVATE ace_core)
 else()
     target_link_libraries(bench_launch_floor PRIVATE ace_core m)
+endif()
+
+add_executable(bench_launch_geometry bench_launch_geometry.c)
+if(WIN32)
+    target_link_libraries(bench_launch_geometry PRIVATE ace_core)
+else()
+    target_link_libraries(bench_launch_geometry PRIVATE ace_core m)
 endif()
 
 # =============================================================================
@@ -325,6 +343,7 @@ add_custom_target(test-benchmark
     COMMAND bench_attention
     COMMAND bench_backends
     COMMAND bench_launch_floor
-    DEPENDS benchmark bench_gemm bench_gemv_quant bench_qwen4 bench_vec_gemv bench_attention bench_backends bench_launch_floor
+    COMMAND bench_launch_geometry CPU
+    DEPENDS benchmark bench_gemm bench_gemv_quant bench_qwen4 bench_vec_gemv bench_attention bench_backends bench_launch_floor bench_launch_geometry
     COMMENT "Running benchmarks..."
 )

@@ -47,6 +47,7 @@ typedef struct {
 } discovered_device_t;
 
 int ace_test_run_devices(const char* suite, ace_test_case_t* cases, size_t count) {
+    setbuf(stdout, NULL); /* 崩溃时仍保留已输出的诊断信息 */
     printf("\n=== %s ===\n", suite);
 
     int total = 0;
@@ -119,6 +120,7 @@ int ace_test_run_devices(const char* suite, ace_test_case_t* cases, size_t count
 }
 
 int ace_test_run_once(const char* suite, ace_test_case_t* cases, size_t count) {
+    setbuf(stdout, NULL); /* 崩溃时仍保留已输出的诊断信息 */
     printf("\n=== %s ===\n", suite);
 
     int passed = 0, failed = 0, skipped = 0;

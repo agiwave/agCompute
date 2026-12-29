@@ -70,6 +70,7 @@ typedef struct {
     ace_cpu_launch_fn_t cpu_launch;
     ace_compile_config_t config;  /* JIT 编译配置（默认全 0） */
     int has_config;               /* 是否显式设置过配置 */
+    int needs_block;              /* 块级屏障/共享内存需求缓存：-1=未探测，0/1=结果 */
 } kernel_template_t;
 
 /* 预编译内核模板（直通路径；src 为 NULL） */
@@ -168,6 +169,12 @@ backend_entry_t* engine_find_backend(ace_device_type_t type);
 /* ============================================================================
  * Device management (engine_device.c)
  * ============================================================================ */
+
+/* 设备无关的默认 1D 启动几何策略（OPT-O02/B16）：
+ * 由核心层依据通用设备元信息与内核的块级屏障需求自动推导 block，
+ * 调用者与内核源码均不感知设备差异；显式 ace_launch_config_t 始终优先。 */
+int ace_kernel_needs_block(ace_kernel_t kernel);
+ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t kernel, size_t n);
 
 /* ============================================================================
  * Memory management (engine_memory.c)

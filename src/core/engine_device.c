@@ -124,3 +124,48 @@ size_t ace_device_suggest_grid(ace_device_t dev, size_t block_threads) {
     size_t grid = (size_t)p.compute_units * blocks_per_cu;
     return grid > 0 ? grid : 1;
 }
+
+/* 内核是否含块级屏障/共享内存（与 CPU 后端同一判据，按内核模板缓存）。
+ * 块级内核的 BSIZE 决定软件 SIMT 的 OpenMP team 规模，因此需要专门的
+ * 启动几何策略；普通 1D 内核保持默认 256，不改变任何既有语义。 */
+int ace_kernel_needs_block(ace_kernel_t kernel) {
+    kernel_template_t* tmpl = engine_get_template(kernel);
+    if (!tmpl) return 0;
+    if (tmpl->needs_block < 0) {
+        tmpl->needs_block = (tmpl->src &&
+            (strstr(tmpl->src, "BARRIER(") != NULL ||
+             strstr(tmpl->src, "ACE_SHARED(") != NULL)) ? 1 : 0;
+    }
+    return tmpl->needs_block;
+}
+
+/* 设备无关的默认 1D 启动几何（OPT-O02/B16，内部机制）。
+ *
+ * 策略只依赖通用 ace_device_props_t，不出现厂商/后端名称：
+ *  - 有硬件 subgroup（warp_size > 1）的 GPU：保持 256 线程块，避免
+ *    改变既有 warp 级归约/占用率行为；
+ *  - 无跨线程 shuffle 的软件 SIMT 设备（warp_size <= 1，如 CPU）：
+ *    块级屏障要求全部 BSIZE 逻辑线程同时在场，OpenMP team 规模 = BSIZE。
+ *    固定 256 线程在少量核心上造成严重的屏障风暴（实测 8 核 CPU 上
+ *    256 线程块比 32 线程块慢约 1.8x）。按 compute_units 推导 team 上限
+ *    （4×compute_units，2 的幂，夹在 [32,64]），既保证常见 32/64 线程
+ *    块级归约模式语义不变，又把同时参与屏障的线程数控制在硬件并发附近。
+ *  - 最终夹在设备 max_threads 之内；调用者仍可通过 ace_launch_config_t
+ *    显式指定任意 block（显式配置始终优先）。 */
+ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t kernel, size_t n) {
+    size_t block = 256;
+    ace_device_props_t p;
+    int has_props = dev && (ace_device_props(dev, &p) == ACE_OK);
+
+    if (has_props && p.warp_size <= 1 && p.compute_units > 0 &&
+        ace_kernel_needs_block(kernel)) {
+        size_t target = (size_t)p.compute_units * 4;
+        size_t b = 16;
+        while (b < target && b < 64) b <<= 1;
+        if (b < 32) b = 32;
+        block = b;
+    }
+    if (has_props && p.max_threads > 0 && block > p.max_threads)
+        block = p.max_threads;
+    return ace_launch_1d(n, block);
+}
