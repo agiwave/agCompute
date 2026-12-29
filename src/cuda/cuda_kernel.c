@@ -32,6 +32,22 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     char* cuda_src = cuda_translate_code(d, kernel_def->name, kernel_def->src, dtype, dtype2,
                                          (const ace_compile_config_t*)kernel_def->config);
     
+    /* 架构守卫前奏（OPT-C04）：注入设备无关的 ACE_ARCH_* 宏，
+     * 内核源码按中立分层特化，不见厂商架构名 */
+    {
+        char prelude[1024];
+        ace_arch_guards_prelude(ace_arch_tier_for(NULL, d->compute_major, d->compute_minor),
+                                d->warp_size, prelude, sizeof(prelude));
+        size_t plen = strlen(prelude), slen = strlen(cuda_src);
+        char* with_guards = (char*)malloc(plen + slen + 1);
+        if (with_guards) {
+            memcpy(with_guards, prelude, plen);
+            memcpy(with_guards + plen, cuda_src, slen + 1);
+            free(cuda_src);
+            cuda_src = with_guards;
+        }
+    }
+
     /* 可选调试输出：ACE_DEBUG_KERNEL=1 时打印生成的 CUDA 代码 */
     if (cuda_kernel_debug_enabled()) {
         printf("[CUDA] Generated code for %s:\n---\n%s\n---\n", kernel_def->name, cuda_src);

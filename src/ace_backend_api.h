@@ -8,6 +8,7 @@
 #define ACE_BACKEND_API_H
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 #include <ctype.h>
 #include "ace.h"
@@ -120,6 +121,90 @@ static inline int ace_find_entry_func(const ace_src_func_t* funcs, int n, const 
     }
     if (entry) *entry = idx;
     return n;
+}
+
+/* ============================================================================
+ * 设备无关架构守卫（OPT-C04）：规范架构 -> 中立分层映射 + JIT 前奏生成
+ *
+ * ace_arch_tier_for 是框架内部的映射策略单一事实源：各 GPU 后端在 JIT 期
+ * 以目标设备的规范架构标识（ace_device_props_t.arch）与计算能力调用它，
+ * 得到 ace.h 中的 ACE_ARCH_TIER_* 分层，再通过 ace_arch_guards_prelude
+ * 注入守卫宏。内核源码只见分层，不见厂商架构名——设备差异由框架吸收。
+ *
+ * 映射策略（保守可归入：宁可低判让内核走可移植路径，不可高判）：
+ *   sm_<MM>       MM >= 90 -> ADVANCED（Hopper+ 张量核心世代）
+ *                 MM >= 75 -> MODERN（Turing 及以后）
+ *                 其余     -> BASE
+ *   gfx<family>   CDNA 矩阵系列（gfx908/gfx90a/gfx93x/gfx94x/gfx95x）
+ *                 与 RDNA4+（gfx12xx）-> ADVANCED；其余 GPU 架构 -> MODERN
+ *   cpu           -> BASE
+ *   其他 GPU 标识（opencl / vulkan_* 等无法探测架构的通用标识）-> MODERN
+ *   无标识但有计算能力 -> 按 sm_ 规则处理；仍未知 -> UNKNOWN
+ * ============================================================================ */
+static inline int ace_arch_tier_for(const char* arch, int compute_major, int compute_minor) {
+    (void)compute_minor;
+    if (arch && arch[0] != '\0') {
+        if (strncmp(arch, "sm_", 3) == 0) {
+            int cc = 0;
+            const char* p = arch + 3;
+            while (*p >= '0' && *p <= '9') cc = cc * 10 + (*p++ - '0');
+            if (cc <= 0) cc = compute_major > 0 ? compute_major * 10 + compute_minor : 0;
+            if (cc >= 90) return ACE_ARCH_TIER_ADVANCED;
+            if (cc >= 75) return ACE_ARCH_TIER_MODERN;
+            if (cc > 0)  return ACE_ARCH_TIER_BASE;
+            return ACE_ARCH_TIER_UNKNOWN;
+        }
+        if (strncmp(arch, "gfx", 3) == 0) {
+            const char* f = arch + 3;
+            /* CDNA 矩阵系列：gfx908 / gfx90a / gfx93x / gfx94x / gfx95x */
+            if (f[0] == '9' && f[1] == '0' && (f[2] == '8' || f[2] == 'a'))
+                return ACE_ARCH_TIER_ADVANCED;
+            if (f[0] == '9' && f[1] >= '3' && f[1] <= '5')
+                return ACE_ARCH_TIER_ADVANCED;
+            /* RDNA4+：gfx12xx */
+            if (f[0] == '1' && f[1] == '2')
+                return ACE_ARCH_TIER_ADVANCED;
+            return ACE_ARCH_TIER_MODERN;
+        }
+        if (strcmp(arch, "cpu") == 0) return ACE_ARCH_TIER_BASE;
+        /* opencl / vulkan_* 等通用 GPU 标识：无法可靠探测架构，保守给 MODERN */
+        return ACE_ARCH_TIER_MODERN;
+    }
+    if (compute_major > 0) {
+        int cc = compute_major * 10 + compute_minor;
+        if (cc >= 90) return ACE_ARCH_TIER_ADVANCED;
+        if (cc >= 75) return ACE_ARCH_TIER_MODERN;
+        return ACE_ARCH_TIER_BASE;
+    }
+    return ACE_ARCH_TIER_UNKNOWN;
+}
+
+/* 生成守卫宏前奏文本（C/CUDA/HIP/OpenCL/GLSL 通用子集：仅 #define/#ifndef）。
+ * 所有宏带 #ifndef 保护：后端命令行已注入同名 -D 时不冲突。
+ * 分层常量须与 include/ace.h 的 ACE_ARCH_TIER_* 定义保持一致（JIT 源码
+ * 不包含 ace.h，故前奏自带定义）。 */
+static inline void ace_arch_guards_prelude(int tier, int warp_size, char* buf, size_t cap) {
+    snprintf(buf, cap,
+        "/* ACE arch guards (JIT-injected, device-independent; do not edit) */\n"
+        "#ifndef ACE_ARCH_TIER_UNKNOWN\n"
+        "#define ACE_ARCH_TIER_UNKNOWN 0\n"
+        "#define ACE_ARCH_TIER_BASE 1\n"
+        "#define ACE_ARCH_TIER_MODERN 2\n"
+        "#define ACE_ARCH_TIER_ADVANCED 3\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_ARCH_TIER\n"
+        "#define ACE_DEVICE_ARCH_TIER %d\n"
+        "#endif\n"
+        "#ifndef ACE_WAVE_SIZE\n"
+        "#define ACE_WAVE_SIZE %d\n"
+        "#endif\n"
+        "#ifndef ACE_ARCH_IS\n"
+        "#define ACE_ARCH_IS(x) ((ACE_DEVICE_ARCH_TIER == (x)) ? 1 : 0)\n"
+        "#endif\n"
+        "#ifndef ACE_ARCH_AT_LEAST\n"
+        "#define ACE_ARCH_AT_LEAST(x) ((ACE_DEVICE_ARCH_TIER >= (x)) ? 1 : 0)\n"
+        "#endif\n",
+        tier, warp_size > 0 ? warp_size : 1);
 }
 
 /* ============================================================================

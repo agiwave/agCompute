@@ -46,6 +46,23 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
         ace_dtype_t dtype = (ace_dtype_t)kernel_def->dtype;
         ace_dtype_t dtype2 = (ace_dtype_t)kernel_def->dtype2;
         char* translated = ocl_translate_code(d, kernel_def->name, kernel_def->src, dtype, dtype2);
+        if (!translated) return ACE_ERROR_MEM;
+
+        /* 架构守卫前奏（OPT-C04）：注入设备无关的 ACE_ARCH_* 宏，
+         * 内核源码按中立分层特化，不见厂商架构名 */
+        {
+            char prelude[1024];
+            ace_arch_guards_prelude(ace_arch_tier_for(d->arch, 0, 0),
+                                    ocl_effective_warp_size(d), prelude, sizeof(prelude));
+            size_t plen = strlen(prelude), slen = strlen(translated);
+            char* with_guards = (char*)malloc(plen + slen + 1);
+            if (with_guards) {
+                memcpy(with_guards, prelude, plen);
+                memcpy(with_guards + plen, translated, slen + 1);
+                free(translated);
+                translated = with_guards;
+            }
+        }
 
         /* 可选调试输出：ACE_DEBUG_KERNEL=1 时打印生成的 OpenCL 代码 */
         if (ocl_kernel_debug_enabled()) {

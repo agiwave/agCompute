@@ -1576,7 +1576,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     const char* helpers_glsl = glsl_helpers ? glsl_helpers : "";
 
     /* 设备能力编译宏：动态编译时注入实际设备资源上限，供内核按设备特化 */
-    char device_macros[256];
+    char device_macros[768];
     snprintf(device_macros, sizeof(device_macros),
              "#define ACE_DEVICE_MAX_SHARED_MEMORY %u\n"
              "#define ACE_DEVICE_MAX_THREADS %u\n"
@@ -1588,6 +1588,17 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
                         (dev->dev->props.limits.maxComputeWorkGroupSize[0] ?
                          dev->dev->props.limits.maxComputeWorkGroupSize[0] : 1)),
              (unsigned)(dev->dev->subgroup_size ? dev->dev->subgroup_size : 0));
+    /* 架构守卫前奏（OPT-C04）：设备无关 ACE_ARCH_* 宏，按中立分层特化。
+     * Vulkan 不暴露微架构型号：CPU 类设备（llvmpipe 等）-> "cpu"，
+     * GPU 类设备按通用标识保守分层 */
+    {
+        char guards[1024];
+        const char* vk_arch =
+            (dev->dev->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ? "cpu" : "vulkan";
+        ace_arch_guards_prelude(ace_arch_tier_for(vk_arch, 0, 0),
+                                dev->dev->subgroup_size, guards, sizeof(guards));
+        strncat(device_macros, guards, sizeof(device_macros) - strlen(device_macros) - 1);
+    }
 
     const char* sg_reduce = (dtype == ACE_DTYPE_FLOAT32 || dtype == ACE_DTYPE_INT32)
                                 ? VK_SUBGROUP_REDUCE : VK_SUBGROUP_REDUCE_FALLBACK;

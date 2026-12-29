@@ -111,6 +111,17 @@ ace_error_t ocl_device_get(int idx, void** dev) {
     clGetDeviceInfo(d->device, CL_DEVICE_NAME, sizeof(d->name), d->name, NULL);
     clGetDeviceInfo(d->device, CL_DEVICE_VENDOR, sizeof(d->vendor), d->vendor, NULL);
 
+    /* 规范架构标识（OPT-C04）：OpenCL 标准 API 不暴露微架构型号，
+     * 按设备类型给出框架通用标识：CPU 设备 -> "cpu"，GPU 设备 -> "opencl" */
+    {
+        cl_device_type dt = 0;
+        if (clGetDeviceInfo(d->device, CL_DEVICE_TYPE, sizeof(dt), &dt, NULL) == CL_SUCCESS &&
+            (dt & CL_DEVICE_TYPE_CPU))
+            strcpy(d->arch, "cpu");
+        else
+            strcpy(d->arch, "opencl");
+    }
+
     cl_ulong mem;
     clGetDeviceInfo(d->device, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(mem), &mem, NULL);
     d->total_mem = mem;
@@ -228,7 +239,7 @@ ace_error_t ocl_device_props(void* dev, void* props) {
     p->type = (ace_device_type_t)ACE_BACKEND_DEVICE_OPENCL;
     strncpy(p->name, d->name, sizeof(p->name) - 1);
     strncpy(p->vendor, d->vendor[0] ? d->vendor : "OpenCL", sizeof(p->vendor) - 1);
-    strcpy(p->arch, "opencl");
+    strcpy(p->arch, d->arch);
     p->total_memory = d->total_mem;
     p->max_threads = d->max_threads;
     p->compute_units = d->compute_units;

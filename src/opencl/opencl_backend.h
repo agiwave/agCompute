@@ -62,6 +62,7 @@ typedef struct {
     cl_command_queue queue;
     char name[256];
     char vendor[128];
+    char arch[16];            /* 规范架构标识（"opencl"/"cpu"，OPT-C04 分层输入） */
     size_t total_mem;
     int compute_units;
     int max_threads;

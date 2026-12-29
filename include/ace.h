@@ -375,6 +375,37 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 #endif
 
 /* ============================================================================
+ * 设备无关架构守卫（OPT-C04：JIT 期架构特化）
+ * ============================================================================
+ * 框架把目标设备的规范架构（props.arch / 计算能力）映射为统一的中立分层，
+ * GPU 后端在 JIT 翻译内核源码时注入 ACE_DEVICE_ARCH_TIER 及下列守卫宏：
+ *     ACE_ARCH_IS(x)        —— 目标设备分层恰为 x
+ *     ACE_ARCH_AT_LEAST(x)  —— 目标设备分层不低于 x
+ *     ACE_WAVE_SIZE         —— 设备 wave/子组宽度（同 ACE_DEVICE_WARP_SIZE）
+ * 内核源码只允许按分层选路，不得出现厂商架构名（__CUDA_ARCH__、gfxXXX 等），
+ * 同一份源码在五个后端获得正确特化；新增设备只需更新框架内部映射表
+ * （ace_backend_api.h 的 ace_arch_tier_for），内核零改动。
+ * CPU 后端为静态编译：默认 BASE 分层、wave=1（与 ace::cpu::k_wave_size() 一致）。 */
+#define ACE_ARCH_TIER_UNKNOWN  0  /* 未能识别（不特化，走可移植路径） */
+#define ACE_ARCH_TIER_BASE     1  /* 基线算力：无专用矩阵硬件（CPU / 老代 GPU） */
+#define ACE_ARCH_TIER_MODERN   2  /* 现代 GPU：硬件 FP16 / 宽子组等主流能力 */
+#define ACE_ARCH_TIER_ADVANCED 3  /* 先进 GPU：张量核心 / 矩阵加速指令 */
+
+#ifndef ACE_DEVICE_ARCH_TIER
+#define ACE_DEVICE_ARCH_TIER ACE_ARCH_TIER_BASE
+#endif
+/* 三元式而非裸比较：GLSL 中比较结果是 bool，不能隐式赋给 int */
+#ifndef ACE_ARCH_IS
+#define ACE_ARCH_IS(x) ((ACE_DEVICE_ARCH_TIER == (x)) ? 1 : 0)
+#endif
+#ifndef ACE_ARCH_AT_LEAST
+#define ACE_ARCH_AT_LEAST(x) ((ACE_DEVICE_ARCH_TIER >= (x)) ? 1 : 0)
+#endif
+#ifndef ACE_WAVE_SIZE
+#define ACE_WAVE_SIZE ACE_DEVICE_WARP_SIZE
+#endif
+
+/* ============================================================================
  * 可移植循环展开注解
  * ============================================================================
  * ACE_LOOP_UNROLL / ACE_LOOP_UNROLL_N(n) 放在 for/while 语句之前，提示后端

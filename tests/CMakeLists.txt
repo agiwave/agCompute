@@ -38,6 +38,7 @@ set_source_files_properties(
     test_gateway.c
     test_runtime.c
     test_profile.c
+    test_arch_guards.c
     test_native_interop.c
     bench_qwen4.c
     bench_vec_gemv.c
@@ -192,6 +193,17 @@ else()
 endif()
 add_test(NAME Runtime_Test COMMAND test_runtime)
 set_tests_properties(Runtime_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+
+# OPT-C04: JIT-injected device-independent arch guard macros (ACE_ARCH_IS /
+# ACE_ARCH_AT_LEAST / ACE_WAVE_SIZE) must match the framework mapping table.
+add_executable(test_arch_guards test_arch_guards.c)
+if(WIN32)
+    target_link_libraries(test_arch_guards PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_arch_guards PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Arch_Guards_Test COMMAND test_arch_guards)
+set_tests_properties(Arch_Guards_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
 
 # Kernel profiling callback contract test: host-side immediate records,
 # device-side async timing (graceful degradation), callback disable.

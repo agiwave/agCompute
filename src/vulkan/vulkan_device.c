@@ -351,10 +351,15 @@ ace_error_t vk_device_props(void* dev, void* props) {
     p->type = (ace_device_type_t)ACE_BACKEND_DEVICE_VULKAN;
     strncpy(p->name, d->dev->props.deviceName, sizeof(p->name) - 1);
     strncpy(p->vendor, vk_vendor_name(d->dev->props.vendorID), sizeof(p->vendor) - 1);
-    /* Vulkan 无厂商架构名，arch 用驱动报告的 Vulkan 版本表达实现代次 */
-    snprintf(p->arch, sizeof(p->arch), "vulkan_%d_%d",
-             VK_VERSION_MAJOR(d->dev->props.apiVersion),
-             VK_VERSION_MINOR(d->dev->props.apiVersion));
+    /* Vulkan 无厂商架构名：CPU 类设备（llvmpipe 等软件光栅化）报 "cpu"；
+     * GPU 类设备用驱动报告的 Vulkan 版本表达实现代次 */
+    if (d->dev->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        strcpy(p->arch, "cpu");
+    } else {
+        snprintf(p->arch, sizeof(p->arch), "vulkan_%d_%d",
+                 VK_VERSION_MAJOR(d->dev->props.apiVersion),
+                 VK_VERSION_MINOR(d->dev->props.apiVersion));
+    }
     p->total_memory = d->dev->mem_props.memoryHeaps[0].size;
     p->max_threads = d->dev->props.limits.maxComputeWorkGroupSize[0];
     /* 使用 maxComputeWorkGroupInvocations 估算 compute units */
