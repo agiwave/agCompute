@@ -73,6 +73,14 @@ static int test_device_enumeration(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(ace_device_get((ace_device_type_t)999, 0, &invalid) != ACE_OK);
     ACE_TEST_CHECK(invalid == NULL);
 
+    invalid = (ace_device_t)(uintptr_t)0x1;
+    ACE_TEST_CHECK(ace_device_get(ACE_DEVICE_ALL, -1, &invalid) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(invalid == NULL);
+
+    invalid = (ace_device_t)(uintptr_t)0x1;
+    ACE_TEST_CHECK(ace_device_get(ACE_DEVICE_CPU, -1, &invalid) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(invalid == NULL);
+
     ACE_TEST_CHECK(ace_device_get(ACE_DEVICE_CPU, 0, NULL) == ACE_ERROR_INVALID);
     ACE_TEST_CHECK(ace_device_count(ACE_DEVICE_CPU, NULL) == ACE_ERROR_INVALID);
 

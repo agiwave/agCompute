@@ -39,7 +39,7 @@ ace_error_t ace_device_count(ace_device_type_t type, int* count) {
 ace_error_t ace_device_get(ace_device_type_t type, int idx, ace_device_t* dev) {
     if (!dev) return ACE_ERROR_INVALID;
     *dev = NULL;
-    if ((int)type < 0 || (int)type >= ACE_DEVICE_COUNT)
+    if (idx < 0 || (int)type < 0 || (int)type >= ACE_DEVICE_COUNT)
         return ACE_ERROR_INVALID;
     engine_auto_init();
 
