@@ -8,9 +8,9 @@
  *   1. 各后端上块级内核（ACE_SHARED + BARRIER）的结果与推导出的
  *      grid/block 一致，数值语义不因 block 变化而漂移；
  *   2. 非块级内核维持默认 256 线程块，不改变既有行为；
- *   3. 无硬件 subgroup 的软件 SIMT 设备上，块级内核的团队规模被
- *      自动收敛到硬件并发附近（避免 256 线程屏障风暴），且不超出
- *      常见 32/64 线程块级归约的安全区间。
+ *   3. CPU 软件 SIMT 设备上，块级内核的 OpenMP 团队规模被自动收敛到
+ *      约一半硬件并发（避免超订阅屏障风暴）；其它无 subgroup 上报的
+ *      设备保持 32 线程块。
  */
 #include <math.h>
 #include <stdio.h>
@@ -68,7 +68,8 @@ static int test_auto_geometry(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
 
     const int n = 1000;
-    size_t max_blocks = (size_t)(n + 31) / 32;
+    /* CPU 软件 SIMT 自动 block 最小可为 4，按最小块预留输出缓冲 */
+    size_t max_blocks = (size_t)(n + 3) / 4;
     float* hout = (float*)calloc(max_blocks, sizeof(float));
     ACE_TEST_CHECK(hout != NULL);
     ace_buffer_t bout = NULL;
@@ -87,17 +88,19 @@ static int test_auto_geometry(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(g_probe.block >= 1 && g_probe.block <= 256);
     ACE_TEST_CHECK(g_probe.grid == ((size_t)n + g_probe.block - 1) / g_probe.block);
 
-    /* 软件 SIMT 设备（warp_size<=1，如 CPU）：块级内核自动收敛团队规模，
-     * 落在 [32,64] 且不超过 4×compute_units 向上取 2 的幂。 */
-    if (p.warp_size <= 1 && p.compute_units > 0) {
-        size_t expected = 16;
-        size_t target = (size_t)p.compute_units * 4;
-        while (expected < target && expected < 64) expected <<= 1;
-        if (expected < 32) expected = 32;
+    /* CPU 软件 SIMT：块级内核团队规模 = 约一半硬件并发的 2 的幂，[4,64]。
+     * 其它无 subgroup 上报的设备：32；有硬件 subgroup 的设备：256。 */
+    if (p.type == ACE_DEVICE_CPU && p.compute_units > 0) {
+        size_t expected = 4;
+        while (expected < 64 && expected * 2 < (size_t)p.compute_units) expected <<= 1;
         if (p.max_threads > 0 && expected > p.max_threads) expected = p.max_threads;
         ACE_TEST_CHECK_MSG(g_probe.block == expected,
-                           "software-SIMT auto block=%zu, expected=%zu",
+                           "CPU software-SIMT auto block=%zu, expected=%zu",
                            g_probe.block, expected);
+    } else if (p.warp_size <= 1) {
+        ACE_TEST_CHECK_MSG(g_probe.block == 32,
+                           "no-subgroup auto block=%zu, expected=32",
+                           g_probe.block);
     } else {
         ACE_TEST_CHECK_MSG(g_probe.block == 256,
                            "hardware-subgroup auto block=%zu, expected=256",

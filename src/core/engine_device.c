@@ -139,31 +139,34 @@ int ace_kernel_needs_block(ace_kernel_t kernel) {
     return tmpl->needs_block;
 }
 
-/* 设备无关的默认 1D 启动几何（OPT-O02/B16，内部机制）。
+/* 设备无关的默认 1D 启动几何（OPT-O10/B16，内部机制）。
  *
  * 策略只依赖通用 ace_device_props_t，不出现厂商/后端名称：
  *  - 有硬件 subgroup（warp_size > 1）的 GPU：保持 256 线程块，避免
  *    改变既有 warp 级归约/占用率行为；
- *  - 无跨线程 shuffle 的软件 SIMT 设备（warp_size <= 1，如 CPU）：
- *    块级屏障要求全部 BSIZE 逻辑线程同时在场，OpenMP team 规模 = BSIZE。
- *    固定 256 线程在少量核心上造成严重的屏障风暴（实测 8 核 CPU 上
- *    256 线程块比 32 线程块慢约 1.8x）。按 compute_units 推导 team 上限
- *    （4×compute_units，2 的幂，夹在 [32,64]），既保证常见 32/64 线程
- *    块级归约模式语义不变，又把同时参与屏障的线程数控制在硬件并发附近。
+ *  - CPU 软件 SIMT 的块级内核：块级屏障要求全部 BSIZE 逻辑线程同时在场，
+ *    CPU 后端 OpenMP team 规模 = BSIZE，且每个 block 结束后有一次全队屏障。
+ *    若 team 超过硬件并发，超订阅会显著放大屏障风暴（实测 8 核 CPU 上
+ *    block=4/8/16/32/64/128/256 分别约 330/401/478/556/641/715/805 ms/launch）。
+ *    因此按 compute_units 推导 team 规模为「约一半硬件并发」的 2 的幂，
+ *    夹在 [4,64]，既保留足够并行度又避免超订阅；
+ *  - 其它无 subgroup 上报的设备（warp_size <= 1，如某些 GPU 的 OpenCL ICD）
+ *    只是缺少跨线程 shuffle 查询，并非软件 SIMT，保持 32 线程块（实测
+ *    GTX 960M OpenCL 上 block=32 比 256 快约 2.1x）；
  *  - 最终夹在设备 max_threads 之内；调用者仍可通过 ace_launch_config_t
  *    显式指定任意 block（显式配置始终优先）。 */
 ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t kernel, size_t n) {
     size_t block = 256;
     ace_device_props_t p;
     int has_props = dev && (ace_device_props(dev, &p) == ACE_OK);
+    int needs_block = has_props && ace_kernel_needs_block(kernel);
 
-    if (has_props && p.warp_size <= 1 && p.compute_units > 0 &&
-        ace_kernel_needs_block(kernel)) {
-        size_t target = (size_t)p.compute_units * 4;
-        size_t b = 16;
-        while (b < target && b < 64) b <<= 1;
-        if (b < 32) b = 32;
+    if (has_props && needs_block && p.type == ACE_DEVICE_CPU && p.compute_units > 0) {
+        size_t b = 4;
+        while (b < 64 && b * 2 < (size_t)p.compute_units) b <<= 1;
         block = b;
+    } else if (has_props && needs_block && p.warp_size <= 1) {
+        block = 32;
     }
     if (has_props && p.max_threads > 0 && block > p.max_threads)
         block = p.max_threads;
