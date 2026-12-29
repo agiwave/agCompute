@@ -146,15 +146,19 @@ software-SIMT devices with block-level kernels converge to a power-of-two `[4,64
 hardware concurrency, avoiding the 256-thread block barrier storm on 8-core CPUs. Latest
 `bench_launch_geometry` A/B (auto vs explicit `block=256`):
 
+With the lightweight CPU block barrier (OPT-B18, §3.4), the latest `bench_launch_geometry` A/B is:
+
 | Device | auto (ms/launch) | fixed 256 (ms/launch) | Speedup |
 |---|---:|---:|---:|
-| CPU | **312.858** | 840.519 | **2.69×** |
+| CPU | **4.6–5.1** | 43–47 | **~9×** |
 | CUDA (GTX 960M) | **0.048** | 0.047 | ~1.0× |
 | OpenCL (NVIDIA ICD) | fluctuates | fluctuates | 0.80–1.13× |
 | Vulkan (GTX 960M) | **0.288** | 0.321 | 1.11× |
 
-`test_launch_geometry` verifies numerical correctness of block-level kernels and the expected auto
-block range on software-SIMT devices, while non-block kernels keep `block=256`.
+(Before OPT-B18 the same CPU A/B was 312.858 vs 840.519 ms/launch, 2.69×; before OPT-O10 the
+original fixed-256 baseline was 630.747 ms/launch. `test_launch_geometry` verifies numerical
+correctness of block-level kernels and the expected auto block range on software-SIMT devices,
+while non-block kernels keep `block=256`.)
 
 **Portable async global→shared copy (OPT-M08, commit `1f1de65`)** — `ACE_ASYNC_COPY_BEGIN/COPY/
 COMMIT/WAIT` in `include/ace.h` uses array base + element offsets (no C pointer arithmetic, so the
@@ -200,6 +204,26 @@ Windows before/after (batch-32 async + single `ace_stream_sync`, µs/call):
 |---|---:|---:|---:|
 | Vulkan (GTX 960M) | 201.44 | **5.02** | **40×** |
 | Vulkan (Intel HD 530) | 204.00 | **13.23** | **15×** |
+
+### 3.4 Lightweight CPU Block Barrier (OPT-B18)
+
+`BARRIER()` and the inter-block synchronization in `src/cpu/cpu_dispatch.c` previously used
+`#pragma omp barrier`. Profiling on this Windows MinGW/libgomp build showed the OpenMP barrier
+itself costs **79.9 / 153.6 / 312.0 µs** for 2 / 4 / 8 threads, dominating CPU block-level launches.
+OPT-B18 (commits `5b22971`, `da935db`, fully internal to the CPU backend) replaces it with a
+cache-line-separated, `seq_cst` generation barrier plus adaptive spin (4096 pure spins before
+`SwitchToThread()`/`sched_yield()`), with a thread-private barrier context so concurrent launches
+cannot interfere and oversubscription remains safe:
+
+| Threads | `#pragma omp barrier` | Adaptive generation barrier | Speedup |
+|---|---:|---:|---:|
+| 2 | 79.9 µs | 0.10–0.20 µs | ~400–800× |
+| 4 | 153.6 µs | 0.28–0.34 µs | ~450–550× |
+| 8 | 312.0 µs | 0.78–0.79 µs | ~400× |
+
+End-to-end CPU block-level kernel (2048 elements, `block=4`, 512 blocks × 3 barriers):
+**327 → 1.5–1.7 ms/launch (~200×)**. Full `ctest` wall time dropped from 153.7 s to 108.9 s,
+with `Qwen4_Kernel_Test` from 69.7 s to 28.7 s. Callers and `ACE_KERNEL` sources are unchanged.
 
 ---
 

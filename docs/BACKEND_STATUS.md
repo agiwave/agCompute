@@ -249,7 +249,7 @@ reusing host staging buffers, removing `getenv` and repeated scans from the gate
 device capability bitmask discovery (OPT-T04), JIT-injected arch guard macros (OPT-C04), CPU ISA-tiered dispatch (OPT-T09),
 internal launch-geometry auto-tuning (OPT-O10 / partial OPT-B16), portable async global→shared copy (OPT-M08),
 internal device buffer reuse pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
-and the optional kernel profiling callback `ace_kernel_profile_set`.
+lightweight CPU block barrier (OPT-B18), and the optional kernel profiling callback `ace_kernel_profile_set`.
 
 > The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel HD Graphics 530 + NVIDIA GeForce GTX 960M) and with `libvulkan-dev` + `libshaderc-dev` (Linux, verified on Intel ARL / AMD RADV VEGA20 / NVIDIA A3000 / llvmpipe); non-conformant Mesa Dozen D3D12 bridge ICDs (`conformanceVersion=0`, `VK_DRIVER_ID_MESA_DOZEN`) are filtered internally in `src/vulkan/vulkan_device.c`. Full `ctest` passes 22/22 (Linux, 2026-12-30) and 25/25 (Windows, 2026-12-30).
 

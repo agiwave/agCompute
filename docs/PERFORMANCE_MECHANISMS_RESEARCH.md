@@ -59,23 +59,24 @@ protocol in §6.
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 43 | 39.1% |
-| `PARTIAL` | 20 | 18.2% |
-| `NOT IMPLEMENTED` | 19 | 17.3% |
+| `IMPLEMENTED` | 44 | 39.6% |
+| `PARTIAL` | 20 | 18.0% |
+| `NOT IMPLEMENTED` | 19 | 17.1% |
 | `DEFERRED` | 2 | 1.8% |
-| `OUT OF SCOPE` | 25 | 22.7% |
+| `OUT OF SCOPE` | 25 | 22.5% |
 | `VALIDATION PENDING` | 1 | 0.9% |
-| **Total tracked techniques** | **110** | 100% |
+| **Total tracked techniques** | **111** | 100% |
 
-> Updated 2026-12-30: C04, T04, O03, M04, M05, T09, O10, M08, B02, M09, O11 promoted
+> Updated 2026-12-30: C04, T04, O03, M04, M05, T09, O10, M08, B02, M09, O11, B18 promoted
 > `PARTIAL`/`NOT IMPLEMENTED` → `IMPLEMENTED` (commits `9c46f17`, `fd2cd48`, `c3cf6a6`, `bb6ddad`,
-> `8776862`, `1f1de65`, `66ae1f6`, `29b6e70`, `8efd5ee`); O06 benchmark landed
+> `8776862`, `1f1de65`, `66ae1f6`, `29b6e70`, `8efd5ee`, `5b22971`, `da935db`); O06 benchmark landed
 > (`8a7da70`, CUDA/OpenCL batch-mode ≤2 µs/call; see §6.2).
 > Local Windows regression added `d37474e` (CUDA/OpenCL build + FP16 emulation consistency),
 > `24e0637` (Vulkan non-conformant D3D12 bridge ICD filtering); internal launch geometry
 > auto-tuning (OPT-O10 + partial OPT-B16), portable async copy (OPT-M08), double-buffered pipeline
-> (OPT-B02), internal buffer pool (OPT-M09) and Vulkan descriptor cache + stream batching (OPT-O11)
-> are all internal to the framework; `ctest` 25/25 on CPU / CUDA / OpenCL / Vulkan ×2.
+> (OPT-B02), internal buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11)
+> and the lightweight CPU block barrier (OPT-B18) are all internal to the framework; `ctest` 25/25
+> on CPU / CUDA / OpenCL / Vulkan ×2.
 
 ### 2.2 Distribution by layer
 
@@ -90,8 +91,8 @@ protocol in §6.
 | S | Runtime scheduling, residency & multi-device | 10 | 5 | 2 | 1 | 0 | 2 | 0 |
 | A | Calibration, profiling & A/B methodology | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
-| B | Backend infrastructure & runtime knobs | 17 | 9 | 4 | 3 | 1 | 0 | 0 |
-| **Total** | | **110** | **43** | **20** | **19** | **2** | **25** | **1** |
+| B | Backend infrastructure & runtime knobs | 18 | 10 | 4 | 3 | 1 | 0 | 0 |
+| **Total** | | **111** | **44** | **20** | **19** | **2** | **25** | **1** |
 
 ### 2.3 Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
@@ -134,7 +135,7 @@ protocol in §6.
 | OPT-O07 | Kernel-argument value caching | Strata: `HIP_FORCE_DEV_KERNARG=1` | OpenCL scalar-arg value cache (pointer args excluded); no CUDA/HIP kernarg pooling knob | PARTIAL | P0 | Extend argument caching where safe; measure per-call host overhead before/after |
 | OPT-O08 | Synchronous launch narrowed to default stream | Strata: sync launch tax analysis | CUDA/HIP sync path uses `cu/hipStreamSynchronize` on default stream only; `cuCtxSynchronize` removed | IMPLEMENTED | - | `bench_backends` launch_sync column; no cross-stream stalls |
 | OPT-O09 | Codegen fragility guard against loop-shape rewrites | Strata: `native_mmvq.cu:3991` loop shape alone 10.1 µs/439 GB/s vs 45.8 µs/97 GB/s (4.5×) | No ISA/timing gate for JIT template refactors | VALIDATION PENDING | P1 / G3 | Add `bench_codegen_parity` with ISA/timing regression gate before merging JIT template changes |
-| OPT-O10 | Internal launch-geometry auto-tuning in the invoke path (no caller device branching) | Vol I §5.2; CPU 8-core block barrier storm at `block=256` | `ace_device_auto_launch_1d()` in `src/core/engine_device.c` + `ace_kernel_needs_block()` cached per template: GPU keeps 256; software-SIMT block kernels converge to power-of-two `[4,64]` at ~half `compute_units`; explicit `ace_launch_config_t` always wins | IMPLEMENTED | P0 / G3 | `test_launch_geometry` + `bench_launch_geometry` A/B: CPU auto 312.9 vs fixed256 840.5 ms/launch (2.69×), CUDA 0.048 vs 0.047, Vulkan 0.288 vs 0.321 (1.11×) |
+| OPT-O10 | Internal launch-geometry auto-tuning in the invoke path (no caller device branching) | Vol I §5.2; CPU 8-core block barrier storm at `block=256` | `ace_device_auto_launch_1d()` in `src/core/engine_device.c` + `ace_kernel_needs_block()` cached per template: GPU keeps 256; software-SIMT block kernels converge to power-of-two `[4,64]` at ~half `compute_units`; explicit `ace_launch_config_t` always wins | IMPLEMENTED | P0 / G3 | `test_launch_geometry` + `bench_launch_geometry` A/B: CPU auto 4.6–5.1 vs fixed256 43–47 ms/launch (~9× with OPT-B18; 2.69× before B18), CUDA 0.048 vs 0.047, Vulkan 0.288 vs 0.321 (1.11×) |
 | OPT-O11 | Backend-internal descriptor caching + stream batching to cut the launch floor | Windows Vulkan `bench_launch_floor`: ~201–204 µs/call async from per-launch command buffer submit + `vkUpdateDescriptorSets` | `vk_cached_kernel_t.last_buffers/desc_valid` + `vk_stream_flush`/`vk_stream_sync` in `src/vulkan/vulkan_kernel.c` & `vulkan_runtime_ext.c`: update descriptors only when `VkBuffer` bindings change, accumulate up to 32 dispatches per `vkQueueSubmit`; flush+wait before descriptor mutation or pipeline rebuild; caller API unchanged | IMPLEMENTED | P0 | `bench_launch_floor` Windows: Vulkan async 201.44→5.02 µs/call (GTX 960M, 40×), 204.00→13.23 µs/call (Intel HD 530, 15×); full `ctest` 25/25 |
 
 ### Group M — Memory Hierarchy, Layout and Async Pipeline
@@ -268,8 +269,9 @@ in groups C–A.
 | OPT-B13 | OpenCL subgroup opt-in (`ACE_OCL_SUBGROUPS=1`) | Vol I §5.6; `cl_khr_subgroups` on some Intel parts misbehaves | Opt-in env var; default `warp_size=1` fallback; `k_subgroup_reduce_*` helpers | PARTIAL | P2 / G8 | Align detected subgroup size with `ACE_DEVICE_WARP_SIZE`; expand conformance tests |
 | OPT-B14 | Metal backend: unified memory, `MTLHeap`/`MTLResidencySet`, Metal 4 Tensor API, MPS | Vol I §4.4, §5.7; Strata `MAC.md`, `mma.metal` | `ACE_DEVICE_METAL` reserved with count = 0; no backend | DEFERRED | P2 / G8/G12 | Implement Metal backend + capability version guards; no Apple hardware locally |
 | OPT-B15 | CPU persistent OpenMP team + fixed-2-barrier block reduce/scan | Vol I §5.2; ROADMAP v1.2.3/v1.2.4 | `src/core/engine_cpu.c`, `engine_primitives.c`: 996 ms/iter → 377 ms/iter on `bench_vec_gemv CPU 64` | IMPLEMENTED | - | `ctest` 17/17 on `build-cpu`; `test_portability.c` |
-| OPT-B16 | CPU grid-parallel scheduling without inter-block barriers | Vol I §5.2, ROADMAP next phase | `ace_device_auto_launch_1d()` converges block-level kernels to power-of-two `[4,64]` at ~half `compute_units` on software-SIMT devices, cutting CPU barrier storms without caller branching; CPU backend still has a generic end-of-block barrier and no schedule selection | PARTIAL | P1 | `test_launch_geometry` + `bench_launch_geometry` (2.69× CPU speedup: 312.9 vs 840.5 ms/launch); row/grid-parallel schedule where one logical thread owns one independent reduction output remains |
+| OPT-B16 | CPU grid-parallel scheduling without inter-block barriers | Vol I §5.2, ROADMAP next phase | `ace_device_auto_launch_1d()` converges block-level kernels to power-of-two `[4,64]` at ~half `compute_units` on software-SIMT devices, cutting CPU barrier storms without caller branching; CPU backend still has a generic end-of-block barrier and no schedule selection | PARTIAL | P1 | `test_launch_geometry` + `bench_launch_geometry` (~9× CPU speedup with OPT-B18: 4.6–5.1 vs 43–47 ms/launch); row/grid-parallel schedule where one logical thread owns one independent reduction output remains |
 | OPT-B17 | CPU `#pragma omp simd` / explicit vector inner loops | Vol I §5.2 | Generated C++ kernels rely on compiler `-O3` only; no SIMD pragma injection | NOT IMPLEMENTED | P1 / G9 | T09/T10 acceptance |
+| OPT-B18 | Lightweight CPU block barrier replacing libgomp `#pragma omp barrier` | Windows MinGW/libgomp barrier 79.9/153.6/312.0 µs for 2/4/8 threads | `src/cpu/cpu_dispatch.c` + `cpu_backend.c`: cache-line-separated seq_cst generation barrier, adaptive spin (4096 spins then OS yield), thread-private barrier context (`BARRIER()` and inter-block sync both use it); caller API and kernel source unchanged | IMPLEMENTED | P0 / G3 | Micro-benchmark 4-thread barrier 153.6→0.28–0.34 µs (~450×); end-to-end CPU block kernel 327→1.5–1.7 ms/launch (~200×); `ctest` 25/25, wall time 153.7→108.9 s |
 
 ---
 
@@ -350,6 +352,7 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-30 | OPT-O10 / OPT-B16 | `IMPLEMENTED` (refined) | CPU software-SIMT block team size refined from `[32,64]`/`4×compute_units` to power-of-two `[4,64]` at ~half hardware concurrency; CPU A/B improves 1.41× → 2.69×; `test_launch_geometry` + `bench_launch_geometry` 25/25 | `12cd194` |
 | 2026-12-30 | OPT-M09 | `NOT IMPLEMENTED` → `IMPLEMENTED` | Core-internal best-fit device buffer reuse pool (no public API, `ACE_BUFFER_POOL=0` A/B); `test_buffer_pool` + `bench_buffer_pool` PASS on 5 devices; CUDA/Vulkan repeated alloc/free ~500–600 µs → ~0.1–0.2 µs | `29b6e70` |
 | 2026-12-30 | OPT-O11 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Vulkan descriptor-set value caching + up to 32 dispatches per stream batch, with flush+wait before descriptor mutation or pipeline rebuild; `bench_launch_floor` async 201→5.02 µs/call (GTX 960M) and 204→13.23 µs/call (Intel HD 530); `ctest` 25/25 | `8efd5ee` |
+| 2026-12-30 | OPT-B18 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Lightweight CPU generation barrier with adaptive spin and thread-private context replaces libgomp `#pragma omp barrier` in blocked dispatch and `BARRIER()`; 4-thread barrier 153.6→0.34 µs, CPU block kernel 327→1.6 ms/launch; `ctest` 25/25 | `5b22971`, `da935db` |
 
 ---
 
