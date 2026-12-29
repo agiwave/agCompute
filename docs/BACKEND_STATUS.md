@@ -33,7 +33,7 @@
 | `k_wave_size` / `k_shuffle*` / `k_ballot` | Native warp | Native wavefront | Native with subgroups, otherwise single-lane fallback | Native subgroup (measured 32/64/8) | Single lane |
 | `k_reduce_sum/max/min`, `k_prefix_scan` | Shuffle fast path (`wave>=32` and divisible) | Same as CUDA | Native subgroup fast path; tree fallback | Tree | Tree |
 | `k_dot4_i8(a,b,c)` | `__dp4a` (sm_61+), scalar on older architectures | `sdot4` on selected gfx architectures, scalar otherwise | Scalar expansion | GLSL scalar expansion | Scalar (`ace_core` API) |
-| `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` bit conversion | Same as CUDA | `ushort`/`as_float`/`as_uint` | GLSL bit operations | `ace_core` API (RNE) |
+| `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` bit conversion | Same as CUDA | `ushort`/`as_float`/`as_uint` | GLSL bit operations | Header-inline bit conversion (`ace_detail_*`, shared with exported API) |
 | `k_f32_to_u32_bits` / `k_u32_to_f32_bits` | `__float_as_uint` / `__uint_as_float` | Same as CUDA | `as_uint` / `as_float` | `floatBitsToUint` / `uintBitsToFloat` | Header inline (`std::bit_cast`) |
 | `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | `ace_core` API / direct load / no-op |
 | `k_threadfence` / `k_threadfence_system` | `__threadfence` / `__threadfence_system` | Same as CUDA | `mem_fence(CLK_GLOBAL_MEM_FENCE)` (both levels identical) | `memoryBarrier()` (both levels identical) | `ace_core` API (sequentially consistent barrier, both levels identical) |

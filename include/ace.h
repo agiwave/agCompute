@@ -58,6 +58,7 @@ extern "C" {
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 /* ============================================================================
  * 版本信息
@@ -258,6 +259,72 @@ typedef uint16_t ace_bfloat16_t;
 
 ACE_API ace_bfloat16_t ace_float_to_bfloat16(float f);
 ACE_API float ace_bfloat16_to_float(ace_bfloat16_t h);
+
+/* 内联位转换实现（C/C++ 通用）：导出 API 与 ace::fp16/bf16 运算符共用同一份
+ * 算法，CPU 内核逐元素转换不再跨界调用导出函数。语义与设备侧原语逐位一致。 */
+static inline float ace_detail_f16_to_f32(uint16_t h) {
+    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1Fu;
+    uint32_t man = h & 0x3FFu;
+    uint32_t u;
+    if (exp == 0u) {
+        if (man == 0u) u = sign;
+        else {
+            float v = (float)man * 5.9604644775390625e-8f; /* 2^-24 */
+            return sign ? -v : v;
+        }
+    } else if (exp == 31u) {
+        u = sign | (man ? 0x7FC00000u : 0x7F800000u) | (man << 13);
+    } else {
+        u = sign | ((exp + 112u) << 23) | (man << 13);
+    }
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static inline uint16_t ace_detail_f32_to_f16(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof(u));
+    uint32_t sign = (u >> 16) & 0x8000u;
+    uint32_t absu = u & 0x7FFFFFFFu;
+    if (absu >= 0x7F800000u)
+        return (uint16_t)(sign | (absu > 0x7F800000u ? 0x7E00u : 0x7C00u));
+    if (absu < 0x38800000u) {
+        if (absu < 0x33000000u) return (uint16_t)sign;
+        uint32_t e = absu >> 23;
+        uint32_t mant = (absu & 0x7FFFFFu) | 0x800000u;
+        uint32_t shift = 126u - e;
+        uint32_t k = mant >> shift;
+        uint32_t rem = mant & ((1u << shift) - 1u);
+        uint32_t hval = 1u << (shift - 1u);
+        if (rem > hval || (rem == hval && (k & 1u))) k++;
+        return (uint16_t)(sign | k);
+    }
+    uint32_t exp = (absu >> 23) - 112u;
+    uint32_t mant = absu & 0x7FFFFFu;
+    uint32_t m = mant >> 13;
+    uint32_t rem = mant & 0x1FFFu;
+    if (rem > 0x1000u || (rem == 0x1000u && (m & 1u))) m++;
+    if (m >= 1024u) { m = 0u; exp++; }
+    if (exp >= 31u) return (uint16_t)(sign | 0x7C00u);
+    return (uint16_t)(sign | (exp << 10) | m);
+}
+
+static inline float ace_detail_bf16_to_f32(uint16_t h) {
+    uint32_t u = ((uint32_t)h) << 16;
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static inline uint16_t ace_detail_f32_to_bf16(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof(u));
+    if ((u & 0x7FFFFFFFu) > 0x7F800000u)
+        return (uint16_t)((u >> 16) | 0x40u);
+    return (uint16_t)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
+}
 
 /* ============================================================================
  * 设备属性
@@ -1406,18 +1473,18 @@ namespace ace {
 struct fp16 {
     uint16_t bits;
     fp16() : bits(0) {}
-    fp16(float f) : bits(ace_float_to_float16(f)) {}
-    explicit operator float() const { return ace_float16_to_float(bits); }
-    explicit operator double() const { return (double)ace_float16_to_float(bits); }
-    fp16 operator+(fp16 o) const { return fp16(ace_float16_to_float(bits) + ace_float16_to_float(o.bits)); }
-    fp16 operator-(fp16 o) const { return fp16(ace_float16_to_float(bits) - ace_float16_to_float(o.bits)); }
-    fp16 operator*(fp16 o) const { return fp16(ace_float16_to_float(bits) * ace_float16_to_float(o.bits)); }
-    fp16 operator/(fp16 o) const { return fp16(ace_float16_to_float(bits) / ace_float16_to_float(o.bits)); }
-    fp16 operator-() const { return fp16(-ace_float16_to_float(bits)); }
-    bool operator<(fp16 o) const { return ace_float16_to_float(bits) < ace_float16_to_float(o.bits); }
-    bool operator<=(fp16 o) const { return ace_float16_to_float(bits) <= ace_float16_to_float(o.bits); }
-    bool operator>(fp16 o) const { return ace_float16_to_float(bits) > ace_float16_to_float(o.bits); }
-    bool operator>=(fp16 o) const { return ace_float16_to_float(bits) >= ace_float16_to_float(o.bits); }
+    fp16(float f) : bits(ace_detail_f32_to_f16(f)) {}
+    explicit operator float() const { return ace_detail_f16_to_f32(bits); }
+    explicit operator double() const { return (double)ace_detail_f16_to_f32(bits); }
+    fp16 operator+(fp16 o) const { return fp16(ace_detail_f16_to_f32(bits) + ace_detail_f16_to_f32(o.bits)); }
+    fp16 operator-(fp16 o) const { return fp16(ace_detail_f16_to_f32(bits) - ace_detail_f16_to_f32(o.bits)); }
+    fp16 operator*(fp16 o) const { return fp16(ace_detail_f16_to_f32(bits) * ace_detail_f16_to_f32(o.bits)); }
+    fp16 operator/(fp16 o) const { return fp16(ace_detail_f16_to_f32(bits) / ace_detail_f16_to_f32(o.bits)); }
+    fp16 operator-() const { return fp16(-ace_detail_f16_to_f32(bits)); }
+    bool operator<(fp16 o) const { return ace_detail_f16_to_f32(bits) < ace_detail_f16_to_f32(o.bits); }
+    bool operator<=(fp16 o) const { return ace_detail_f16_to_f32(bits) <= ace_detail_f16_to_f32(o.bits); }
+    bool operator>(fp16 o) const { return ace_detail_f16_to_f32(bits) > ace_detail_f16_to_f32(o.bits); }
+    bool operator>=(fp16 o) const { return ace_detail_f16_to_f32(bits) >= ace_detail_f16_to_f32(o.bits); }
     bool operator==(fp16 o) const { return bits == o.bits; }
     bool operator!=(fp16 o) const { return bits != o.bits; }
 };
@@ -1425,18 +1492,18 @@ struct fp16 {
 struct bf16 {
     uint16_t bits;
     bf16() : bits(0) {}
-    bf16(float f) : bits(ace_float_to_bfloat16(f)) {}
-    explicit operator float() const { return ace_bfloat16_to_float(bits); }
-    explicit operator double() const { return (double)ace_bfloat16_to_float(bits); }
-    bf16 operator+(bf16 o) const { return bf16(ace_bfloat16_to_float(bits) + ace_bfloat16_to_float(o.bits)); }
-    bf16 operator-(bf16 o) const { return bf16(ace_bfloat16_to_float(bits) - ace_bfloat16_to_float(o.bits)); }
-    bf16 operator*(bf16 o) const { return bf16(ace_bfloat16_to_float(bits) * ace_bfloat16_to_float(o.bits)); }
-    bf16 operator/(bf16 o) const { return bf16(ace_bfloat16_to_float(bits) / ace_bfloat16_to_float(o.bits)); }
-    bf16 operator-() const { return bf16(-ace_bfloat16_to_float(bits)); }
-    bool operator<(bf16 o) const { return ace_bfloat16_to_float(bits) < ace_bfloat16_to_float(o.bits); }
-    bool operator<=(bf16 o) const { return ace_bfloat16_to_float(bits) <= ace_bfloat16_to_float(o.bits); }
-    bool operator>(bf16 o) const { return ace_bfloat16_to_float(bits) > ace_bfloat16_to_float(o.bits); }
-    bool operator>=(bf16 o) const { return ace_bfloat16_to_float(bits) >= ace_bfloat16_to_float(o.bits); }
+    bf16(float f) : bits(ace_detail_f32_to_bf16(f)) {}
+    explicit operator float() const { return ace_detail_bf16_to_f32(bits); }
+    explicit operator double() const { return (double)ace_detail_bf16_to_f32(bits); }
+    bf16 operator+(bf16 o) const { return bf16(ace_detail_bf16_to_f32(bits) + ace_detail_bf16_to_f32(o.bits)); }
+    bf16 operator-(bf16 o) const { return bf16(ace_detail_bf16_to_f32(bits) - ace_detail_bf16_to_f32(o.bits)); }
+    bf16 operator*(bf16 o) const { return bf16(ace_detail_bf16_to_f32(bits) * ace_detail_bf16_to_f32(o.bits)); }
+    bf16 operator/(bf16 o) const { return bf16(ace_detail_bf16_to_f32(bits) / ace_detail_bf16_to_f32(o.bits)); }
+    bf16 operator-() const { return bf16(-ace_detail_bf16_to_f32(bits)); }
+    bool operator<(bf16 o) const { return ace_detail_bf16_to_f32(bits) < ace_detail_bf16_to_f32(o.bits); }
+    bool operator<=(bf16 o) const { return ace_detail_bf16_to_f32(bits) <= ace_detail_bf16_to_f32(o.bits); }
+    bool operator>(bf16 o) const { return ace_detail_bf16_to_f32(bits) > ace_detail_bf16_to_f32(o.bits); }
+    bool operator>=(bf16 o) const { return ace_detail_bf16_to_f32(bits) >= ace_detail_bf16_to_f32(o.bits); }
     bool operator==(bf16 o) const { return bits == o.bits; }
     bool operator!=(bf16 o) const { return bits != o.bits; }
 };

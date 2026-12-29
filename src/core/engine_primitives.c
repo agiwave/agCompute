@@ -10,6 +10,8 @@
  *   include/ace.h 中只保留 ACE_API 函数声明 + 一行薄转发（k_f32_to_f16、
  *   atomic_add 等），真实实现集中在本文件，随 ace_core 导出，用户程序无需
  *   额外链接即可使用；编译器内建与平台分叉也不再污染公共头文件。
+ *   例外：16 位浮点位转换（ace_detail_*）以 static inline 放在 ace.h，供
+ *   ace::fp16/bf16 运算符在 CPU 内核内联使用，本文件导出函数复用同一实现。
  *
  * 语义与 CUDA/HIP/OpenCL/Vulkan 前缀中的同名原语严格一致（五端统一）。
  */
@@ -175,71 +177,24 @@ int ace_cpu_atomic_dec_i32(int* p) { return ace_cpu_atomic_add_i32(p, -1); }
 
 /* ---------- FP16 (IEEE 754 binary16, little-endian 位模式) <-> FP32 ---------- */
 
+/* 算法实现收敛到 include/ace.h 的 static inline（ace_detail_*），与 CPU 内核
+ * 内联转换共用单一事实源；此处仅保留导出符号的薄转发。 */
 float ace_cpu_f16_to_f32(unsigned short h) {
-    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
-    uint32_t exp = (h >> 10) & 0x1Fu;
-    uint32_t man = h & 0x3FFu;
-    uint32_t u;
-    if (exp == 0u) {
-        if (man == 0u) u = sign;
-        else {
-            float v = (float)man * 5.9604644775390625e-8f; /* 2^-24 */
-            return sign ? -v : v;
-        }
-    } else if (exp == 31u) {
-        /* inf / NaN：NaN 按 IEEE 硬件语义置 quiet 位并保留载荷 */
-        u = sign | (man ? 0x7FC00000u : 0x7F800000u) | (man << 13);
-    } else {
-        u = sign | ((exp + 112u) << 23) | (man << 13);
-    }
-    float f;
-    memcpy(&f, &u, sizeof(f));
-    return f;
+    return ace_detail_f16_to_f32((uint16_t)h);
 }
 
 unsigned short ace_cpu_f32_to_f16(float f) {
-    uint32_t u;
-    memcpy(&u, &f, sizeof(u));
-    uint32_t sign = (u >> 16) & 0x8000u;
-    uint32_t absu = u & 0x7FFFFFFFu;
-    if (absu >= 0x7F800000u)
-        return (unsigned short)(sign | (absu > 0x7F800000u ? 0x7E00u : 0x7C00u));
-    if (absu < 0x38800000u) { /* FP16 次正规数/下溢（round-to-nearest-even） */
-        if (absu < 0x33000000u) return (unsigned short)sign;
-        uint32_t e = absu >> 23;
-        uint32_t mant = (absu & 0x7FFFFFu) | 0x800000u;
-        uint32_t shift = 126u - e;
-        uint32_t k = mant >> shift;
-        uint32_t rem = mant & ((1u << shift) - 1u);
-        uint32_t hval = 1u << (shift - 1u);
-        if (rem > hval || (rem == hval && (k & 1u))) k++;
-        return (unsigned short)(sign | k);
-    }
-    uint32_t exp = (absu >> 23) - 112u;
-    uint32_t mant = absu & 0x7FFFFFu;
-    uint32_t m = mant >> 13;
-    uint32_t rem = mant & 0x1FFFu;
-    if (rem > 0x1000u || (rem == 0x1000u && (m & 1u))) m++;
-    if (m >= 1024u) { m = 0u; exp++; }
-    if (exp >= 31u) return (unsigned short)(sign | 0x7C00u);
-    return (unsigned short)(sign | (exp << 10) | m);
+    return (unsigned short)ace_detail_f32_to_f16(f);
 }
 
 /* ---------- BF16 (截断高位, round-to-nearest-even) <-> FP32 ---------- */
 
 float ace_cpu_bf16_to_f32(unsigned short h) {
-    uint32_t u = ((uint32_t)h) << 16;
-    float f;
-    memcpy(&f, &u, sizeof(f));
-    return f;
+    return ace_detail_bf16_to_f32((uint16_t)h);
 }
 
 unsigned short ace_cpu_f32_to_bf16(float f) {
-    uint32_t u;
-    memcpy(&u, &f, sizeof(u));
-    if ((u & 0x7FFFFFFFu) > 0x7F800000u)
-        return (unsigned short)((u >> 16) | 0x40u); /* NaN 保活 */
-    return (unsigned short)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
+    return (unsigned short)ace_detail_f32_to_bf16(f);
 }
 
 /* ---------- 主机侧 16 位浮点转换公共 API（导出符号，语义同设备侧原语） ---------- */

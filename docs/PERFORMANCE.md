@@ -11,7 +11,7 @@ Device inventory, capabilities and per-host verification results are maintained 
 
 | ID | Environment | Used for |
 |---|---|---|
-| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5–§3.7 latest results |
+| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5–§3.8 latest results |
 | M2 | Windows host: GTX 960M (NVRTC 11.8) + OpenCL NVIDIA ICD + Vulkan GTX 960M / Intel HD 530 | §3.2–§3.4 internal-mechanism A/B |
 | M3 | Linux host: Ultra 7 265K + RTX A3000 (CUDA 13.1) + OpenCL + HIP gfx906 + Vulkan ×4 | §3.1 launch-floor baseline |
 
@@ -283,6 +283,18 @@ variants. M1 `bench_backends CUDA` (GTX 1050 Ti, sm_61): `gemm_fp32` **1145.7 �
 **25/25** passing; wall time 123.6 → 149.0 s because `Qwen4_Kernel_Test` launches the same kernels
 with several distinct block sizes (32/64/128/256), each compiling one variant — a one-time cold
 cost per kernel geometry, not a steady-state regression.
+
+### 3.8 Inline CPU FP16/BF16 Bit Conversion (OPT-T10 continuation, M1)
+
+The FP16/BF16 bit-conversion algorithms now live once in `include/ace.h` as `static inline`
+`ace_detail_*` helpers; the exported `ace_float16_to_float` / `ace_float_to_float16` /
+`ace_bfloat16_to_float` / `ace_float_to_bfloat16` functions and the `ace::fp16` / `ace::bf16`
+operators used by CPU kernels both call them. Previously every element of an FP16/BF16 CPU kernel
+crossed the shared-library boundary (`ace_core`) for each conversion. Bit semantics are unchanged
+(same code, RNE rounding, subnormals, NaN quieting). M1 full `ctest`: **25/25**, wall time
+149.0 → **117.5 s**; `Qwen4_Kernel_Test` 48.5 → **29.2 s**, `Data_Type_Test` 6.9 → 5.8 s,
+`Mixed_Dtype_Test` 6.9 → 6.0 s. Native FP16/BF16 arithmetic and explicit SIMD loop vectorization
+remain future work.
 
 ---
 
