@@ -286,6 +286,15 @@ else()
     target_link_libraries(bench_backends PRIVATE ace_core m)
 endif()
 
+# OPT-O06: launch floor — N×sync vs batched async+single sync vs graph replay
+set_source_files_properties(bench_launch_floor.c PROPERTIES LANGUAGE CXX)
+add_executable(bench_launch_floor bench_launch_floor.c)
+if(WIN32)
+    target_link_libraries(bench_launch_floor PRIVATE ace_core)
+else()
+    target_link_libraries(bench_launch_floor PRIVATE ace_core m)
+endif()
+
 # =============================================================================
 # Custom targets
 # =============================================================================
@@ -315,6 +324,7 @@ add_custom_target(test-benchmark
     COMMAND bench_vec_gemv
     COMMAND bench_attention
     COMMAND bench_backends
-    DEPENDS benchmark bench_gemm bench_gemv_quant bench_qwen4 bench_vec_gemv bench_attention bench_backends
+    COMMAND bench_launch_floor
+    DEPENDS benchmark bench_gemm bench_gemv_quant bench_qwen4 bench_vec_gemv bench_attention bench_backends bench_launch_floor
     COMMENT "Running benchmarks..."
 )
