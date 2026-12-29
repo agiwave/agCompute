@@ -42,6 +42,7 @@ set_source_files_properties(
     test_perf_primitives.c
     test_launch_geometry.c
     test_async_copy.c
+    test_pipeline.c
     test_native_interop.c
     bench_qwen4.c
     bench_vec_gemv.c
@@ -240,6 +241,16 @@ else()
 endif()
 add_test(NAME Async_Copy_Test COMMAND test_async_copy)
 set_tests_properties(Async_Copy_Test PROPERTIES LABELS "Core;Kernel;Portability" TIMEOUT 180)
+
+# OPT-B02: portable double-buffered global->shared pipeline over OPT-M08.
+add_executable(test_pipeline test_pipeline.c)
+if(WIN32)
+    target_link_libraries(test_pipeline PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_pipeline PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Pipeline_Test COMMAND test_pipeline)
+set_tests_properties(Pipeline_Test PROPERTIES LABELS "Core;Kernel;Portability" TIMEOUT 180)
 
 # OPT-T09: CPU ISA layered dispatch — capability-bit sanity, dot4_i8 parity
 # against the portable reference (native AND base-downgraded paths).
