@@ -34,6 +34,7 @@
 | `k_reduce_sum/max/min`, `k_prefix_scan` | Shuffle fast path (`wave>=32` and divisible) | Same as CUDA | Native subgroup fast path; tree fallback | Tree | Tree |
 | `k_dot4_i8(a,b,c)` | `__dp4a` (sm_61+), scalar on older architectures | `sdot4` on selected gfx architectures, scalar otherwise | Scalar expansion | GLSL scalar expansion | Scalar (`ace_core` API) |
 | `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` bit conversion | Same as CUDA | `ushort`/`as_float`/`as_uint` | GLSL bit operations | `ace_core` API (RNE) |
+| `k_f32_to_u32_bits` / `k_u32_to_f32_bits` | `__float_as_uint` / `__uint_as_float` | Same as CUDA | `as_uint` / `as_float` | `floatBitsToUint` / `uintBitsToFloat` | Header inline (`std::bit_cast`) |
 | `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | `ace_core` API / direct load / no-op |
 | `k_threadfence` / `k_threadfence_system` | `__threadfence` / `__threadfence_system` | Same as CUDA | `mem_fence(CLK_GLOBAL_MEM_FENCE)` (both levels identical) | `memoryBarrier()` (both levels identical) | `ace_core` API (sequentially consistent barrier, both levels identical) |
 | `k_warp_reduce_sum/max/min` | Shuffle fast path | Same as CUDA | Native subgroup or identity fallback | GLSL subgroup | Identity (single lane) |
@@ -44,6 +45,10 @@
 | Internal compile config `opt_level` | NVRTC has no `-O` knob | `-O3` (default `-O2`) | Ignored | Ignored | Ignored |
 | Dynamic shared memory > 48KB | `cuFuncSetAttribute` set automatically before launch | `hipFuncSetAttribute` set automatically before launch | Determined by launch config | Static size of the shared array | `calloc` |
 
+> `k_f32_to_u32_bits` / `k_u32_to_f32_bits` perform pure bit reinterpretation with no NaN canonicalization
+> or flush-to-zero: NaN payloads, signaling NaNs, ±0 and subnormals keep their exact bit patterns across all
+> five backends. On CPU they are header-inline via `std::bit_cast` to avoid an `ace_core` link dependency.
+>
 > The former built-in GEMM/GEMV kernels have been moved out of the framework and now exist as performance test cases:
 > `tests/bench_gemm.c` (tiled GEMM / INT8 GEMM / MoE grouped GEMM) and
 > `tests/bench_gemv_quant.c` (Q8_PACKED / Q8_0 / Q4_0 / Q4_K / Q5_K / Q6_K).
