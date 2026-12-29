@@ -303,6 +303,20 @@ typedef struct {
     uint64_t capabilities;           /* 能力位掩码（ACE_DEVICE_CAP_*）；未探测=0 */
 } ace_device_props_t;
 
+/* CPU ISA 能力位（OPT-T09/G9）：框架内部对 CPU 指令集差异的统一词汇。
+ * 调用者与内核作者不直接感知 CPU 指令集——框架据此在运行期选择原语实现
+ * 并经分派表调用（实现见 engine_cpu_isa.c）；ace_device_props_t.capabilities
+ * 中 CPU 设备只报告 ACE_DEVICE_CAP_VNNI 一个跨后端能力位，其余 ISA 细节
+ * 不出现在任何调用者可见接口上。位定义一旦发布不得复用；新增位追加。
+ * 环境变量 ACE_FORCE_CPU_ISA 可确定性降级（base/avx/avx2/avx512/vnni/all；
+ * 只降级、不伪造），用于回归测试与故障定位。 */
+#define ACE_CPU_ISA_SSE2    (1ull << 0)  /* x86-64 基线即含 SSE2 */
+#define ACE_CPU_ISA_AVX     (1ull << 1)  /* AVX（OS 已使能 XMM/YMM 状态） */
+#define ACE_CPU_ISA_AVX2    (1ull << 2)  /* AVX2 */
+#define ACE_CPU_ISA_AVX512F (1ull << 3)  /* AVX-512F 基础集 */
+#define ACE_CPU_ISA_VNNI    (1ull << 4)  /* AVX-512 VNNI（int8 点积累加） */
+#define ACE_CPU_ISA_NEON    (1ull << 5)  /* ARM NEON（ARMv8 基线必含） */
+
 /* ============================================================================
  * 不透明句柄
  * ============================================================================ */
@@ -526,6 +540,9 @@ ACE_API int ace_cpu_atomic_dec_i32(int* p);
 ACE_API int ace_cpu_atomic_or_i32(int* p, int v);
 ACE_API int ace_cpu_atomic_and_i32(int* p, int v);
 ACE_API int ace_cpu_atomic_xor_i32(int* p, int v);
+/* CPU ISA 运行期能力探测（OPT-T09/G9）：框架内部消费（分派表/能力上报），
+ * 调用者无需感知 CPU 指令集差异。ACE_FORCE_CPU_ISA 可确定性降级。 */
+ACE_API uint64_t ace_cpu_isa_caps(void);
 }
 namespace ace { namespace cpu {
 inline thread_local int GID = 0, GID_X = 0, GID_Y = 0, GID_Z = 0;
@@ -1246,6 +1263,11 @@ ACE_API int ace_cpu_atomic_dec_i32(int* p);
 ACE_API int ace_cpu_atomic_or_i32(int* p, int v);
 ACE_API int ace_cpu_atomic_and_i32(int* p, int v);
 ACE_API int ace_cpu_atomic_xor_i32(int* p, int v);
+
+/* CPU ISA 运行期能力探测（OPT-T09/G9）：框架内部消费（分派表/能力上报），
+ * 调用者无需感知 CPU 指令集差异。首次调用时探测一次并缓存；
+ * ACE_FORCE_CPU_ISA 可确定性降级（只降级、不伪造）。 */
+ACE_API uint64_t ace_cpu_isa_caps(void);
 
 /* ----------------------------------------------------------------------------
  * 同步（可选，buffer_read会自动同步）

@@ -14,6 +14,7 @@
  * 语义与 CUDA/HIP/OpenCL/Vulkan 前缀中的同名原语严格一致（五端统一）。
  */
 #include "ace.h"
+#include "engine_internal.h"   /* ace_cpu_isa_fns（OPT-T09 分派表） */
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
@@ -261,13 +262,10 @@ float ace_bfloat16_to_float(ace_bfloat16_t h) {
 
 /* ---------- int8x4 点积累加 / 融合乘加 ---------- */
 
+/* OPT-T09：经 ISA 分派表调用——AVX2 可用时走 AVX2 特化实现，
+ * 否则走可移植标量基线。两条路径整型语义逐位一致，调用者无感。 */
 int ace_cpu_dot4_i8(int a, int b, int c) {
-    int s = c;
-    s += (int)(signed char)(a & 255) * (int)(signed char)(b & 255);
-    s += (int)(signed char)((a >> 8) & 255) * (int)(signed char)((b >> 8) & 255);
-    s += (int)(signed char)((a >> 16) & 255) * (int)(signed char)((b >> 16) & 255);
-    s += (int)(signed char)((a >> 24) & 255) * (int)(signed char)((b >> 24) & 255);
-    return s;
+    return ace_cpu_isa_fns()->dot4_i8(a, b, c);
 }
 
 float ace_cpu_fma(float a, float b, float c) {

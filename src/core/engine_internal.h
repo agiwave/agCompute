@@ -135,6 +135,18 @@ static inline int ace_2d_bounds_ok(size_t buf_size, size_t offset, size_t pitch,
 }
 
 /* ============================================================================
+ * CPU ISA 运行时分派（OPT-T09，engine_cpu_isa.c）
+ * ============================================================================ */
+
+/* 按 ISA 能力选择的原语实现函数表；语义与可移植基线逐位一致，
+ * 仅实现路径不同。ace_cpu_isa_fns() 首次调用时初始化，之后只读。 */
+typedef struct {
+    int (*dot4_i8)(int, int, int);
+} ace_cpu_isa_fns_t;
+
+const ace_cpu_isa_fns_t* ace_cpu_isa_fns(void);
+
+/* ============================================================================
  * Backend loading (engine_backend.c)
  * ============================================================================ */
 

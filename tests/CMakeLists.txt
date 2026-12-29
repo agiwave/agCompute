@@ -219,6 +219,21 @@ endif()
 add_test(NAME Perf_Primitives_Test COMMAND test_perf_primitives)
 set_tests_properties(Perf_Primitives_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
 
+# OPT-T09: CPU ISA layered dispatch — capability-bit sanity, dot4_i8 parity
+# against the portable reference (native AND base-downgraded paths).
+# Registered twice: default env and with ACE_FORCE_CPU_ISA=base override.
+add_executable(test_cpu_isa test_cpu_isa.c)
+if(WIN32)
+    target_link_libraries(test_cpu_isa PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_cpu_isa PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Cpu_Isa_Test COMMAND test_cpu_isa)
+set_tests_properties(Cpu_Isa_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+add_test(NAME Cpu_Isa_Force_Base_Test COMMAND test_cpu_isa)
+set_tests_properties(Cpu_Isa_Force_Base_Test PROPERTIES
+    ENVIRONMENT "ACE_FORCE_CPU_ISA=base" LABELS "Core;Runtime" TIMEOUT 120)
+
 # Kernel profiling callback contract test: host-side immediate records,
 # device-side async timing (graceful degradation), callback disable.
 add_executable(test_profile test_profile.c)

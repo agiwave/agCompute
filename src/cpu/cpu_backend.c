@@ -115,12 +115,11 @@ static ace_error_t cpu_device_get(int idx, void** dev) {
     d->props.warp_size = 1;
     d->props.integrated = 1;
     /* 能力位掩码（OPT-T04）：CPU 无 JIT 前奏，仅经 props 报告。
+     * OPT-T09：ISA 探测统一经 ace_cpu_isa_caps() 单一事实源（含
+     * ACE_FORCE_CPU_ISA 确定性覆盖），不再在此处独立探测。
      * AVX512-VNNI 提供 int8/bf16 点积加速路径 */
-#if defined(__x86_64__) || defined(_M_X64)
-    __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx512vnni"))
+    if (ace_cpu_isa_caps() & ACE_CPU_ISA_VNNI)
         d->props.capabilities |= ACE_DEVICE_CAP_VNNI;
-#endif
 
     *dev = d;
     return ACE_OK;
