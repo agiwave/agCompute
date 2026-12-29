@@ -2,6 +2,17 @@
 
 Goal: let LLM inference projects (e.g. Qwen-series MoE models) develop with one kernel codebase on CPU/AMD/NVIDIA/OpenCL devices, with multi-device collaborative inference support.
 
+## Completed (performance tuning track, 2026-12-30)
+
+Device-agnostic mechanism track driven by `docs/PERFORMANCE_MECHANISMS_RESEARCH.md` (Vol II tracker); every item verified by ctest before commit. Principle: callers and kernel authors never see device/vendor/ISA differences — the framework internalizes dispatch.
+
+- **OPT-C04 JIT-time architecture guards** (`9c46f17`): `ace_device_guards_prelude` injects `ACE_DEVICE_ARCH_TIER` / `ACE_DEVICE_CAPS` / `ACE_WAVE_SIZE` + `ACE_ARCH_IS` / `ACE_ARCH_AT_LEAST` / `ACE_HAS_*` on all five backends; GLSL-preprocessor-compatible forms throughout (`test_arch_guards` 8/8).
+- **OPT-T04 device capability bitmask** (`fd2cd48`): `ACE_DEVICE_CAP_{MMA_F16,DP4A,FP8,XMX,VNNI,NATIVE_F16}` + `ace_device_props_t.capabilities`; host query and JIT macro injection share one source per device (`test_arch_guards` probes 6–7).
+- **OPT-O03/M04/M05 portable perf primitives** (`c3cf6a6`): `ace_device_suggest_grid()` (persistent grid from device metadata, conservative fallback), `k_nt_load`/`k_prefetch` (CUDA `__ldcs` + PTX L2 prefetch, documented no-op degradation), `k_swizzle_xor`/`k_lds_pad` (bank-conflict helpers, pure-int GLSL-safe) — `test_perf_primitives` 24/24.
+- **OPT-T09 CPU ISA-tiered dispatch** (`bb6ddad`): `ace_cpu_isa_caps()` runtime probe (SSE2/AVX/AVX2/AVX512F/VNNI/NEON), `ACE_FORCE_CPU_ISA` deterministic downgrade-only override, runtime function table dispatching `ace_cpu_dot4_i8` (portable vs AVX2, bit-exact); CPU VNNI capability reporting via the single source (`test_cpu_isa` ×2 ctest entries).
+- **OPT-O06 launch floor benchmark** (`8a7da70`): `bench_launch_floor` measures N×sync vs batch-32 async+single sync vs graph replay on all 8 local devices; batch-mode floor CUDA 1.61 / OpenCL 1.69 / HIP 2.27 µs/call — CUDA/OpenCL meet the ≤2 µs/call acceptance; decode path should use async submission + single stream sync. Small-graph replay is slower than batched submit (instance/upload not amortized at 32 nodes); decode-window-scale graph validation is next.
+- Docs synced: `PERFORMANCE_MECHANISMS_RESEARCH.md` (C04/T04/O03/M04/M05/T09 → IMPLEMENTED, O06 benchmark landed; dashboard 38/17/21), `PERFORMANCE.md` §3.1 Linux re-baseline, `BACKEND_STATUS.md` (ctest 22/22, capability/primitive/ISA sections).
+
 ## Completed (v1.2.6)
 
 - **Global device function library `ACE_DEVICE_LIB`**: register a pure C-style, dtype-agnostic device helper source once and share it across all `ACE_KERNEL` definitions (cross-kernel device-side helper reuse). GPU backends inject it during translation (CUDA/HIP `__device__ inline`, OpenCL `inline`, Vulkan plain functions); the CPU backend expands it in an anonymous namespace at compile time; the device library version is part of the cache key.

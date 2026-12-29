@@ -99,6 +99,26 @@ No Vulkan SDK or ROCm on this machine, so no measurements; code-level alignment 
 - Vulkan GLSL debug printing is gated by `ACE_DEBUG_KERNEL`.
 - All five backends' `kernel_launch_async` / event `query` / staging buffer reuse go through unified core-layer entry points; the profiling callback behaves identically on all five backends.
 
+### 3.1 Linux Re-baseline and Launch Floor (OPT-O06, `bench_launch_floor`)
+
+New environment (2026-12-30): Linux, Intel Core Ultra 7 265K (20 threads, AVX2), NVIDIA RTX A3000 Laptop GPU
+(CUDA 13.1 / OpenCL / Vulkan), AMD gfx906 (HIP/ROCm 9.0), plus Vulkan on Intel ARL iGPU and llvmpipe.
+`tests/bench_launch_floor.c` measures the launch floor three ways on all 8 local devices:
+N×`ace_kernel_launch` (sync), batch-32 `ace_kernel_launch_async` + single `ace_stream_sync`, and
+graph capture/instantiate/replay of 32 noop kernels. Measured µs/call:
+
+| Path | CPU | CUDA | OpenCL | HIP | Vulkan (ARL / VEGA20 / A3000 / llvmpipe) |
+|---|---:|---:|---:|---:|---:|
+| launch_sync | 0.03 | 5.75 | 6.04 | 8.79 | 170 / 26 / 34 / 22 |
+| launch_async (batch 32) | 0.03 | **1.61** | **1.69** | 2.27 | 164 / 26 / 36 / 22 |
+| graph_replay (32 nodes) | N/A | 25.6 | N/A | 45.1 | N/A (no graph API) |
+
+Observations:
+- **Batched async submission meets the ≤2 µs/call acceptance on CUDA (1.61) and OpenCL (1.69)**; HIP is close (2.27). The decode path should use `ace_kernel_launch_async` + a single `ace_stream_sync` instead of per-launch synchronous submission.
+- **Small-graph replay is slower than batched submission** (25.6 / 45.1 µs/call): graph instantiate/upload cost is not amortized over only 32 noop nodes. Graph payoff requires decode-window-scale capture (hundreds of nodes) — tracked as future work under OPT-O06/OPT-P02.
+- Vulkan launch floor is driver-dominated (22–170 µs/call across four devices) and its async path shows no batching benefit on this machine; Vulkan graph capture is not implemented (returns `ACE_ERROR_NOT_SUPPORTED`).
+- CPU launch floor is 0.03 µs/call on both paths (static template execution, no JIT).
+
 ---
 
 ## 4. Real-Time Kernel Launch Overhead Callback (Deep Tuning)
@@ -149,3 +169,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 
 - `Profile_Test`: passing on CPU / CUDA / OpenCL / Vulkan (immediate host-side records, async launch record count and monotonically increasing sequence, zero callbacks when disabled).
 - Issues found and fixed during regression are described in §2.2 (`cl_mem` handle caching), §2.3 (3D NDRange), and §2.6 (CPU block-level reduction semantics).
+- Linux re-baseline (2026-12-30): full `ctest` 22/22 passing on CPU / CUDA / OpenCL / HIP / Vulkan (8 devices), including the new `Arch_Guards_Test` (8/8), `Perf_Primitives_Test` (24/24), `Cpu_Isa_Test` and `Cpu_Isa_Force_Base_Test` (3/3 each). `bench_launch_floor` results in §3.1.

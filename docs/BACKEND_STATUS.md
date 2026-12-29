@@ -105,6 +105,14 @@ Each backend contains:
 - **Kernel ops table** (`*_kernel_ops_table.h/c`): **globally unique**, generic op injection logic
   - One inject function per operation, implemented as a cohesive unit
   - Automatically generates native or emulated implementations from type information
+- **Device capability reporting (OPT-T04)**: every backend fills `ace_device_props_t.capabilities`
+  with the `ACE_DEVICE_CAP_*` bitmask (`MMA_F16`/`DP4A`/`FP8`/`XMX`/`VNNI`/`NATIVE_F16`); GPU backends
+  additionally inject `ACE_DEVICE_CAPS` / `ACE_HAS_*` / `ACE_DEVICE_ARCH_TIER` / `ACE_WAVE_SIZE`
+  into JIT-compiled kernel source from the same device facts (`ace_device_guards_prelude` in
+  `src/ace_backend_api.h`), so kernel authors select paths by capability bit, never by vendor ISA name
+- **Portable perf primitives (OPT-O03/M04/M05)**: `ace_device_suggest_grid()` (device-derived
+  persistent grid), `k_nt_load`/`k_prefetch` (non-temporal load / L2 prefetch with documented
+  degradation), `k_swizzle_xor`/`k_lds_pad` (bank-conflict layout helpers) — one source, five backends
 
 ### Architectural Advantages
 
@@ -195,34 +203,47 @@ Each backend contains:
   events (`record`/`sync`/`query`), async memory and host memory registration;
   without a native `kernel_launch_async`, the core layer degrades to a synchronous launch, so `ace_kernel_invoke_async` still works;
   graph capture (`ace_graph_*`) returns `ACE_ERROR_NOT_SUPPORTED`
+- **ISA-tiered dispatch (OPT-T09)**: `src/core/engine_cpu_isa.c` probes CPU ISA capabilities
+  (SSE2/AVX/AVX2/AVX512F/VNNI/NEON) once at runtime (`ace_cpu_isa_caps()`), dispatches primitive
+  implementations through a function table (`ace_cpu_isa_fns()`), and reports the cross-backend
+  `ACE_DEVICE_CAP_VNNI` capability bit from the same source. `ACE_FORCE_CPU_ISA`
+  (`base`/`avx`/`avx2`/`avx512`/`vnni`/`all`) deterministically downgrades (never fabricates)
+  for regression testing; covered by `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`.
 
 ## Test Status
 
-Tests run in the current environment (CPU + NVIDIA CUDA + OpenCL):
-all core CTest cases pass. Per-device summary:
+Tests run in the current environment (CPU + NVIDIA CUDA + OpenCL + HIP gfx906 + Vulkan x4):
+all core CTest cases pass (22/22). Per-device summary:
 - `API_Test`: 7/7 passed
-- `Memory_Test`: 27/27 passed
-- `Kernel_Test`: 30/30 passed
-- `Data_Type_Test`: 27/27 passed
-- `LLM_Kernel_Test`: 9/9 passed
-- `Portability_Test`: 69/69 passed
-- `Qwen4_Kernel_Test`: 9/9 passed
-- `Mixed_Dtype_Test`: 3/3 passed
-- `Device_Lib_Test`: 9/9 passed
-- `Runtime_Test`: 15/15 passed (device properties/capability macros/events/async invocation/native wrapping x CPU/CUDA/OpenCL)
-- `Profile_Test`: 9/9 passed (kernel profiling callback: immediate host-side timing, device-side async timing, zero callbacks when disabled x CPU/CUDA/OpenCL)
+- `Memory_Test`: 72/72 passed
+- `Kernel_Test`: 88/88 passed
+- `Data_Type_Test`: 72/72 passed
+- `LLM_Kernel_Test`: 24/24 passed
+- `Portability_Test`: 223/223 passed (1 skipped: Intel ANV `subgroup_shuffle_down` boundary)
+- `Qwen4_Kernel_Test`: 24/24 passed
+- `Mixed_Dtype_Test`: 8/8 passed
+- `Device_Lib_Test`: 24/24 passed
+- `Runtime_Test`: 36/36 passed (device properties/capability macros/events/async invocation/native wrapping x all backends; 4 skipped where a backend lacks an extension)
+- `Arch_Guards_Test`: 8/8 passed (JIT-injected `ACE_DEVICE_ARCH_TIER`/`ACE_WAVE_SIZE`/`ACE_DEVICE_CAPS`/`ACE_HAS_*` vs host `ace_device_props` parity x CPU/CUDA/OpenCL/HIP/Vulkan)
+- `Perf_Primitives_Test`: 24/24 passed (`ace_device_suggest_grid` persistent coverage, `k_nt_load`/`k_prefetch`, `k_swizzle_xor`/`k_lds_pad` x all backends)
+- `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`: 3/3 passed each (ISA caps sanity, `ace_cpu_dot4_i8` parity vs portable reference, `ACE_FORCE_CPU_ISA=base` downgrade)
+- `Profile_Test`: 24/24 passed (kernel profiling callback: immediate host-side timing, device-side async timing, zero callbacks when disabled x all backends)
 - `Gateway_Test`: PASS
-- `MultiDevice_Test`: 2/2 passed (CPU/CUDA/OpenCL cross-device copies, offset copies, and 2D copies)
+- `MultiDevice_Test`: 2/2 passed (cross-device copies, offset copies, and 2D copies)
+- `Native_Interop_Test`: PASS
 
 ### Performance Alignment
 
 For per-stage performance analysis and measured comparisons, see `docs/PERFORMANCE.md`; `bench_backends` provides a
-CPU/CUDA/OpenCL comparison matrix covering launch, events, bandwidth, compute, cold compile, gateway, and cross-device copy.
+cross-backend comparison matrix covering launch, events, bandwidth, compute, cold compile, gateway, and cross-device copy.
+`bench_launch_floor` (OPT-O06) additionally measures the launch floor three ways (N×sync / batched async+single sync /
+graph replay) on all local devices — see `docs/PERFORMANCE.md` §3.1 for the Linux baseline.
 Current optimizations include CUDA/HIP stream-level synchronization, disabling profiling on the OpenCL default queue and caching scalar arguments,
 reusing host staging buffers, removing `getenv` and repeated scans from the gateway/CPU hot paths, gating Vulkan debug output,
+device capability bitmask discovery (OPT-T04), JIT-injected arch guard macros (OPT-C04), CPU ISA-tiered dispatch (OPT-T09),
 and the optional kernel profiling callback `ace_kernel_profile_set`.
 
-> The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel UHD Graphics 630 + NVIDIA GeForce GTX 1050 Ti) and with `libvulkan-dev` + `libshaderc-dev` (Linux); full `ctest` passes 17/17.
+> The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel UHD Graphics 630 + NVIDIA GeForce GTX 1050 Ti) and with `libvulkan-dev` + `libshaderc-dev` (Linux, verified on Intel ARL / AMD RADV VEGA20 / NVIDIA A3000 / llvmpipe); full `ctest` passes 22/22 (Linux, 2026-12-30).
 
 ### Backend Test Coverage
 - CPU: pass (single-threaded static template execution)
