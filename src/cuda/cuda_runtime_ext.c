@@ -217,7 +217,13 @@ static ace_error_t cuda_graph_cancel_capture(void* stream) {
 static ace_error_t cuda_graph_instantiate(void* graph, void** exec) {
     if (!graph || !exec) return ACE_ERROR_INVALID;
     CUgraphExec e = NULL;
+    /* CUDA 11+ 将 cuGraphInstantiate 宏映射到 _v2（5 参数）；
+     * 旧版 10.x 仍为 3 参数，按头文件版本选择，保持两端源码兼容。 */
+#if defined(CUDA_VERSION) && CUDA_VERSION >= 11000
+    CUresult r = cuGraphInstantiate_v2(&e, (CUgraph)graph, NULL, NULL, 0);
+#else
     CUresult r = cuGraphInstantiate(&e, (CUgraph)graph, 0);
+#endif
     if (r != CUDA_SUCCESS || !e) {
         printf("[CUDA] cuGraphInstantiate failed: %d\n", r);
         return ACE_ERROR_LAUNCH;

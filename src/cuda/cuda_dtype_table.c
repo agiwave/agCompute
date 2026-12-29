@@ -5,29 +5,14 @@
 #include "cuda_dtype_table.h"
 #include <string.h>
 
-/* 类型定义和转换函数 */
+/* FP16 仿真类型定义：不再携带独立的转换函数实现。
+ * 旧版本地实现存在小值指数下溢回绕误报 inf、丢失次正规数与 NaN 语义
+ * 的问题（sm_50 等无原生 FP16 的设备上会导致 GDN 输出 inf）。
+ * 现统一复用 ACE_GPU_MIXED_PREFIX 注入的 k_f16_to_f32 / k_f32_to_f16
+ * （完整 IEEE 754 binary16：次正规数 + RNE + NaN 传播），单一事实源。 */
 static const char* FP16_DEF =
-    "/* FP16 类型定义和转换函数 */\n"
-    "typedef unsigned short half_t;\n"
-    "__device__ inline half_t f32_to_f16(float f) {\n"
-    "    unsigned int u = __float_as_uint(f);\n"
-    "    unsigned int sign = (u >> 16u) & 0x8000u;\n"
-    "    unsigned int exp = ((u >> 23u) & 0xFFu) - 112u;\n"
-    "    unsigned int frac = (u >> 13u) & 0x3FFu;\n"
-    "    if ((u & 0x7FFFFFFFu) == 0u) return (half_t)sign;\n"
-    "    if (exp > 30u) return (half_t)(sign | 0x7C00u);\n"
-    "    return (half_t)(sign | (exp << 10u) | frac);\n"
-    "}\n"
-    "__device__ inline float f16_to_f32(half_t h) {\n"
-    "    unsigned int sign = (h & 0x8000u) << 16u;\n"
-    "    unsigned int exp = (h & 0x7C00u) >> 10u;\n"
-    "    unsigned int frac = (h & 0x03FFu) << 13u;\n"
-    "    if (exp == 0u) exp = 0;\n"
-    "    else if (exp == 31u) exp = 255;\n"
-    "    else exp += 127u - 15u;\n"
-    "    unsigned int u = sign | (exp << 23u) | frac;\n"
-    "    return __uint_as_float(u);\n"
-    "}\n";
+    "/* FP16 emulated type (conversions from shared k_* prefix) */\n"
+    "typedef unsigned short half_t;\n";
 
 static const char* BF16_DEF =
     "/* BF16 类型定义和转换函数 */\n"
@@ -95,8 +80,8 @@ void cuda_dtype_table_init(cuda_dtype_table_t* table, int compute_major, int com
         .k_zero = native_fp16 ? "#define K_ZERO __float2half(0.0f)" : "#define K_ZERO (unsigned short)0x0000",
         .k_one = native_fp16 ? "#define K_ONE __float2half(1.0f)" : "#define K_ONE (unsigned short)0x3C00",
         .k_neg_one = native_fp16 ? "#define K_NEG_ONE __float2half(-1.0f)" : "#define K_NEG_ONE (unsigned short)0xBC00",
-        .fn_to_f32 = native_fp16 ? "__half2float" : "f16_to_f32",
-        .fn_from_f32 = native_fp16 ? "__float2half" : "f32_to_f16",
+        .fn_to_f32 = native_fp16 ? "__half2float" : "k_f16_to_f32",
+        .fn_from_f32 = native_fp16 ? "__float2half" : "k_f32_to_f16",
         .size = 2, .needs_emulation = !native_fp16
     };
     table->entries[ACE_DTYPE_BFLOAT16] = (dtype_info_t){

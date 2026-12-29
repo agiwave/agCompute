@@ -125,6 +125,17 @@ static ace_error_t ocl_stream_wait_event(void* stream, void* event, unsigned int
     return ACE_OK;
 }
 
+/* 有界自旋的单次让出：POSIX 用 2µs nanosleep，Windows 用 SwitchToThread
+ * （MinGW 无 nanosleep；Sleep(0) 可能让出完整时间片，开销更高）。 */
+static void ocl_query_spin_pause(void) {
+#ifdef _WIN32
+    SwitchToThread();
+#else
+    struct timespec ts = { 0, 2000 }; /* 2µs */
+    nanosleep(&ts, NULL);
+#endif
+}
+
 /* 非阻塞查询流是否完成：入队一个空 marker 并有界轮询其状态。
  * 语义对齐其余后端（Vulkan 空闲流立即 OK / CUDA cudaStreamQuery）：
  * 空闲或已完成的流必须返回 ACE_OK，仅当仍有未完成工作时返回
@@ -140,6 +151,13 @@ static ace_error_t ocl_stream_query(void* stream) {
     cl_event m = NULL;
     cl_int err = clEnqueueMarkerWithWaitList(q, 0, NULL, &m);
     if (err != CL_SUCCESS || !m) return ACE_ERROR_LAUNCH;
+    /* 部分 ICD（如 NVIDIA）不会自动派发用户态队列中的命令，
+     * 未 flush 时 marker 会一直停留在 CL_QUEUED；clFlush 为非阻塞操作。 */
+    err = clFlush(q);
+    if (err != CL_SUCCESS) {
+        clReleaseEvent(m);
+        return ACE_ERROR_LAUNCH;
+    }
     cl_int status = 0;
     err = clGetEventInfo(m, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, NULL);
     if (err != CL_SUCCESS) {
@@ -152,8 +170,7 @@ static ace_error_t ocl_stream_query(void* stream) {
          status != CL_COMPLETE && spin < 2000 &&
          (status == CL_QUEUED || status == CL_SUBMITTED || status == CL_RUNNING);
          spin++) {
-        struct timespec ts = { 0, 2000 }; /* 2µs */
-        nanosleep(&ts, NULL);
+        ocl_query_spin_pause();
         err = clGetEventInfo(m, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, NULL);
         if (err != CL_SUCCESS) break;
     }
