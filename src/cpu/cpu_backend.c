@@ -68,7 +68,10 @@ static int cpu_compute_units(void) {
 
 static void cpu_barrier_impl(void) {
 #ifdef ACE_CPU_USE_OPENMP
-    if (omp_in_parallel()) {
+    cpu_block_barrier_t* b = cpu_dispatch_barrier_ctx();
+    if (b) {
+        cpu_block_barrier_wait(b);
+    } else if (omp_in_parallel()) {
         #pragma omp barrier
     }
 #endif

@@ -14,6 +14,12 @@
 #include <stddef.h>
 #include <stdlib.h>
 
+#ifdef _WIN32
+  #include <windows.h>
+#else
+  #include <sched.h>
+#endif
+
 #ifdef ACE_CPU_USE_OPENMP
 #include <omp.h>
 #endif
@@ -25,6 +31,40 @@
 #endif
 
 static ACE_THREAD_LOCAL int g_blocked_mode = 0;
+static ACE_THREAD_LOCAL cpu_block_barrier_t* g_tls_barrier = NULL;
+
+cpu_block_barrier_t* cpu_dispatch_barrier_ctx(void) {
+    return g_tls_barrier;
+}
+
+static int cpu_barrier_generation_load(const cpu_block_barrier_t* b) {
+#ifdef _MSC_VER
+    return (int)_InterlockedCompareExchange((volatile long*)&b->generation, 0, 0);
+#else
+    return __atomic_load_n(&b->generation, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static void cpu_barrier_yield(void) {
+#ifdef _WIN32
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
+}
+
+void cpu_block_barrier_wait(cpu_block_barrier_t* b) {
+    if (!b || b->team_size <= 1) return;
+    int gen = cpu_barrier_generation_load(b);
+    if (ace_cpu_atomic_add_i32(&b->arrived, 1) + 1 == b->team_size) {
+        ace_cpu_atomic_xchg_i32(&b->arrived, 0);
+        ace_cpu_atomic_add_i32(&b->generation, 1);
+        return;
+    }
+    while (cpu_barrier_generation_load(b) == gen) {
+        cpu_barrier_yield();
+    }
+}
 
 void cpu_dispatch_set_blocked(int blocked) {
     g_blocked_mode = blocked ? 1 : 0;
@@ -120,6 +160,10 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
          * 分批会破坏结果（语义一致性优先于 CPU 端调度开销优化）。 */
         int bsize_i = (int)g.bsize;
         int team_ok = 1;
+        cpu_block_barrier_t barrier;
+        barrier.arrived = 0;
+        barrier.generation = 0;
+        barrier.team_size = bsize_i;
         #pragma omp parallel num_threads(bsize_i)
         {
             int tid = omp_get_thread_num();
@@ -127,6 +171,7 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
                 #pragma omp atomic write
                 team_ok = 0;
             } else {
+                g_tls_barrier = &barrier;
                 size_t lx = (size_t)tid % g.bx;
                 size_t rest = (size_t)tid / g.bx;
                 size_t ly = rest % g.by;
@@ -143,10 +188,11 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
                             info.shared_mem = shared;
                             info.shared_mem_size = shared_size;
                             thread_fn(kernel_ctx, args, &info);
-                            #pragma omp barrier
+                            cpu_block_barrier_wait(&barrier);
                         }
                     }
                 }
+                g_tls_barrier = NULL;
             }
         }
         if (!team_ok) result = ACE_ERROR_LAUNCH;
