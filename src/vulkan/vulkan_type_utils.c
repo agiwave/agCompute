@@ -1089,7 +1089,7 @@ static void vk_rewrite_float_suffix(char* s) {
             while (isdigit((unsigned char)*r)) r++;
             if (*r == '.') { has_frac = 1; r++; while (isdigit((unsigned char)*r)) r++; }
             if (*r == 'e' || *r == 'E') {
-                const char* save = r;
+                char* save = r;
                 r++;
                 if (*r == '+' || *r == '-') r++;
                 if (isdigit((unsigned char)*r)) { has_frac = 1; while (isdigit((unsigned char)*r)) r++; }

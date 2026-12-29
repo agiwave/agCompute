@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include "ace.h"
 
-int main() {
+int main(void) {
     printf("========================================\n  AgCompute - Device Enumeration\n========================================\n\n");
     
     /* 获取所有设备数量 */

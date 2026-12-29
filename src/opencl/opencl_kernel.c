@@ -125,7 +125,6 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
     for (; i < n; i++) {
         unsigned char val[OCL_ARG_VALUE_MAX];
         size_t sz;
-        const void* src;
         if (sizes[i] == 0) {
             /* cl_mem 句柄不可按值缓存：旧缓冲释放后运行时可能复用同一句柄地址，
              * 缓存命中会把内核留在已释放对象上（导致写入丢失/越界）。每次都设参。 */

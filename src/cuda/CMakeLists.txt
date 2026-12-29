@@ -84,6 +84,11 @@ if(CUDA_INCLUDE_DIR AND CUDA_DRIVER_LIBRARY)
         CUDA_AVAILABLE=1
     )
 
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+        # CUDA 12.9 host_defines.h 在 MinGW/Clang 下重定义编译器内建 __cdecl（上游头文件冲突）
+        target_compile_options(ace_be_cuda PRIVATE -Wno-macro-redefined)
+    endif()
+
     if(NVRTC_INCLUDE_DIR AND NVRTC_LIBRARY)
         target_compile_definitions(ace_be_cuda PRIVATE
             NVRTC_AVAILABLE=1

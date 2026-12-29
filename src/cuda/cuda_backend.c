@@ -27,7 +27,7 @@ static void cuda_ops_init(void) {
     cuda_ops.finish = cuda_finish;
     cuda_ops.kernel_launch = cuda_kernel_launch;
     cuda_ops.kernel_launch_async = cuda_kernel_launch_async;
-    cuda_ops.device_type = ACE_BACKEND_DEVICE_CUDA;
+    cuda_ops.device_type = (ace_device_type_t)ACE_BACKEND_DEVICE_CUDA;
     cuda_ops.backend_name = "CUDA";
     cuda_register_ext_ops(&cuda_ops);
 }

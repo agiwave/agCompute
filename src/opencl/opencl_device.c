@@ -64,6 +64,7 @@ static void check_device_extensions(cl_device_id device, ocl_device_extensions_t
 }
 
 ace_error_t ocl_init(ace_backend_info_t* info) {
+    (void)info;
     cl_uint num_platforms;
     if (clGetPlatformIDs(1, &g_opencl_platform, &num_platforms) != CL_SUCCESS || num_platforms == 0) {
         printf("[OpenCL] No platforms found\n");
@@ -146,7 +147,15 @@ ace_error_t ocl_device_get(int idx, void** dev) {
         q = clCreateCommandQueueWithProperties(d->context, d->device, qprops, &err);
 #endif
         if (!q || err != CL_SUCCESS) {
+            /* 回退到 OpenCL 1.2 API 以兼容仅支持 1.2 的驱动 */
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
             q = clCreateCommandQueue(d->context, d->device, 0, &err);
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
         }
         if (err != CL_SUCCESS || !q) {
             if (q) clReleaseCommandQueue(q);
@@ -216,7 +225,7 @@ ace_error_t ocl_device_props(void* dev, void* props) {
     if (!d || !p) return ACE_ERROR_DEVICE;
 
     memset(p, 0, sizeof(*p));
-    p->type = ACE_BACKEND_DEVICE_OPENCL;
+    p->type = (ace_device_type_t)ACE_BACKEND_DEVICE_OPENCL;
     strncpy(p->name, d->name, sizeof(p->name) - 1);
     strncpy(p->vendor, d->vendor[0] ? d->vendor : "OpenCL", sizeof(p->vendor) - 1);
     strcpy(p->arch, "opencl");

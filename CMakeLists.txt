@@ -52,6 +52,9 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # 编译警告
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wpedantic)
+    # JIT 前缀由多行相邻字符串拼接，总长超过 ISO C99 最低 4095 字节保证；
+    # GCC/Clang 完整支持该拼接，关闭该可移植性提示以减少噪声。
+    add_compile_options(-Wno-overlength-strings)
 elseif(MSVC)
     add_compile_options(/W3)
 endif()

@@ -1269,7 +1269,9 @@ ace_error_t ace_native_kernel_launch(ace_kernel_t kernel,
     if (nargs > 0 && (!args || !sizes)) return ACE_ERROR_INVALID;
 
     void* processed_args[32];
+    size_t processed_sizes[32];
     for (int i = 0; i < nargs; i++) {
+        processed_sizes[i] = sizes[i];
         if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
@@ -1279,7 +1281,7 @@ ace_error_t ace_native_kernel_launch(ace_kernel_t kernel,
     }
 
     return nk->dev->backend->ops.native->launch(nk->dev->handle, nk->func, cfg,
-                                            processed_args, sizes, nargs, stream_handle);
+                                            processed_args, processed_sizes, nargs, stream_handle);
 }
 
 /* ============================================================================

@@ -18,6 +18,10 @@ target_include_directories(ace_test
 )
 
 # ACE_KERNEL requires C++ for the CPU backend implementation.
+# Explicit -x c++ avoids Clang's deprecation warning for compiling .c inputs in C++ mode.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    set(ACE_CXX_SOURCE_OPTIONS -x c++)
+endif()
 set_source_files_properties(
     test_kernel.c
     test_dtype.c
@@ -38,7 +42,7 @@ set_source_files_properties(
     bench_qwen4.c
     bench_vec_gemv.c
     bench_backends.c
-    PROPERTIES LANGUAGE CXX
+    PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}"
 )
 
 # 1. C API contract tests

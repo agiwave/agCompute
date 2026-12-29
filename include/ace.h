@@ -858,7 +858,7 @@ extern "C" {
                 return ACE_ERROR_INVALID; \
         } \
     } \
-    static ace_kernel_t _ace_get_##name(void) { \
+    static inline ace_kernel_t _ace_get_##name(void) { \
         if (!k_##name) k_##name = ace_kernel_register_cpu(#name, _ace_src_##name, _ace_cpu_launch_##name); \
         return k_##name; \
     }
@@ -899,7 +899,7 @@ extern "C" {
             default: return ACE_ERROR_INVALID; \
         } \
     } \
-    static ace_kernel_t _ace_get_##name(void) { \
+    static inline ace_kernel_t _ace_get_##name(void) { \
         if (!k_##name) k_##name = ace_kernel_register_cpu(#name, _ace_src_##name, _ace_cpu_launch_##name); \
         return k_##name; \
     }

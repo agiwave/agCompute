@@ -72,7 +72,15 @@ static ace_error_t ocl_stream_create(void* dev, void** stream) {
     q = clCreateCommandQueueWithProperties(d->context, d->device, props, &err);
 #endif
     if (!q || err != CL_SUCCESS) {
+        /* 回退到 OpenCL 1.2 API 以兼容仅支持 1.2 的驱动 */
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
         q = clCreateCommandQueue(d->context, d->device, 0, &err);
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
     }
     if (err != CL_SUCCESS || !q) {
         if (q) clReleaseCommandQueue(q);

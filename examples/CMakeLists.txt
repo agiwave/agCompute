@@ -13,8 +13,11 @@ add_executable(example_device_enum example_device_enum.c)
 target_include_directories(example_device_enum PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(example_device_enum PRIVATE ace_core)
 
-# 使用 ACE_KERNEL，按 C++ 编译以支持 CPU 后端统一内核
-set_source_files_properties(example_user_kernels.c PROPERTIES LANGUAGE CXX)
+# 使用 ACE_KERNEL，按 C++ 编译以支持 CPU 后端统一内核；显式 -x c++ 消除 Clang 对 .c 后缀的弃用警告
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    set(ACE_CXX_SOURCE_OPTIONS -x c++)
+endif()
+set_source_files_properties(example_user_kernels.c PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}")
 
 # 2. 用户自定义内核示例
 add_executable(example_user_kernels example_user_kernels.c)
@@ -38,7 +41,7 @@ target_link_libraries(example_runtime_native PRIVATE ace_core m)
 # 5. 高级运行时示例（多流/Graph 重放/统一内存/P2P）
 # 使用 ACE_KERNEL，按 C++ 编译
 add_executable(example_runtime_advanced example_runtime_advanced.c)
-set_source_files_properties(example_runtime_advanced.c PROPERTIES LANGUAGE CXX)
+set_source_files_properties(example_runtime_advanced.c PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}")
 target_include_directories(example_runtime_advanced PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(example_runtime_advanced PRIVATE ace_core m)
 

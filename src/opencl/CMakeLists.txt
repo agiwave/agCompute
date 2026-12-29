@@ -26,6 +26,7 @@ if(OpenCL_FOUND)
     target_compile_definitions(ace_be_opencl PRIVATE
         ACE_BACKEND_EXPORTS
         OPENCL_AVAILABLE=1
+        CL_TARGET_OPENCL_VERSION=210
     )
 
     target_link_libraries(ace_be_opencl PRIVATE

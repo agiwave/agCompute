@@ -8,7 +8,7 @@
 #ifdef _WIN32
 #include <windows.h>
 static inline double ace_bench_ms(void) {
-    static LARGE_INTEGER freq = {0};
+    static LARGE_INTEGER freq;  /* 静态存储零初始化 */
     LARGE_INTEGER now;
     if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&now);

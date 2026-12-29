@@ -110,7 +110,7 @@ ace_error_t cuda_device_props(void* dev, void* props) {
     if (!d || !p) return ACE_ERROR_DEVICE;
 
     memset(p, 0, sizeof(*p));
-    p->type = ACE_BACKEND_DEVICE_CUDA;
+    p->type = (ace_device_type_t)ACE_BACKEND_DEVICE_CUDA;
     strncpy(p->name, d->name, sizeof(p->name) - 1);
     strcpy(p->vendor, "NVIDIA");
     snprintf(p->arch, sizeof(p->arch), "sm_%d%d", d->compute_major, d->compute_minor);

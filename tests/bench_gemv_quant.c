@@ -415,7 +415,7 @@ static const ace_quant_layout_t g_fmt_layouts[FMT_COUNT] = {
     { 256, 210, 2, 1}, /* Q6_K：d fp16 + 128B ql + 64B qh + 16B 缩放 */
 };
 
-typedef struct {
+typedef struct fmt_info {
     int fmt;
     const char* name;
     int opt;   /* 0=朴素内核，1=Qwen4 迁移的 4 行共享激活内核 */

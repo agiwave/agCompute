@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "ace.h"
+#include "ace_runtime.h"
 #include "ace_test.h"
 
 /* ============================================================================
