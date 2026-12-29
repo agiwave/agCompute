@@ -14,6 +14,7 @@
  *  - 设备提供的 lane 编号与单调时钟：k_lane_id / k_clock_ns
  *  - 16x32x16 packed FP16 矩阵 tile：k_mma_f16_16x32x16（按设备报告的实际 lane 校验片段）
  *  - FP32 <-> u32 位模式往返：k_f32_to_u32_bits / k_u32_to_f32_bits（逐位一致，含 NaN payload）
+ *  - FP32 -> FP16 转换：k_f32_to_f16 与主机 ace_float_to_float16 逐位一致（RNE / 次正规 / 下溢）
  *
  * 大网格原子用例（n=100000）超过 CPU 后端 OpenMP 并行阈值，用于捕获
  * “非原子读改写”导致的丢失更新；所有后端都必须在并行规模下给出正确累加和。
@@ -274,6 +275,15 @@ ACE_KERNEL(port_f16_to_f32,
     void port_f16_to_f32(int n, int* in, float* out) {
         int i = GID;
         if (i < n) out[i] = k_f16_to_f32((unsigned short)in[i]);
+    }
+)
+
+/* FP32 -> FP16 位模式转换探针：输入为 FP32 位模式，输出 k_f32_to_f16 的
+ * 16 位半精度位模式；用于校验五端 RNE 舍入、次正规数、下溢与 Inf/NaN 语义一致。 */
+ACE_KERNEL(port_f32_to_f16,
+    void port_f32_to_f16(int n, unsigned int* in, unsigned int* out) {
+        int i = GID;
+        if (i < n) out[i] = (unsigned int)k_f32_to_f16(k_u32_to_f32_bits(in[i]));
     }
 )
 
@@ -888,6 +898,65 @@ static int run_f16_to_f32(ace_device_t dev) {
     return ACE_TEST_PASS;
 }
 
+/* FP32 -> FP16 转换：边界位模式 + 8192 个确定性随机 FP32 位模式，
+ * 与主机 ace_float_to_float16 逐位比对（RNE 舍入、次正规/下溢、Inf/NaN）。 */
+static int run_f32_to_f16(ace_device_t dev) {
+    static const unsigned int edge[] = {
+        0x00000000u, 0x80000000u, /* ±0 */
+        0x3F800000u, 0xBF800000u, /* ±1 */
+        0x3F801000u, 0x3F801001u, /* RNE 平局偶舍入 / 略超平局 */
+        0x38800000u, 0x387FE000u, /* 最小正规 / 略低于最小正规 */
+        0x33000000u, 0x33000001u, /* 半个最小次正规（平局舍入到 0）/ 略超 */
+        0x33800000u, 0x33C00000u, /* 最小次正规 / 1.5 倍最小次正规 */
+        0x34000000u, 0x477FE000u, /* 2 倍最小次正规 / 最大有限值 65504 */
+        0x477FF000u, 0x7F7FFFFFu, /* 上溢边界 / FLT_MAX */
+        0x7F800000u, 0xFF800000u, /* ±Inf */
+        0x7FC00000u, 0x7F800001u, /* qNaN / sNaN */
+        0x7FC02000u, 0x7FFFFFFFu, /* NaN 载荷 / 全 1 NaN */
+    };
+    const int n_edge = (int)(sizeof(edge) / sizeof(edge[0]));
+    const int n_rand = 8192;
+    const int n = n_edge + n_rand;
+    unsigned int* in = (unsigned int*)malloc((size_t)n * sizeof(unsigned int));
+    unsigned int* out = (unsigned int*)malloc((size_t)n * sizeof(unsigned int));
+    ACE_TEST_CHECK(in != NULL && out != NULL);
+
+    for (int i = 0; i < n_edge; i++) in[i] = edge[i];
+    unsigned int seed = 0xACE12345u;
+    for (int i = n_edge; i < n; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        in[i] = seed;
+    }
+    for (int i = 0; i < n; i++) out[i] = 0xDEADBEEFu;
+
+    ace_buffer_t bin = NULL, bo = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)n * sizeof(unsigned int), &bin) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)n * sizeof(unsigned int), &bo) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(bin, in, (size_t)n * sizeof(unsigned int)) == ACE_OK);
+
+    int arg_n = n;
+    void* args[] = {&arg_n, bin, bo};
+    size_t sizes[] = {sizeof(int), 0, 0};
+    ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_port_f32_to_f16(), ACE_DTYPE_INT32,
+                                     (size_t)n, args, sizes, 3) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bo, out, (size_t)n * sizeof(unsigned int)) == ACE_OK);
+
+    for (int i = 0; i < n; i++) {
+        float f;
+        memcpy(&f, &in[i], sizeof(f));
+        unsigned int expect = (unsigned int)ace_float_to_float16(f);
+        ACE_TEST_CHECK_MSG(out[i] == expect,
+                           "f32_to_f16[%d] in=0x%08x got=0x%04x expected=0x%04x",
+                           i, in[i], out[i], expect);
+    }
+    ace_buffer_free(bin);
+    ace_buffer_free(bo);
+    free(in);
+    free(out);
+    return ACE_TEST_PASS;
+}
+
 /* FP32 <-> u32 位模式往返：边界位模式 + 100 万个确定性随机 32 位模式，
  * 逐位校验 out_u 与 out_f 均与输入完全一致（不做 NaN quiet 化 / FTZ）。 */
 static int run_f32_u32_bits(ace_device_t dev) {
@@ -1302,6 +1371,7 @@ static int test_vsum4(ace_device_t dev, void* ud) { (void)ud; return run_vsum4(d
 static int test_vfill4(ace_device_t dev, void* ud) { (void)ud; return run_vfill4(dev); }
 static int test_loop_unroll(ace_device_t dev, void* ud) { (void)ud; return run_loop_unroll(dev); }
 static int test_f16_to_f32(ace_device_t dev, void* ud) { (void)ud; return run_f16_to_f32(dev); }
+static int test_f32_to_f16(ace_device_t dev, void* ud) { (void)ud; return run_f32_to_f16(dev); }
 static int test_f32_u32_bits(ace_device_t dev, void* ud) { (void)ud; return run_f32_u32_bits(dev); }
 
 static ace_test_case_t cases[] = {
@@ -1327,6 +1397,7 @@ static ace_test_case_t cases[] = {
     {"vfill4",             test_vfill4,             NULL},
     {"loop_unroll",        test_loop_unroll,        NULL},
     {"f16_to_f32",         test_f16_to_f32,         NULL},
+    {"f32_to_f16",         test_f32_to_f16,         NULL},
     {"f32_u32_bits",       test_f32_u32_bits,       NULL},
     {"lane_id",            test_lane_id,            NULL},
     {"clock_ns",           test_clock_ns,           NULL},
