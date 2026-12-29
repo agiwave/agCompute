@@ -41,7 +41,7 @@
 | `k_warp_reduce_sum/max/min` | Shuffle fast path | Same as CUDA | Native subgroup or identity fallback | GLSL subgroup | Identity (single lane) |
 | `atomic_add/max/min/cas/xchg/...` | CUDA atomic built-ins | HIP atomic built-ins | OpenCL atomic built-ins | GLSL atomics | `ace_core` API (`__atomic`/`Interlocked`) |
 | Multi-function source (helper + entry) | Supported (`__device__ inline`) | Supported | Supported (`inline`, pointers get `__global`) | Supported (translated to GLSL functions; pointer helpers specialized per call site) | Naturally supported (member functions) |
-| Internal compile config `max_threads` | `__launch_bounds__` | `__launch_bounds__` | Ignored | Ignored | Ignored |
+| Internal compile config `max_threads` | `__launch_bounds__`; when unset, auto-filled from the actual launch block threads (same as HIP) | `__launch_bounds__`; when unset, auto-filled from the actual launch block threads | Ignored | Ignored | Ignored |
 | Internal compile config `max_regs` | NVRTC `--maxrregcount` | Ignored | Ignored | Ignored | Ignored |
 | Internal compile config `opt_level` | NVRTC has no `-O` knob | `-O3` (default `-O2`) | Ignored | Ignored | Ignored |
 | Dynamic shared memory > 48KB | `cuFuncSetAttribute` set automatically before launch | `hipFuncSetAttribute` set automatically before launch | Determined by launch config | Static size of the shared array | `calloc` |

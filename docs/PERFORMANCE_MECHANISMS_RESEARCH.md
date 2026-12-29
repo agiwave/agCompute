@@ -84,6 +84,9 @@ protocol in §6.
 > 2026-12-29 CPU range-execution callback: `ACE_KERNEL` also emits a contiguous-range entry
 > (`ace_cpu_dispatch_range`), removing per-element indirect calls on 1D grids; `bench_backends CPU`
 > vec_add 2.10→6.77–7.10 GB/s, gemm_fp32 0.18→0.40–0.48 GFLOPS; `ctest` 25/25.
+> 2026-12-29 OPT-O02 continuation: CUDA auto-fills `max_threads` from the launch block size so
+> NVRTC emits `__launch_bounds__` like HIP; M1 `gemm_fp32` 1145.7→1204–1229 GFLOPS (+5–7%),
+> `ctest` 25/25.
 
 ### 2.2 Distribution by layer
 
@@ -134,7 +137,7 @@ protocol in §6.
 | ID | Technique | Evidence / Source | AgCompute Counterpart | Status | Priority / Gap | Acceptance & Verification |
 |---|---|---|---|---|---|---|
 | OPT-O01 | Dynamic shared memory > 48 KB opt-in | Strata: `cudaFuncSetAttribute` 155 hits / 26 files | `ace_launch_config_t.shared_mem`; CUDA/HIP auto-call `cu/hipFuncSetAttribute` before launch; shared/L1 carveout not exposed | PARTIAL | P0 / G3 | Add opt-in carveout attribute in backend op table; `test_dynamic_smem` across CUDA/HIP |
-| OPT-O02 | Occupancy + register budget planning (`min_blocks_per_cu`, `shared_carveout`) | Strata: `__launch_bounds__` 683 hits / 85 files; `compute_safe_persistent_grid` in `rdna3_wddm_guard.hpp` | Internal `max_threads`/`max_regs`; no `min_blocks_per_cu` or device-derived occupancy hint | PARTIAL | P0 / G3 | Extend config with append-only fields (default 0 = current behavior); occupancy parity test |
+| OPT-O02 | Occupancy + register budget planning (`min_blocks_per_cu`, `shared_carveout`) | Strata: `__launch_bounds__` 683 hits / 85 files; `compute_safe_persistent_grid` in `rdna3_wddm_guard.hpp` | Internal `max_threads`/`max_regs`; CUDA and HIP both auto-fill `max_threads` from the actual launch block when unset (`__launch_bounds__`); no `min_blocks_per_cu` or device-derived occupancy hint | PARTIAL | P0 / G3 | Extend config with append-only fields (default 0 = current behavior); occupancy parity test; M1 CUDA auto launch_bounds: gemm_fp32 1145.7→1204–1229 GFLOPS (+5–7%), `ctest` 25/25 (wall 123.6→149.0 s from per-block-size JIT variants in Qwen4 test) |
 | OPT-O03 | Persistent grid / grid-stride workgroups with device-derived sizing | Strata: `Q8P_PERSIST_GRID=640` in `native_mmvq.cu:3896`; `megakernel_gdn.cu` | `ace_device_suggest_grid()` in `src/core/engine_device.c`: `compute_units × ceil(max_threads_per_cu/block)`, conservative fallback 1 on unknown metadata; declared in `include/ace.h` | IMPLEMENTED | P0 / G3 | `test_perf_primitives` `persistent_grid` (grid-stride coverage exactly-once, block=0 fallback parity) on all available backends |
 | OPT-O04 | Bounded device-side grid barrier / TDR-safe spin budget | Strata: `rdna3_spin_budget_ticks` 150 ms WDDM / 1500 ms Linux, `wall_clock64()` sampled every 256 iterations, `mapped_stall` | `BARRIER()` is block-level only; `k_clock_ns()` exists (CPU `ace_cpu_clock_ns`, GPU clock64); no grid barrier or spin budget | NOT IMPLEMENTED | P0 / G4 | `k_grid_barrier()` + `k_spin_budget_ns()` with stall reporting; WDDM-safe budget test on HIP |
 | OPT-O05 | Device wall-clock / timing primitive | Strata: `wall_clock64()` | `k_clock_ns()` in `include/ace.h` mapped on CPU/CUDA/HIP/OpenCL/Vulkan | IMPLEMENTED | - | Portable primitive with documented units; `test_kernel.c` |
@@ -365,7 +368,8 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-29 | OPT-B16 | refined (`PARTIAL`) | CPU 1D fast indexing (`vec_add` 1.36→2.10 GB/s); multi-team concurrent blocks measured and reverted (HT contention: barrier-heavy kernels ~2× slower); `bench_launch_geometry` buffer/warm-up fix → auto vs fixed-256 0.35–0.39 vs 10.1–12.1 ms/launch (~29–31×) | `b2d1670` |
 | 2026-12-29 | OPT-B18 | refined (`IMPLEMENTED`) | x86 `pause` spin hint + oversubscription-aware yield (16-thread barrier 73.2→14.7 µs, 8-thread 5.8→3.9 µs); `ctest` 25/25, wall 144.5→121.9 s | `81f2dac` |
 | 2026-12-29 | OPT-B16 | refined (`PARTIAL`) | CPU 1D contiguous-range execution entry (`ace_cpu_thread_range_fn_t` / `ace_cpu_dispatch_range`): per-thread range, incremental coordinate update, direct member call (no per-element indirect call); `bench_backends CPU` vec_add 2.10→6.77–7.10 GB/s, gemm_fp32 0.18→0.40–0.48 GFLOPS; auto vs fixed-256 0.435 vs 14.3 ms/launch (~33×); `ctest` 25/25, wall 126.0 s | `fbdc828` |
-| 2026-12-29 | OPT-B16 | refined (`PARTIAL`) | CPU range entry preloads kernel arguments into a local tuple before the loop (`cpu_load_member_args` / `cpu_call_member_loaded`), keeping reference parameters by reference; `bench_backends CPU` vec_add 6.7–8.7 GB/s, fma_peak_est 3.7–4.2 GFLOPS (host-noisy); `ctest` 25/25, wall 123.6 s | this commit |
+| 2026-12-29 | OPT-B16 | refined (`PARTIAL`) | CPU range entry preloads kernel arguments into a local tuple before the loop (`cpu_load_member_args` / `cpu_call_member_loaded`), keeping reference parameters by reference; `bench_backends CPU` vec_add 6.7–8.7 GB/s, fma_peak_est 3.7–4.2 GFLOPS (host-noisy); `ctest` 25/25, wall 123.6 s | `af5272e` |
+| 2026-12-29 | OPT-O02 | refined (`PARTIAL`) | CUDA auto-fills `max_threads` from launch block size so NVRTC emits `__launch_bounds__` (HIP parity); M1 `bench_backends CUDA` gemm_fp32 1145.7→1204–1229 GFLOPS (+5–7%), vec_add/fma unchanged; `ctest` 25/25, wall 123.6→149.0 s (extra JIT variants for multiple block sizes) | this commit |
 | 2026-12-29 | docs | dedup + device inventory | Added `docs/DEVICES.md` (single source for supported/verified devices); deduplicated README/BACKEND_STATUS/API/PERFORMANCE/ROADMAP/RESEARCH sections to reference it and the tracker | this commit |
 
 ---

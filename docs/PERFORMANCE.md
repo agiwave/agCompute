@@ -11,7 +11,7 @@ Device inventory, capabilities and per-host verification results are maintained 
 
 | ID | Environment | Used for |
 |---|---|---|
-| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5–§3.6 latest CPU results |
+| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5–§3.7 latest results |
 | M2 | Windows host: GTX 960M (NVRTC 11.8) + OpenCL NVIDIA ICD + Vulkan GTX 960M / Intel HD 530 | §3.2–§3.4 internal-mechanism A/B |
 | M3 | Linux host: Ultra 7 265K + RTX A3000 (CUDA 13.1) + OpenCL + HIP gfx906 + Vulkan ×4 | §3.1 launch-floor baseline |
 
@@ -271,6 +271,18 @@ Internal to the CPU backend; kernel sources, `ACE_KERNEL` usage and caller code 
   (before: 6.8–7.1 GB/s / 3.4 GFLOPS), no regression; `ctest` 25/25.
 - **Not changed**: 2D/3D grids and block-level (`ACE_SHARED` / `BARRIER`) kernels still use the
   existing thread callback path; range fast path applies only when `is_1d` and a range entry exists.
+
+### 3.7 CUDA Auto Launch Bounds (OPT-O02 continuation, M1)
+
+Internal to the CUDA backend; no API or kernel-source change. When the caller has not set
+`ace_compile_config_t.max_threads`, `cuda_kernel_launch_async` now fills it from the actual launch
+block size so NVRTC emits `__launch_bounds__(block_threads)` (the HIP backend already did this).
+The compile cache key includes this derived config, so different block sizes keep distinct
+variants. M1 `bench_backends CUDA` (GTX 1050 Ti, sm_61): `gemm_fp32` **1145.7 → 1204–1229 GFLOPS
+(+5–7%)**, `vec_add` 95.6–96.1 GB/s and `fma_peak_est` ~2.47–2.48 TFLOPS unchanged. Full `ctest`
+**25/25** passing; wall time 123.6 → 149.0 s because `Qwen4_Kernel_Test` launches the same kernels
+with several distinct block sizes (32/64/128/256), each compiling one variant — a one-time cold
+cost per kernel geometry, not a steady-state regression.
 
 ---
 

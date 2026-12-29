@@ -203,8 +203,22 @@ ace_error_t cuda_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_def,
 
     cuCtxSetCurrent(d->context);
 
+    /* 自动以实际启动线程数生成 __launch_bounds__（与 HIP 后端对齐）：
+     * 缺省时 NVRTC 按最大 1024 线程/块约束寄存器用量；按真实块大小给出
+     * 上界可让编译器在中小块上使用更多寄存器做指令级并行。调用方显式
+     * 配置 max_threads 时优先；不同线程数的编译产物由缓存键自然区分。 */
+    ace_kernel_def_t eff_def = *kernel_def;
+    ace_compile_config_t auto_cfg;
+    const ace_compile_config_t* given_cfg = (const ace_compile_config_t*)kernel_def->config;
+    const int launch_threads = (int)(cfg->block[0] * cfg->block[1] * cfg->block[2]);
+    if (launch_threads > 0 && (!given_cfg || given_cfg->max_threads <= 0)) {
+        auto_cfg = given_cfg ? *given_cfg : ace_compile_default();
+        auto_cfg.max_threads = launch_threads;
+        eff_def.config = &auto_cfg;
+    }
+
     /* 查找缓存的内核（键含编译配置，避免不同特化串缓存） */
-    int kernel_id = ace_kernel_cache_key(kernel_def);
+    int kernel_id = ace_kernel_cache_key(&eff_def);
     int bucket = kernel_id % KERNEL_CACHE_SIZE;
     cuda_kernel_t* cached = d->kernel_cache.buckets[bucket];
     while (cached) {
@@ -217,7 +231,7 @@ ace_error_t cuda_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_def,
     /* 如果未缓存，编译内核 */
     if (!cached) {
 #ifdef NVRTC_AVAILABLE
-        ace_error_t err = compile_and_cache_kernel(d, kernel_def, kernel_id, bucket, &cached);
+        ace_error_t err = compile_and_cache_kernel(d, &eff_def, kernel_id, bucket, &cached);
         if (err != ACE_OK) {
             return err;
         }
