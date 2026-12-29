@@ -59,17 +59,17 @@ protocol in §6.
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 44 | 39.6% |
-| `PARTIAL` | 20 | 18.0% |
-| `NOT IMPLEMENTED` | 19 | 17.1% |
+| `IMPLEMENTED` | 45 | 40.2% |
+| `PARTIAL` | 19 | 17.0% |
+| `NOT IMPLEMENTED` | 19 | 17.0% |
 | `DEFERRED` | 2 | 1.8% |
-| `OUT OF SCOPE` | 25 | 22.5% |
+| `OUT OF SCOPE` | 25 | 22.3% |
 | `VALIDATION PENDING` | 1 | 0.9% |
-| **Total tracked techniques** | **111** | 100% |
+| **Total tracked techniques** | **112** | 100% |
 
-> Updated 2026-12-30: C04, T04, O03, M04, M05, T09, O10, M08, B02, M09, O11, B18 promoted
+> Updated 2026-12-30: C04, T04, O03, M04, M05, T09, O10, M08, B02, M09, O11, B18, P05 promoted
 > `PARTIAL`/`NOT IMPLEMENTED` → `IMPLEMENTED` (commits `9c46f17`, `fd2cd48`, `c3cf6a6`, `bb6ddad`,
-> `8776862`, `1f1de65`, `66ae1f6`, `29b6e70`, `8efd5ee`, `5b22971`, `da935db`); O06 benchmark landed
+> `8776862`, `1f1de65`, `66ae1f6`, `29b6e70`, `8efd5ee`, `5b22971`, `da935db`, `96bdec1`); O06 benchmark landed
 > (`8a7da70`, CUDA/OpenCL batch-mode ≤2 µs/call; see §6.2).
 > Local Windows regression added `d37474e` (CUDA/OpenCL build + FP16 emulation consistency),
 > `24e0637` (Vulkan non-conformant D3D12 bridge ICD filtering); internal launch geometry
@@ -85,14 +85,14 @@ protocol in §6.
 | C | Compile-time specialization & codegen | 10 | 3 | 3 | 2 | 0 | 2 | 0 |
 | O | Occupancy, launch floor & persistent grid | 11 | 6 | 3 | 1 | 0 | 0 | 1 |
 | M | Memory hierarchy, layout & async pipeline | 12 | 10 | 2 | 0 | 0 | 0 | 0 |
-| P | Inter-kernel overlap, graph & dependency | 6 | 2 | 2 | 2 | 0 | 0 | 0 |
+| P | Inter-kernel overlap, graph & dependency | 6 | 3 | 1 | 2 | 0 | 0 | 0 |
 | T | Tensor cores, ISA tiers & compute | 12 | 4 | 2 | 4 | 1 | 1 | 0 |
 | Q | Quantization & numeric contract | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | S | Runtime scheduling, residency & multi-device | 10 | 5 | 2 | 1 | 0 | 2 | 0 |
 | A | Calibration, profiling & A/B methodology | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
 | B | Backend infrastructure & runtime knobs | 18 | 10 | 4 | 3 | 1 | 0 | 0 |
-| **Total** | | **111** | **44** | **20** | **19** | **2** | **25** | **1** |
+| **Total** | | **112** | **45** | **19** | **19** | **2** | **25** | **1** |
 
 ### 2.3 Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
@@ -163,7 +163,7 @@ protocol in §6.
 | OPT-P02 | Graph capture / instantiation / launch on CUDA & HIP | Strata: `cudaGraph` 359 hits / 22 files | `ace_graph_begin_capture/end_capture/instantiate/launch/upload/destroy` on CUDA/HIP | IMPLEMENTED | - / P0 | `test_runtime.c`, `test_gateway.c`; benchmark decode-window capture (see O06) |
 | OPT-P03 | Per-kernel graph-capture compatibility metadata | Strata: PDL only between kernel nodes, never after memcpy/memset/host func/event | No kernel metadata for capture legality | NOT IMPLEMENTED | P1 / G6 | Kernel capability flags validated at graph edge construction; `test_graph_legality` |
 | OPT-P04 | Device-side stream wait value (`ace_stream_wait_value32`) | Strata: atomic sequence counters / device doorbell | CUDA and HIP only; CPU/OpenCL/Vulkan return `ACE_ERROR_NOT_SUPPORTED` | PARTIAL | P2 / G6 | Portable doorbell/dependency token abstraction across CUDA semaphore, HSA signal, Vulkan timeline semaphore, OpenCL marker, CPU atomic |
-| OPT-P05 | Stream-host callback (`ace_stream_launch_host_func`) | Strata: async helper protocol | Implemented on CPU/CUDA/HIP/OpenCL; absent on Vulkan | PARTIAL | P1 | Add Vulkan implementation or documented `ACE_ERROR_NOT_SUPPORTED` fallback; cross-backend test |
+| OPT-P05 | Stream-host callback (`ace_stream_launch_host_func`) | Strata: async helper protocol | Implemented on all five backends; `src/vulkan/vulkan_runtime_ext.c:vk_stream_launch_host_func` flushes+waits prior stream work then invokes the callback on the host thread (stricter host-ordered semantics than CUDA/OpenCL async callbacks, no extra thread, caller API unchanged) | IMPLEMENTED | P1 | `test_runtime.c:stream_host_func` PASS on CPU/CUDA/OpenCL/Vulkan ×2 (5 devices): callback fires after preceding async kernel and buffer contents are correct |
 | OPT-P06 | Stream priorities and event-based cross-stream sync | Strata: hot/cold/PLE stream roles | `ace_stream_create_with_priority`, `ace_event_*`, `ace_stream_wait_event` | IMPLEMENTED | - | `test_runtime.c`, `test_multidevice.c` |
 
 ### Group T — Tensor Cores, ISA Tiers and Compute
@@ -353,6 +353,7 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-30 | OPT-M09 | `NOT IMPLEMENTED` → `IMPLEMENTED` | Core-internal best-fit device buffer reuse pool (no public API, `ACE_BUFFER_POOL=0` A/B); `test_buffer_pool` + `bench_buffer_pool` PASS on 5 devices; CUDA/Vulkan repeated alloc/free ~500–600 µs → ~0.1–0.2 µs | `29b6e70` |
 | 2026-12-30 | OPT-O11 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Vulkan descriptor-set value caching + up to 32 dispatches per stream batch, with flush+wait before descriptor mutation or pipeline rebuild; `bench_launch_floor` async 201→5.02 µs/call (GTX 960M) and 204→13.23 µs/call (Intel HD 530); `ctest` 25/25 | `8efd5ee` |
 | 2026-12-30 | OPT-B18 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Lightweight CPU generation barrier with adaptive spin and thread-private context replaces libgomp `#pragma omp barrier` in blocked dispatch and `BARRIER()`; 4-thread barrier 153.6→0.34 µs, CPU block kernel 327→1.6 ms/launch; `ctest` 25/25 | `5b22971`, `da935db` |
+| 2026-12-30 | OPT-P05 | `PARTIAL` → `IMPLEMENTED` | Vulkan `vk_stream_launch_host_func` (flush+wait then host-ordered callback) + `test_runtime.c:stream_host_func` covering all 5 local devices; `ctest` 25/25 | `96bdec1` |
 
 ---
 

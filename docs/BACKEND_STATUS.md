@@ -225,7 +225,7 @@ OpenCL NVIDIA ICD + Vulkan GTX 960M/Intel HD 530): all core CTest cases pass (25
 - `Qwen4_Kernel_Test`: 24/24 passed
 - `Mixed_Dtype_Test`: 8/8 passed
 - `Device_Lib_Test`: 24/24 passed
-- `Runtime_Test`: 36/36 passed (device properties/capability macros/events/async invocation/native wrapping x all backends; 4 skipped where a backend lacks an extension)
+- `Runtime_Test`: Windows 5-device 28/28 passed (2 skipped where a backend lacks an extension); Linux 8-device baseline 44/44 passed (4 skipped) — device properties/capability macros/events/async invocation/stream host callback (`OPT-P05`)/native wrapping x all backends
 - `Arch_Guards_Test`: 8/8 passed (JIT-injected `ACE_DEVICE_ARCH_TIER`/`ACE_WAVE_SIZE`/`ACE_DEVICE_CAPS`/`ACE_HAS_*` vs host `ace_device_props` parity x CPU/CUDA/OpenCL/HIP/Vulkan)
 - `Perf_Primitives_Test`: 24/24 passed (`ace_device_suggest_grid` persistent coverage, `k_nt_load`/`k_prefetch`, `k_swizzle_xor`/`k_lds_pad` x all backends)
 - `Launch_Geometry_Test`: PASS (internal `ace_device_auto_launch_1d` correctness and auto block range on software-SIMT devices; explicit `ace_launch_config_t` still wins)
