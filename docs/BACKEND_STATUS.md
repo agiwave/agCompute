@@ -215,7 +215,7 @@ Each backend contains:
 
 Linux 8-device baseline (CPU + NVIDIA CUDA + OpenCL + HIP gfx906 + Vulkan x4):
 all core CTest cases pass (22/22). Windows 5-device local validation (CPU + CUDA GTX 960M +
-OpenCL NVIDIA ICD + Vulkan GTX 960M/Intel HD 530): all core CTest cases pass (24/24). Per-device summary:
+OpenCL NVIDIA ICD + Vulkan GTX 960M/Intel HD 530): all core CTest cases pass (25/25). Per-device summary:
 - `API_Test`: 7/7 passed
 - `Memory_Test`: 72/72 passed
 - `Kernel_Test`: 88/88 passed
@@ -231,6 +231,7 @@ OpenCL NVIDIA ICD + Vulkan GTX 960M/Intel HD 530): all core CTest cases pass (24
 - `Launch_Geometry_Test`: PASS (internal `ace_device_auto_launch_1d` correctness and auto block range on software-SIMT devices; explicit `ace_launch_config_t` still wins)
 - `Async_Copy_Test`: PASS (OPT-M08 `ACE_ASYNC_COPY*` multi-segment copy, unaligned source offsets, FLOAT32/FLOAT16/BFLOAT16 x CPU/CUDA/OpenCL/Vulkan x2; CUDA sm_80+ `cp.async` and HIP code-level aligned only)
 - `Pipeline_Test`: PASS (OPT-B02 portable 4-tile double-buffered global→shared pipeline built on OPT-M08 + OPT-M05, FLOAT32/FLOAT16/BFLOAT16 x 5 devices)
+- `Buffer_Pool_Test`: PASS (OPT-M09 core-internal best-fit device buffer reuse pool: repeated alloc/free, best-fit reuse, multi-buffer liveness, out-of-order frees and content isolation x 5 devices)
 - `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`: 3/3 passed each (ISA caps sanity, `ace_cpu_dot4_i8` parity vs portable reference, `ACE_FORCE_CPU_ISA=base` downgrade)
 - `Profile_Test`: 24/24 passed (kernel profiling callback: immediate host-side timing, device-side async timing, zero callbacks when disabled x all backends)
 - `Gateway_Test`: PASS
@@ -247,9 +248,10 @@ Current optimizations include CUDA/HIP stream-level synchronization, disabling p
 reusing host staging buffers, removing `getenv` and repeated scans from the gateway/CPU hot paths, gating Vulkan debug output,
 device capability bitmask discovery (OPT-T04), JIT-injected arch guard macros (OPT-C04), CPU ISA-tiered dispatch (OPT-T09),
 internal launch-geometry auto-tuning (OPT-O10 / partial OPT-B16), portable async global→shared copy (OPT-M08),
+internal device buffer reuse pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
 and the optional kernel profiling callback `ace_kernel_profile_set`.
 
-> The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel HD Graphics 530 + NVIDIA GeForce GTX 960M) and with `libvulkan-dev` + `libshaderc-dev` (Linux, verified on Intel ARL / AMD RADV VEGA20 / NVIDIA A3000 / llvmpipe); non-conformant Mesa Dozen D3D12 bridge ICDs (`conformanceVersion=0`, `VK_DRIVER_ID_MESA_DOZEN`) are filtered internally in `src/vulkan/vulkan_device.c`. Full `ctest` passes 22/22 (Linux, 2026-12-30) and 24/24 (Windows, 2026-12-30).
+> The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel HD Graphics 530 + NVIDIA GeForce GTX 960M) and with `libvulkan-dev` + `libshaderc-dev` (Linux, verified on Intel ARL / AMD RADV VEGA20 / NVIDIA A3000 / llvmpipe); non-conformant Mesa Dozen D3D12 bridge ICDs (`conformanceVersion=0`, `VK_DRIVER_ID_MESA_DOZEN`) are filtered internally in `src/vulkan/vulkan_device.c`. Full `ctest` passes 22/22 (Linux, 2026-12-30) and 25/25 (Windows, 2026-12-30).
 
 ### Backend Test Coverage
 - CPU: pass (single-threaded static template execution)

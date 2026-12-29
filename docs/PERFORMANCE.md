@@ -129,7 +129,8 @@ graph capture/instantiate/replay of 32 noop kernels. Measured µs/call:
 Observations:
 - **Batched async submission meets the ≤2 µs/call acceptance on CUDA (1.61) and OpenCL (1.69)**; HIP is close (2.27). The decode path should use `ace_kernel_launch_async` + a single `ace_stream_sync` instead of per-launch synchronous submission.
 - **Small-graph replay is slower than batched submission** (25.6 / 45.1 µs/call): graph instantiate/upload cost is not amortized over only 32 noop nodes. Graph payoff requires decode-window-scale capture (hundreds of nodes) — tracked as future work under OPT-O06/OPT-P02.
-- Vulkan launch floor is driver-dominated (22–170 µs/call across four devices) and its async path shows no batching benefit on this machine; Vulkan graph capture is not implemented (returns `ACE_ERROR_NOT_SUPPORTED`).
+- Vulkan launch floor is driver-dominated (22–170 µs/call across four devices in the Linux baseline) and its async path showed no batching benefit before OPT-O11; Vulkan graph capture is not implemented (returns `ACE_ERROR_NOT_SUPPORTED`).
+- **Windows local re-measurement after OPT-O11** (§3.3): internal Vulkan descriptor caching + stream batching cut `launch_async` from ~201–204 µs/call to **5.02** (GTX 960M) and **13.23 µs/call** (Intel HD 530), now the lowest GPU async floor on this machine; CUDA 33.77, OpenCL 9.47, CPU 0.60 µs/call.
 - CPU launch floor is 0.03 µs/call on both paths (static template execution, no JIT).
 
 ### 3.2 Internal Launch Geometry and Portable Async Copy (OPT-O10 / OPT-B16 / OPT-M08)
@@ -138,17 +139,19 @@ Both mechanisms are **fully internal**: `ace_kernel_invoke` and user `ACE_KERNEL
 device/vendor/ISA branching; explicit `ace_launch_config_t` passed to `ace_kernel_launch` always takes
 precedence.
 
-**Internal launch geometry (OPT-O10, commit `8776862`)** — `ace_device_auto_launch_1d()` in
-`src/core/engine_device.c` caches `ace_kernel_needs_block()` (detects `BARRIER(` / `ACE_SHARED(`)
-per kernel template. Hardware-subgroup GPUs keep `block=256`; software-SIMT devices with block-level
-kernels converge to `[32,64]` derived from `4×compute_units`, avoiding the 256-thread block barrier
-storm on 8-core CPUs. `bench_launch_geometry` A/B (auto vs explicit `block=256`):
+**Internal launch geometry (OPT-O10 / partial OPT-B16, commits `8776862`, `12cd194`)** —
+`ace_device_auto_launch_1d()` in `src/core/engine_device.c` caches `ace_kernel_needs_block()`
+(detects `BARRIER(` / `ACE_SHARED(`) per kernel template. Hardware-subgroup GPUs keep `block=256`;
+software-SIMT devices with block-level kernels converge to a power-of-two `[4,64]` team at ~half
+hardware concurrency, avoiding the 256-thread block barrier storm on 8-core CPUs. Latest
+`bench_launch_geometry` A/B (auto vs explicit `block=256`):
 
 | Device | auto (ms/launch) | fixed 256 (ms/launch) | Speedup |
 |---|---:|---:|---:|
-| CPU | **446.908** | 630.747 | **1.41×** |
-| CUDA (GTX 960M) | **0.071** | 0.087 | 1.23× |
-| OpenCL (NVIDIA ICD) | **0.129** | 0.141 | 1.09× |
+| CPU | **312.858** | 840.519 | **2.69×** |
+| CUDA (GTX 960M) | **0.048** | 0.047 | ~1.0× |
+| OpenCL (NVIDIA ICD) | fluctuates | fluctuates | 0.80–1.13× |
+| Vulkan (GTX 960M) | **0.288** | 0.321 | 1.11× |
 
 `test_launch_geometry` verifies numerical correctness of block-level kernels and the expected auto
 block range on software-SIMT devices, while non-block kernels keep `block=256`.
@@ -165,6 +168,38 @@ the CUDA sm_80+ `cp.async` path and HIP path are code-level aligned only on this
 `tests/test_pipeline.c` (OPT-B02) further exercises M08 in a portable 4-tile double-buffered
 global→shared pipeline (prefetch next tile while computing current tile), passing on all 5 devices;
 instruction-level `cp.async` overlap on sm_80+ hardware remains unmeasured locally.
+
+### 3.3 Internal Buffer Pool and Vulkan Stream Batching (OPT-M09 / OPT-O11)
+
+Both optimizations are **framework-internal** and require no caller changes:
+
+**Internal device buffer reuse pool (OPT-M09, commit `29b6e70`)** — `src/core/engine_memory.c`
+best-fit reuses native buffers from regular `ace_buffer_alloc/free` (128 entries, ≤16 MB each,
+≤64 MB/device, `ACE_BUFFER_POOL=0` for A/B diagnostics). Managed / Async / Wrap allocations keep
+their original semantics; the pool is flushed on `ace_device_release()` and `ace_cleanup()`.
+`bench_buffer_pool` repeated alloc/free A/B (µs per alloc+free, on vs off):
+
+| Device | pool on | pool off | Reduction |
+|---|---:|---:|---:|
+| CPU | 0.128 / 0.106 / 0.107 | 0.205 / 1.054 / 31.503 | up to ~294× |
+| CUDA (GTX 960M) | 0.193 / 0.121 / 0.202 | 504.665 / 543.897 / 543.722 | ~2600–4400× |
+| OpenCL (NVIDIA ICD) | 0.115 / 0.116 / 0.117 | 2.239 / 2.186 / 2.392 | ~19× |
+| Vulkan (GTX 960M) | 0.114 / 0.113 / 0.114 | 467.331 / 489.545 / 602.654 | ~4100–5300× |
+
+`test_buffer_pool` verifies best-fit reuse, multi-buffer liveness, out-of-order frees and content
+isolation on all 5 local devices.
+
+**Vulkan descriptor caching + stream batching (OPT-O11, commit `8efd5ee`)** —
+`vk_cached_kernel_t` caches the last bound `VkBuffer` handles so `vkUpdateDescriptorSets` only runs
+when bindings actually change; `vk_stream_flush()`/`vk_stream_sync()` accumulate up to 32 dispatches
+into one command buffer and one `vkQueueSubmit`, flushing and waiting before any descriptor mutation
+or pipeline rebuild so in-flight batches never race with descriptor updates. `bench_launch_floor`
+Windows before/after (batch-32 async + single `ace_stream_sync`, µs/call):
+
+| Device | before OPT-O11 | after OPT-O11 | Speedup |
+|---|---:|---:|---:|
+| Vulkan (GTX 960M) | 201.44 | **5.02** | **40×** |
+| Vulkan (Intel HD 530) | 204.00 | **13.23** | **15×** |
 
 ---
 
@@ -217,4 +252,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 - `Profile_Test`: passing on CPU / CUDA / OpenCL / Vulkan (immediate host-side records, async launch record count and monotonically increasing sequence, zero callbacks when disabled).
 - Issues found and fixed during regression are described in §2.2 (`cl_mem` handle caching), §2.3 (3D NDRange), and §2.6 (CPU block-level reduction semantics).
 - Linux re-baseline (2026-12-30): full `ctest` 22/22 passing on CPU / CUDA / OpenCL / HIP / Vulkan (8 devices), including the new `Arch_Guards_Test` (8/8), `Perf_Primitives_Test` (24/24), `Cpu_Isa_Test` and `Cpu_Isa_Force_Base_Test` (3/3 each). `bench_launch_floor` results in §3.1.
-- Windows re-baseline (2026-12-30): full `ctest` **24/24** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test`, `Async_Copy_Test` and `Pipeline_Test`; results in §3.2. HIP/ROCm and Metal are not testable on this machine.
+- Windows re-baseline (2026-12-30): full `ctest` **25/25** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test`, `Async_Copy_Test`, `Pipeline_Test` and `Buffer_Pool_Test`; results in §3.2 and §3.3. HIP/ROCm and Metal are not testable on this machine.
