@@ -57,6 +57,19 @@ static void cpu_barrier_yield(void) {
 #endif
 }
 
+static int cpu_omp_max_threads_cached(void) {
+#ifdef ACE_CPU_USE_OPENMP
+    static int v = 0;
+    if (v <= 0) {
+        v = omp_get_max_threads();
+        if (v <= 0) v = 1;
+    }
+    return v;
+#else
+    return 1;
+#endif
+}
+
 void cpu_block_barrier_wait(cpu_block_barrier_t* b) {
     if (!b || b->team_size <= 1) return;
     int gen = cpu_barrier_generation_load(b);
@@ -65,9 +78,23 @@ void cpu_block_barrier_wait(cpu_block_barrier_t* b) {
         ace_cpu_atomic_add_i32(&b->generation, 1);
         return;
     }
+    /* 超订阅（团队线程数超过可用 OpenMP 线程数）时，自旋只会抢占本应运行
+     * 其它队友的 CPU，改为短暂自旋后立即让出；正常团队自旋时插入处理器
+     * 暂停提示，降低 x86 超线程同核争抢。 */
+    const int oversubscribed = (b->team_size > cpu_omp_max_threads_cached());
+    const int budget = oversubscribed ? 64 : ACE_CPU_BARRIER_SPIN_BUDGET;
     int spins = 0;
     while (cpu_barrier_generation_load(b) == gen) {
-        if (++spins >= ACE_CPU_BARRIER_SPIN_BUDGET) {
+        if (!oversubscribed) {
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+  #if defined(_MSC_VER)
+            _mm_pause();
+  #else
+            __builtin_ia32_pause();
+  #endif
+#endif
+        }
+        if (++spins >= budget) {
             cpu_barrier_yield();
             spins = 0;
         }
@@ -131,6 +158,35 @@ static void cpu_fill_thread_info(ace_cpu_thread_info_t* info, size_t idx,
     info->shared_mem_size = 0;
 }
 
+/* 1D 网格快速填充：ny==nz==by==bz==1 时所有索引可由 (idx, bid, lid) 直接
+ * 得出，避免通用路径每个逻辑线程做多次整数除法/取模（CPU 软件 SIMT 的
+ * 热点开销之一）。 */
+static inline void cpu_fill_thread_info_1d(ace_cpu_thread_info_t* info, size_t idx,
+                                           size_t bid, size_t lid, const cpu_grid_t* g) {
+    info->gid = (int)idx;
+    info->gid_x = (int)idx;
+    info->gid_y = 0;
+    info->gid_z = 0;
+    info->lid = (int)lid;
+    info->lid_x = (int)lid;
+    info->lid_y = 0;
+    info->lid_z = 0;
+    info->bid = (int)bid;
+    info->bid_x = (int)bid;
+    info->bid_y = 0;
+    info->bid_z = 0;
+    info->bsize = (int)g->bsize;
+    info->bsize_x = (int)g->bx;
+    info->bsize_y = 1;
+    info->bsize_z = 1;
+    info->nblocks = (int)g->nblocks;
+    info->grid_x = (int)g->gx;
+    info->grid_y = 1;
+    info->grid_z = 1;
+    info->shared_mem = NULL;
+    info->shared_mem_size = 0;
+}
+
 static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kernel_ctx,
                                      void** args, ace_cpu_thread_fn_t thread_fn) {
     if (!cfg || !kernel_ctx || !thread_fn) return ACE_ERROR_INVALID;
@@ -152,6 +208,7 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
     if (total / g.nx != g.ny * g.nz) return ACE_ERROR_INVALID;
     g.bsize = g.bx * g.by * g.bz;
     g.nblocks = g.gx * g.gy * g.gz;
+    int is_1d = (g.ny == 1 && g.nz == 1 && g.by == 1 && g.bz == 1);
 
 #ifdef ACE_CPU_USE_OPENMP
     if (g_blocked_mode) {
@@ -165,7 +222,8 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
          * 避免为每个 block 重复 fork/join OpenMP team。
          * 注意：不能把 team 缩到硬件核数再做软件 SIMT 分批——k_reduce_sum /
          * k_prefix_scan 等块级归约要求全部 BSIZE 个逻辑线程同时参与障碍同步，
-         * 分批会破坏结果（语义一致性优先于 CPU 端调度开销优化）。 */
+         * 分批会破坏结果（语义一致性优先于 CPU 端调度开销优化）。
+         * 1D 路径按块线性索引直接推导索引，避免逐块除法/取模。 */
         int bsize_i = (int)g.bsize;
         int team_ok = 1;
         cpu_block_barrier_t barrier;
@@ -184,19 +242,31 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
                 size_t rest = (size_t)tid / g.bx;
                 size_t ly = rest % g.by;
                 size_t lz = rest / g.by;
-                for (size_t bz = 0; bz < g.gz; bz++) {
-                    for (size_t by = 0; by < g.gy; by++) {
-                        for (size_t bx = 0; bx < g.gx; bx++) {
-                            size_t x = bx * g.bx + lx;
-                            size_t y = by * g.by + ly;
-                            size_t z = bz * g.bz + lz;
-                            size_t idx = x + g.nx * (y + g.ny * z);
-                            ace_cpu_thread_info_t info;
-                            cpu_fill_thread_info(&info, idx, &g);
-                            info.shared_mem = shared;
-                            info.shared_mem_size = shared_size;
-                            thread_fn(kernel_ctx, args, &info);
-                            cpu_block_barrier_wait(&barrier);
+                if (is_1d) {
+                    for (size_t b = 0; b < g.nblocks; b++) {
+                        size_t idx = b * g.bx + lx;
+                        ace_cpu_thread_info_t info;
+                        cpu_fill_thread_info_1d(&info, idx, b, lx, &g);
+                        info.shared_mem = shared;
+                        info.shared_mem_size = shared_size;
+                        thread_fn(kernel_ctx, args, &info);
+                        cpu_block_barrier_wait(&barrier);
+                    }
+                } else {
+                    for (size_t bz = 0; bz < g.gz; bz++) {
+                        for (size_t by = 0; by < g.gy; by++) {
+                            for (size_t bx = 0; bx < g.gx; bx++) {
+                                size_t x = bx * g.bx + lx;
+                                size_t y = by * g.by + ly;
+                                size_t z = bz * g.bz + lz;
+                                size_t idx = x + g.nx * (y + g.ny * z);
+                                ace_cpu_thread_info_t info;
+                                cpu_fill_thread_info(&info, idx, &g);
+                                info.shared_mem = shared;
+                                info.shared_mem_size = shared_size;
+                                thread_fn(kernel_ctx, args, &info);
+                                cpu_block_barrier_wait(&barrier);
+                            }
                         }
                     }
                 }
@@ -213,6 +283,34 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
 
 #ifdef ACE_CPU_USE_OPENMP
     if (total >= (size_t)ACE_CPU_OPENMP_THRESHOLD && total <= (size_t)LLONG_MAX) {
+        if (is_1d) {
+            /* 1D 快速路径：每线程只做一次除法初始化 (bid, lid)，之后按元素
+             * 递增维护，消除逐元素的多次整数除法/取模。 */
+            #pragma omp parallel
+            {
+                int nt = omp_get_num_threads();
+                int tid = omp_get_thread_num();
+                size_t chunk = total / (size_t)nt;
+                size_t rem = total % (size_t)nt;
+                size_t begin = (size_t)tid * chunk +
+                               ((size_t)tid < rem ? (size_t)tid : rem);
+                size_t end = begin + chunk + ((size_t)tid < rem ? 1u : 0u);
+                if (begin < end) {
+                    size_t bid = begin / g.bx;
+                    size_t lid = begin - bid * g.bx;
+                    for (size_t idx = begin; idx < end; idx++) {
+                        ace_cpu_thread_info_t info;
+                        cpu_fill_thread_info_1d(&info, idx, bid, lid, &g);
+                        thread_fn(kernel_ctx, args, &info);
+                        if (++lid == g.bx) {
+                            lid = 0;
+                            bid++;
+                        }
+                    }
+                }
+            }
+            return ACE_OK;
+        }
         long long total_ll = (long long)total;
         #pragma omp parallel for schedule(static)
         for (long long idx = 0; idx < total_ll; idx++) {
@@ -224,6 +322,19 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
     }
 #endif
 
+    if (is_1d) {
+        size_t bid = 0, lid = 0;
+        for (size_t idx = 0; idx < total; idx++) {
+            ace_cpu_thread_info_t info;
+            cpu_fill_thread_info_1d(&info, idx, bid, lid, &g);
+            thread_fn(kernel_ctx, args, &info);
+            if (++lid == g.bx) {
+                lid = 0;
+                bid++;
+            }
+        }
+        return ACE_OK;
+    }
     for (size_t idx = 0; idx < total; idx++) {
         ace_cpu_thread_info_t info;
         cpu_fill_thread_info(&info, idx, &g);
