@@ -640,6 +640,14 @@ inline unsigned int k_f32_to_u32_bits(float f) { return std::bit_cast<unsigned i
 inline float k_u32_to_f32_bits(unsigned int u) { return std::bit_cast<float>(u); }
 inline float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); }
 template<typename X> inline X k_ldg(const X* p, int i) { return p[i]; }
+/* OPT-M04/M05 CPU 静态路径：与 GPU JIT 前奏同名原语语义一致。
+ * CPU 无缓存策略加载提示与预取指令，按文档退化为普通访问 / no-op；
+ * swizzle/padding 助手为纯索引算术，与设备侧定义逐位一致。 */
+template<typename X> inline X k_nt_load(const X* p, int i) { return p[i]; }
+inline void k_prefetch(const void* p) { (void)p; }
+inline int k_swizzle_xor(int i, int s) {
+    return (int)((unsigned)i ^ ((unsigned)i >> s)); }
+inline int k_lds_pad(int row, int stride, int pad) { return row * (stride + pad); }
 template<typename X> inline X k_warp_reduce_sum(X v) { return v; }
 template<typename X> inline X k_warp_reduce_max(X v) { return v; }
 template<typename X> inline X k_warp_reduce_min(X v) { return v; }
@@ -805,6 +813,15 @@ extern "C" {
     /* ---- 融合乘加 / 只读缓存加载 / warp 级归约 / warp 同步 ---- */ \
     static float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); } \
     template<typename X> static X k_ldg(const X* p, int i) { return p[i]; } \
+    /* ---- OPT-M04/M05：非临时加载/预取（CPU 无对应指令，文档化退化）
+     * 与 bank 冲突消解索引助手（纯算术，与 GPU JIT 前奏逐位一致） ---- \
+     * 注意 k_swizzle_xor/k_lds_pad 为宏（GPU 前奏注入）；CPU 静态路径以
+     * 同语义 static 成员提供，内核源码无需 #ifdef 分支。 */ \
+    template<typename X> static X k_nt_load(const X* p, int i) { return p[i]; } \
+    static void k_prefetch(const void* p) { (void)p; } \
+    static int k_swizzle_xor(int i, int s) { \
+        return (int)((unsigned)i ^ ((unsigned)i >> s)); } \
+    static int k_lds_pad(int row, int stride, int pad) { return row * (stride + pad); } \
     template<typename X> static X k_warp_reduce_sum(X v) { return v; } \
     template<typename X> static X k_warp_reduce_max(X v) { return v; } \
     template<typename X> static X k_warp_reduce_min(X v) { return v; } \
@@ -1086,6 +1103,20 @@ ACE_API ace_error_t ace_device_props(ace_device_t dev, ace_device_props_t* props
  * 后端不支持时返回 ACE_ERROR_NOT_SUPPORTED。 */
 ACE_API ace_error_t ace_device_memory_info(ace_device_t dev, size_t* free_bytes,
                                            size_t* total_bytes);
+
+/* 持久化 grid / grid-stride 内核的建议工作组数（OPT-O03）。
+ *
+ * 框架按设备元信息（compute_units 与每 CU 可驻留线程数）推导「全部计算
+ * 资源同时驻留一批工作组」所需的 grid 大小，调用者无需感知 SM/CU/核心
+ * 数量等设备差异：内核写成 grid-stride 循环后，用本函数给出的 grid 启动
+ * 即获得接近满载且不会超订的持久化并行度。
+ *
+ *   block_threads  每工作组的线程数（需与启动配置一致）；0 视为 256
+ *
+ * 返回值：建议的 grid[0]（>=1）。设备信息缺失时退回保守值 1。
+ * 注意这是「驻留工作组数」而非「覆盖 n 个元素所需块数」；后者仍用
+ * ace_launch_1d(n, block) 的向上取整语义。 */
+ACE_API size_t ace_device_suggest_grid(ace_device_t dev, size_t block_threads);
 
 /* ----------------------------------------------------------------------------
  * 内存管理（框架自动池化）

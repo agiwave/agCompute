@@ -101,3 +101,26 @@ ace_error_t ace_device_memory_info(ace_device_t dev, size_t* free_bytes,
         return ACE_ERROR_NOT_SUPPORTED;
     return dev->backend->ops.device_memory_info(dev->handle, free_bytes, total_bytes);
 }
+
+/* 持久化 grid 建议值（OPT-O03）：设备差异全部内化在本函数中，调用者只
+ * 提供 block 大小。推导规则（与后端无关，只依赖通用 props）：
+ *   每 CU 可驻留工作组数 = max_threads_per_cu / block_threads（向上取整，
+ *   至少 1；max_threads_per_cu 未知时按 1 个工作组/CU 保守估计）
+ *   grid = compute_units × 每 CU 工作组数
+ * compute_units 未知（=0）时退回 1：宁可欠订也不超订——grid-stride 内核
+ * 在欠订 grid 下语义仍正确，只是并行度低。 */
+size_t ace_device_suggest_grid(ace_device_t dev, size_t block_threads) {
+    if (!dev) return 1;
+    if (block_threads == 0) block_threads = 256;
+    ace_device_props_t p;
+    if (ace_device_props(dev, &p) != ACE_OK) return 1;
+    if (p.compute_units <= 0) return 1;
+
+    size_t blocks_per_cu = 1;
+    if (p.max_threads_per_cu > 0) {
+        blocks_per_cu = ((size_t)p.max_threads_per_cu + block_threads - 1) / block_threads;
+        if (blocks_per_cu == 0) blocks_per_cu = 1;
+    }
+    size_t grid = (size_t)p.compute_units * blocks_per_cu;
+    return grid > 0 ? grid : 1;
+}

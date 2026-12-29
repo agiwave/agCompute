@@ -39,6 +39,7 @@ set_source_files_properties(
     test_runtime.c
     test_profile.c
     test_arch_guards.c
+    test_perf_primitives.c
     test_native_interop.c
     bench_qwen4.c
     bench_vec_gemv.c
@@ -204,6 +205,19 @@ else()
 endif()
 add_test(NAME Arch_Guards_Test COMMAND test_arch_guards)
 set_tests_properties(Arch_Guards_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+
+# OPT-O03/M04/M05: portable perf primitives — device-derived persistent grid
+# suggestion (ace_device_suggest_grid), non-temporal load / prefetch
+# (k_nt_load / k_prefetch), and bank-conflict layout helpers (k_swizzle_xor /
+# k_lds_pad) must behave identically across all backends.
+add_executable(test_perf_primitives test_perf_primitives.c)
+if(WIN32)
+    target_link_libraries(test_perf_primitives PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_perf_primitives PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Perf_Primitives_Test COMMAND test_perf_primitives)
+set_tests_properties(Perf_Primitives_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
 
 # Kernel profiling callback contract test: host-side immediate records,
 # device-side async timing (graceful degradation), callback disable.

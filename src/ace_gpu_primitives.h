@@ -103,6 +103,21 @@ static const char* ACE_GPU_MIXED_PREFIX =
     "__device__ inline float k_u32_to_f32_bits(unsigned int u) { return __uint_as_float(u); }\n"
     "#define k_fma(a, b, c) fmaf((a), (b), (c))\n"
     "#define k_ldg(p, i) __ldg((p) + (i))\n"
+    /* OPT-M04：非临时流式加载与全局预取。
+     * k_nt_load(p,i)：只读一次、不再复用权重的流式读路径——CUDA 用
+     *   __ldcs（evict-first，不污染 L1/L2）；其余编译路径退化为普通
+     *   load（语义不变，仅无缓存策略优化），调用者无需感知。
+     * k_prefetch(p)：提前把全局地址拉入 L2——CUDA 用 PTX prefetch；
+     *   其余路径为 no-op（文档化的可移植退化）。 */
+    "#if defined(__CUDACC__)\n"
+    "#define k_nt_load(p, i) __ldcs((p) + (i))\n"
+    "__device__ inline void k_prefetch(const void* p) {\n"
+    "    asm volatile(\"prefetch.global.L2 [%0];\" :: \"l\"(p));\n"
+    "}\n"
+    "#else\n"
+    "#define k_nt_load(p, i) ((p)[(i)])\n"
+    "__device__ inline void k_prefetch(const void* p) { (void)p; }\n"
+    "#endif\n"
     "#define k_syncwarp() __syncwarp()\n"
     "#define k_threadfence() __threadfence()\n"
     "#define k_threadfence_system() __threadfence_system()\n"

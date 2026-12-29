@@ -461,6 +461,11 @@ static const char* VK_MIXED_PREFIX =
     "float k_u32_to_f32_bits(uint u) { return uintBitsToFloat(u); }\n"
     "#define k_fma(a, b, c) fma(float(a), float(b), float(c))\n"
     "#define k_ldg(p, i) ((p)[(i)])\n"
+    /* OPT-M04：GLSL 无缓存策略加载提示与预取指令，按文档退化为普通
+     * load / no-op（语义与 CUDA/HIP 路径一致）。注意 GLSL 无 void 构造，
+     * no-op 用 do-while(false) 语句宏表达 */
+    "#define k_nt_load(p, i) ((p)[(i)])\n"
+    "#define k_prefetch(p) do { } while (false)\n"
     "#define k_syncwarp() ace_barrier()\n"
     /* GLSL 无独立的 device/system 两级 fence，均映射为全内存屏障 */
     "#define k_threadfence() memoryBarrier()\n"

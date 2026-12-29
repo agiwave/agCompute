@@ -230,6 +230,10 @@ static const char* OCL_MIXED_PREFIX =
     "inline float k_u32_to_f32_bits(uint u) { return as_float(u); }\n"
     "#define k_fma(a, b, c) fma((float)(a), (float)(b), (float)(c))\n"
     "#define k_ldg(p, i) ((p)[(i)])\n"
+    /* OPT-M04：OpenCL 核心语言无缓存策略加载提示，按文档退化为普通
+     * load / no-op 预取（语义与 CUDA/HIP 路径一致） */
+    "#define k_nt_load(p, i) ((p)[(i)])\n"
+    "#define k_prefetch(p) ((void)(p))\n"
     "#define k_syncwarp() barrier(CLK_LOCAL_MEM_FENCE)\n"
     /* OpenCL 无独立的 device/system 两级 fence，均映射为全局内存写可见性屏障 */
     "#define k_threadfence() mem_fence(CLK_GLOBAL_MEM_FENCE)\n"

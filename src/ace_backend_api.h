@@ -226,7 +226,21 @@ static inline void ace_device_guards_prelude(int tier, int warp_size,
         "#define ACE_HAS_FP8        (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_FP8)) != 0 ? 1 : 0)\n"
         "#define ACE_HAS_XMX        (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_XMX)) != 0 ? 1 : 0)\n"
         "#define ACE_HAS_VNNI       (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_VNNI)) != 0 ? 1 : 0)\n"
-        "#define ACE_HAS_NATIVE_F16 (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_NATIVE_F16)) != 0 ? 1 : 0)\n",
+        "#define ACE_HAS_NATIVE_F16 (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_NATIVE_F16)) != 0 ? 1 : 0)\n"
+        /* OPT-M05：共享内存 bank 冲突消解的可移植索引助手（纯整数运算，
+         * 各后端语义一致，内核作者无需感知硬件 bank 宽度差异）：
+         *   k_swizzle_xor(i, s)         索引 s 位 XOR 折叠，打散 bank 访问
+         *   k_lds_pad(row, stride, pad) 带 padding 的行偏移（stride+pad）
+         * 两者均为可逆/线性变换，配合内核自身映射保持数据可还原。 */
+        /* 注意：本前奏四后端共用，不得引入单一语言特有类型名/转换
+         * （GLSL 无 unsigned 转换语法、无 void 构造）。索引语义上非负，
+         * 直接用 int 位运算即可，五端逐位一致。 */
+        "#ifndef k_swizzle_xor\n"
+        "#define k_swizzle_xor(i, s) ((i) ^ ((i) >> (s)))\n"
+        "#endif\n"
+        "#ifndef k_lds_pad\n"
+        "#define k_lds_pad(row, stride, pad) ((row) * ((stride) + (pad)))\n"
+        "#endif\n",
         tier, caps, warp_size > 0 ? warp_size : 1);
 }
 
