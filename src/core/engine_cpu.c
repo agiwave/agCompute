@@ -53,5 +53,13 @@ ace_error_t ace_cpu_dispatch(const ace_launch_config_t* cfg, void* kernel_ctx,
                              void** args, ace_cpu_thread_fn_t thread_fn) {
     if (!cfg || !kernel_ctx || !thread_fn) return ACE_ERROR_INVALID;
     if (!g_cpu_dispatch_impl) return ACE_ERROR_BACKEND;
-    return g_cpu_dispatch_impl(cfg, kernel_ctx, args, thread_fn);
+    return g_cpu_dispatch_impl(cfg, kernel_ctx, args, thread_fn, NULL);
+}
+
+ace_error_t ace_cpu_dispatch_range(const ace_launch_config_t* cfg, void* kernel_ctx,
+                                   void** args, ace_cpu_thread_fn_t thread_fn,
+                                   ace_cpu_thread_range_fn_t range_fn) {
+    if (!cfg || !kernel_ctx || !thread_fn) return ACE_ERROR_INVALID;
+    if (!g_cpu_dispatch_impl) return ACE_ERROR_BACKEND;
+    return g_cpu_dispatch_impl(cfg, kernel_ctx, args, thread_fn, range_fn);
 }

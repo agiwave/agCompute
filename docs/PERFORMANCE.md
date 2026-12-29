@@ -11,7 +11,7 @@ Device inventory, capabilities and per-host verification results are maintained 
 
 | ID | Environment | Used for |
 |---|---|---|
-| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5 latest CPU results |
+| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5–§3.6 latest CPU results |
 | M2 | Windows host: GTX 960M (NVRTC 11.8) + OpenCL NVIDIA ICD + Vulkan GTX 960M / Intel HD 530 | §3.2–§3.4 internal-mechanism A/B |
 | M3 | Linux host: Ultra 7 265K + RTX A3000 (CUDA 13.1) + OpenCL + HIP gfx906 + Vulkan ×4 | §3.1 launch-floor baseline |
 
@@ -245,6 +245,27 @@ Both changes are **fully internal to the CPU backend**; callers and `ACE_KERNEL`
   4 physical cores. Single-team block scheduling was kept; concurrency would need physical-core
   awareness to be worthwhile.
 
+### 3.6 CPU Range-Execution Callback (OPT-B16 continuation, M1)
+
+Internal to the CPU backend; kernel sources, `ACE_KERNEL` usage and caller code are unchanged.
+
+- **What changed**: `ACE_KERNEL` on CPU now also generates a *range* entry
+  (`_ace_cpu_range_<name>`, declared via `ace_cpu_thread_range_fn_t` / `ace_cpu_dispatch_range`).
+  For a 1D grid, `src/cpu/cpu_dispatch.c` gives each OpenMP thread one contiguous index range,
+  computes `(bid, lid)` once by division, and calls the range function, which writes the constant
+  coordinate fields once and inside its loop updates `GID/GID_X/LID/LID_X/BID/BID_X` and the
+  kernel object fields incrementally, invoking the member function directly (no per-element
+  indirect `thread_fn` call, no per-element `ace_cpu_thread_info_t` refill).
+- **Results (M1, `bench_backends CPU` / `bench_launch_geometry CPU`)**:
+  `vec_add` 2.10 → **6.77–7.10 GB/s** (~3.3×, 7.1–7.4 ms/launch);
+  `gemm_fp32` 0.18 → **0.40–0.48 GFLOPS** (~2.2–2.7×);
+  `fma_peak_est` 3.39–3.44 GFLOPS (unchanged, compute bound);
+  launch geometry auto **0.435 ms/launch** vs fixed `block=256` **14.3 ms/launch** (~33×).
+- **Verification**: full `ctest` **25/25** passing on 5 devices (CPU / CUDA GTX 1050 Ti /
+  OpenCL UHD 630 / Vulkan ×2), wall time 126.0 s.
+- **Not changed**: 2D/3D grids and block-level (`ACE_SHARED` / `BARRIER`) kernels still use the
+  existing thread callback path; range fast path applies only when `is_1d` and a range entry exists.
+
 ---
 
 ## 4. Real-Time Kernel Launch Overhead Callback (Deep Tuning)
@@ -298,3 +319,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 - Linux re-baseline (M3, 2026-12-30): full `ctest` 22/22 passing on CPU / CUDA / OpenCL / HIP / Vulkan (8 devices), including `Arch_Guards_Test` (8/8), `Perf_Primitives_Test` (24/24), `Cpu_Isa_Test` and `Cpu_Isa_Force_Base_Test` (3/3 each). `bench_launch_floor` results in §3.1.
 - Windows re-baseline (M2, 2026-12-30): full `ctest` **25/25** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test`, `Async_Copy_Test`, `Pipeline_Test` and `Buffer_Pool_Test`; results in §3.2 and §3.3. HIP/ROCm and Metal are not testable on that machine.
 - Current host re-validation (M1, 2026-12-29, commits `0a2db50`, `b2d1670`, `81f2dac`): CUDA 12 graph-instantiate compatibility restored; full `ctest` **25/25** on 5 devices (CPU / CUDA GTX 1050 Ti / OpenCL UHD 630 / Vulkan ×2), wall time 121.9 s; CPU improvements in §3.5. Device list and capabilities: [`DEVICES.md`](DEVICES.md).
+- CPU range-execution callback (M1, 2026-12-29, §3.6): full `ctest` **25/25** on the same 5 devices, wall time 126.0 s; `bench_backends CPU` vec_add 6.77 GB/s, gemm_fp32 0.48 GFLOPS; `bench_launch_geometry CPU` auto 0.435 ms/launch vs fixed-256 14.3 ms/launch (33×).

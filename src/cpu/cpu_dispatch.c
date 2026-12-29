@@ -188,7 +188,8 @@ static inline void cpu_fill_thread_info_1d(ace_cpu_thread_info_t* info, size_t i
 }
 
 static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kernel_ctx,
-                                     void** args, ace_cpu_thread_fn_t thread_fn) {
+                                     void** args, ace_cpu_thread_fn_t thread_fn,
+                                     ace_cpu_thread_range_fn_t range_fn) {
     if (!cfg || !kernel_ctx || !thread_fn) return ACE_ERROR_INVALID;
 
     cpu_grid_t g;
@@ -283,9 +284,29 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
 
 #ifdef ACE_CPU_USE_OPENMP
     if (total >= (size_t)ACE_CPU_OPENMP_THRESHOLD && total <= (size_t)LLONG_MAX) {
+        if (is_1d && range_fn) {
+            /* 1D 区间快速路径：每线程一次除法得到起始 (bid, lid)，把连续区间
+             * 交给内核生成的区间函数在循环内直接内联调用成员函数。 */
+            #pragma omp parallel
+            {
+                int nt = omp_get_num_threads();
+                int tid = omp_get_thread_num();
+                size_t chunk = total / (size_t)nt;
+                size_t rem = total % (size_t)nt;
+                size_t begin = (size_t)tid * chunk +
+                               ((size_t)tid < rem ? (size_t)tid : rem);
+                size_t end = begin + chunk + ((size_t)tid < rem ? 1u : 0u);
+                if (begin < end) {
+                    size_t bid = begin / g.bx;
+                    size_t lid = begin - bid * g.bx;
+                    ace_cpu_thread_info_t first;
+                    cpu_fill_thread_info_1d(&first, begin, bid, lid, &g);
+                    range_fn(kernel_ctx, args, &first, end - begin);
+                }
+            }
+            return ACE_OK;
+        }
         if (is_1d) {
-            /* 1D 快速路径：每线程只做一次除法初始化 (bid, lid)，之后按元素
-             * 递增维护，消除逐元素的多次整数除法/取模。 */
             #pragma omp parallel
             {
                 int nt = omp_get_num_threads();
@@ -322,6 +343,12 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
     }
 #endif
 
+    if (is_1d && range_fn) {
+        ace_cpu_thread_info_t first;
+        cpu_fill_thread_info_1d(&first, 0, 0, 0, &g);
+        range_fn(kernel_ctx, args, &first, total);
+        return ACE_OK;
+    }
     if (is_1d) {
         size_t bid = 0, lid = 0;
         for (size_t idx = 0; idx < total; idx++) {

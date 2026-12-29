@@ -940,6 +940,40 @@ extern "C" {
     ace_cpu_shared_begin(info->shared_mem, info->shared_mem_size); \
     ace::cpu_call_member(obj, &_AceKernel_##name<__VA_ARGS__>::name, args);
 
+/* 区间执行体（1D 非块级快速路径）：常量坐标只写一次，循环内只更新
+ * GID/GID_X/LID/LID_X/BID/BID_X 并直接调用成员函数（编译期可内联），
+ * 省去逐元素的间接调用与 20 个坐标字段的重复搬运。 */
+#define _ACE_CPU_RANGE_BODY(name, ...) \
+    _AceKernel_##name<__VA_ARGS__>* obj = static_cast<_AceKernel_##name<__VA_ARGS__>*>(ctx); \
+    ace::cpu::GID_Y = first->gid_y; ace::cpu::GID_Z = first->gid_z; \
+    ace::cpu::LID_Y = first->lid_y; ace::cpu::LID_Z = first->lid_z; \
+    ace::cpu::BID_Y = first->bid_y; ace::cpu::BID_Z = first->bid_z; \
+    ace::cpu::BSIZE = first->bsize; ace::cpu::BSIZE_X = first->bsize_x; \
+    ace::cpu::BSIZE_Y = first->bsize_y; ace::cpu::BSIZE_Z = first->bsize_z; \
+    ace::cpu::NBLOCKS = first->nblocks; \
+    ace::cpu::GRID_X = first->grid_x; ace::cpu::GRID_Y = first->grid_y; ace::cpu::GRID_Z = first->grid_z; \
+    obj->GID_Y = first->gid_y; obj->GID_Z = first->gid_z; \
+    obj->LID_Y = first->lid_y; obj->LID_Z = first->lid_z; \
+    obj->BID_Y = first->bid_y; obj->BID_Z = first->bid_z; \
+    obj->BSIZE = first->bsize; obj->BSIZE_X = first->bsize_x; \
+    obj->BSIZE_Y = first->bsize_y; obj->BSIZE_Z = first->bsize_z; \
+    obj->NBLOCKS = first->nblocks; \
+    obj->GRID_X = first->grid_x; obj->GRID_Y = first->grid_y; obj->GRID_Z = first->grid_z; \
+    int _ace_gid = first->gid, _ace_lid = first->lid, _ace_bid = first->bid; \
+    const int _ace_bx = first->bsize_x; \
+    ace_cpu_shared_begin(first->shared_mem, first->shared_mem_size); \
+    for (size_t _ace_i = 0; _ace_i < count; _ace_i++) { \
+        ace::cpu::GID = _ace_gid; ace::cpu::GID_X = _ace_gid; \
+        ace::cpu::LID = _ace_lid; ace::cpu::LID_X = _ace_lid; \
+        ace::cpu::BID = _ace_bid; ace::cpu::BID_X = _ace_bid; \
+        obj->GID = _ace_gid; obj->GID_X = _ace_gid; \
+        obj->LID = _ace_lid; obj->LID_X = _ace_lid; \
+        obj->BID = _ace_bid; obj->BID_X = _ace_bid; \
+        ace::cpu_call_member(obj, &_AceKernel_##name<__VA_ARGS__>::name, args); \
+        _ace_gid++; \
+        if (++_ace_lid == _ace_bx) { _ace_lid = 0; _ace_bid++; } \
+    }
+
 /* 类型占位符：ACE_T（单类型内核）/ ACE_T2（双类型内核第二类型）。
  * 仅此两个命名由框架注入，T / T2 不再保留为占位符，内核可自由用作标识符。 */
 
@@ -955,6 +989,10 @@ extern "C" {
     static void _ace_cpu_thread_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
         _ACE_CPU_THREAD_BODY(name, ACE_T) \
     } \
+    template <typename ACE_T> \
+    static void _ace_cpu_range_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
+        _ACE_CPU_RANGE_BODY(name, ACE_T) \
+    } \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
         (void)sizes; \
@@ -962,43 +1000,43 @@ extern "C" {
         switch (dtype) { \
             case ACE_DTYPE_FLOAT32: { \
                 _AceKernel_##name<float> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<float>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<float>, &_ace_cpu_range_##name<float>); \
             } \
             case ACE_DTYPE_FLOAT64: { \
                 _AceKernel_##name<double> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<double>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<double>, &_ace_cpu_range_##name<double>); \
             } \
             case ACE_DTYPE_INT32: { \
                 _AceKernel_##name<int32_t> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<int32_t>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<int32_t>, &_ace_cpu_range_##name<int32_t>); \
             } \
             case ACE_DTYPE_INT64: { \
                 _AceKernel_##name<int64_t> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<int64_t>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<int64_t>, &_ace_cpu_range_##name<int64_t>); \
             } \
             case ACE_DTYPE_FLOAT16: { \
                 _AceKernel_##name<ace::fp16> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<ace::fp16>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<ace::fp16>, &_ace_cpu_range_##name<ace::fp16>); \
             } \
             case ACE_DTYPE_BFLOAT16: { \
                 _AceKernel_##name<ace::bf16> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<ace::bf16>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<ace::bf16>, &_ace_cpu_range_##name<ace::bf16>); \
             } \
             case ACE_DTYPE_INT8: { \
                 _AceKernel_##name<int8_t> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<int8_t>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<int8_t>, &_ace_cpu_range_##name<int8_t>); \
             } \
             case ACE_DTYPE_UINT8: { \
                 _AceKernel_##name<uint8_t> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<uint8_t>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<uint8_t>, &_ace_cpu_range_##name<uint8_t>); \
             } \
             case ACE_DTYPE_INT16: { \
                 _AceKernel_##name<int16_t> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<int16_t>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<int16_t>, &_ace_cpu_range_##name<int16_t>); \
             } \
             case ACE_DTYPE_BOOL: { \
                 _AceKernel_##name<uint8_t> obj; \
-                return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<uint8_t>); \
+                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<uint8_t>, &_ace_cpu_range_##name<uint8_t>); \
             } \
             default: \
                 return ACE_ERROR_INVALID; \
@@ -1021,9 +1059,13 @@ extern "C" {
         _ACE_CPU_THREAD_BODY(name, ACE_T, ACE_T2) \
     } \
     template <typename ACE_T, typename ACE_T2> \
+    static void _ace_cpu_range_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
+        _ACE_CPU_RANGE_BODY(name, ACE_T, ACE_T2) \
+    } \
+    template <typename ACE_T, typename ACE_T2> \
     static ace_error_t _ace_cpu_dispatch_##name(const ace_launch_config_t* cfg, void** args) { \
         _AceKernel_##name<ACE_T, ACE_T2> obj; \
-        return ace_cpu_dispatch(cfg, &obj, args, &_ace_cpu_thread_##name<ACE_T, ACE_T2>); \
+        return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<ACE_T, ACE_T2>, &_ace_cpu_range_##name<ACE_T, ACE_T2>); \
     } \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
@@ -1223,9 +1265,16 @@ typedef struct {
 typedef void (*ace_cpu_thread_fn_t)(void* kernel_ctx, void** args,
                                     const ace_cpu_thread_info_t* info);
 
+/* CPU 连续区间执行回调（1D 非块级快速路径，由 ACE_KERNEL 宏生成） */
+typedef void (*ace_cpu_thread_range_fn_t)(void* kernel_ctx, void** args,
+                                          const ace_cpu_thread_info_t* first, size_t count);
+
 /* 内核分发入口（内部使用；真正实现在 CPU 后端） */
 ACE_API ace_error_t ace_cpu_dispatch(const ace_launch_config_t* cfg, void* kernel_ctx,
                                      void** args, ace_cpu_thread_fn_t thread_fn);
+ACE_API ace_error_t ace_cpu_dispatch_range(const ace_launch_config_t* cfg, void* kernel_ctx,
+                                           void** args, ace_cpu_thread_fn_t thread_fn,
+                                           ace_cpu_thread_range_fn_t range_fn);
 
 /* CPU 块内屏障（由 CPU 后端的块级调度实现；用户代码通过 BARRIER() 调用） */
 ACE_API void ace_cpu_barrier(void);

@@ -292,10 +292,17 @@ typedef enum {
 /* 启动配置 - 前向声明（完整定义在 ace.h 中）*/
 typedef struct ace_launch_config_ ace_launch_config_t;
 
+/* CPU 区间执行回调（1D 非块级快速路径）：连续 count 个逻辑线程索引，
+ * first 为起始线程的完整坐标；由 ACE_KERNEL 生成，循环内直接调用成员函数，
+ * 避免逐元素间接调用与重复填充坐标结构。 */
+typedef void (*ace_cpu_thread_range_fn_t)(void* kernel_ctx, void** args,
+                                          const ace_cpu_thread_info_t* first, size_t count);
+
 /* CPU 后端向核心注册的分发实现（由 CPU 后端提供循环/并行优化） */
 typedef ace_error_t (*ace_cpu_dispatch_impl_t)(const ace_launch_config_t* cfg,
                                                void* kernel_ctx, void** args,
-                                               ace_cpu_thread_fn_t thread_fn);
+                                               ace_cpu_thread_fn_t thread_fn,
+                                               ace_cpu_thread_range_fn_t range_fn);
 ACE_API void ace_cpu_set_dispatch(ace_cpu_dispatch_impl_t fn);
 
 typedef void (*ace_cpu_barrier_impl_t)(void);
