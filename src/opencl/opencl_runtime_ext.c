@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ============================================================================
  * Shared with opencl_kernel.c
@@ -124,7 +125,15 @@ static ace_error_t ocl_stream_wait_event(void* stream, void* event, unsigned int
     return ACE_OK;
 }
 
-/* 非阻塞查询流是否完成：入队一个空 marker 并查询其状态 */
+/* 非阻塞查询流是否完成：入队一个空 marker 并有界轮询其状态。
+ * 语义对齐其余后端（Vulkan 空闲流立即 OK / CUDA cudaStreamQuery）：
+ * 空闲或已完成的流必须返回 ACE_OK，仅当仍有未完成工作时返回
+ * ACE_ERROR_NOT_READY。
+ * 探针 marker 入队后状态为 QUEUED，部分 ICD（如 NVIDIA）在入队
+ * 瞬间查询不会立即执行到该 marker；单次取值会把空闲流误报为
+ * NOT_READY。此处以有界自旋吸收 ICD 差异：轮询窗口内完成即 OK，
+ * 窗口耗尽仍未完成判为忙（NOT_READY），不阻塞调用方。
+ * 契约要求 query 为非阻塞轻量操作，轮询预算保持毫秒级以下。 */
 static ace_error_t ocl_stream_query(void* stream) {
     cl_command_queue q = (cl_command_queue)stream;
     if (!q) return ACE_ERROR_INVALID;
@@ -133,8 +142,22 @@ static ace_error_t ocl_stream_query(void* stream) {
     if (err != CL_SUCCESS || !m) return ACE_ERROR_LAUNCH;
     cl_int status = 0;
     err = clGetEventInfo(m, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, NULL);
+    if (err != CL_SUCCESS) {
+        clReleaseEvent(m);
+        return ACE_ERROR_LAUNCH;
+    }
+    /* 有界自旋：约 2000 次 × ~2µs/次 ≈ 数毫秒上限，空闲流首次或前
+     * 几次取值即命中 CL_COMPLETE，几乎零开销 */
+    for (int spin = 0;
+         status != CL_COMPLETE && spin < 2000 &&
+         (status == CL_QUEUED || status == CL_SUBMITTED || status == CL_RUNNING);
+         spin++) {
+        struct timespec ts = { 0, 2000 }; /* 2µs */
+        nanosleep(&ts, NULL);
+        err = clGetEventInfo(m, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, NULL);
+        if (err != CL_SUCCESS) break;
+    }
     clReleaseEvent(m);
-    if (err != CL_SUCCESS) return ACE_ERROR_LAUNCH;
     if (status == CL_COMPLETE) return ACE_OK;
     if (status == CL_QUEUED || status == CL_SUBMITTED || status == CL_RUNNING)
         return ACE_ERROR_NOT_READY;

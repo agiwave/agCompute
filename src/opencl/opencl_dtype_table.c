@@ -5,27 +5,15 @@
 #include "opencl_dtype_table.h"
 #include <string.h>
 
-/* 类型定义和转换函数 */
-static const char* FP16_DEF =
-    "/* FP16 模拟类型定义和转换函数 */\n"
-    "float f16_to_f32(ushort x) {\n"
-    "    uint sign = (x >> 15u) & 0x1u;\n"
-    "    uint exp = (x >> 10u) & 0x1Fu;\n"
-    "    uint man = x & 0x3FFu;\n"
-    "    if (exp == 0u) return sign != 0u ? -0.0f : 0.0f;\n"
-    "    if (exp == 31u) return sign != 0u ? -1.0f/0.0f : 1.0f/0.0f;\n"
-    "    uint result = (sign << 31u) | ((exp + 112u) << 23u) | (man << 13u);\n"
-    "    return as_float(result);\n"
-    "}\n"
-    "ushort f32_to_f16(float x) {\n"
-    "    uint u = as_uint(x);\n"
-    "    uint sign = (u >> 16u) & 0x8000u;\n"
-    "    uint exp = ((u >> 23u) & 0xFFu) - 112u;\n"
-    "    uint man = (u >> 13u) & 0x3FFu;\n"
-    "    if ((u & 0x7FFFFFFFu) == 0u) return sign;\n"
-    "    if (exp > 30u) return sign | 0x7C00u;\n"
-    "    return sign | (exp << 10u) | man;\n"
-    "}\n";
+/* 类型定义和转换函数
+ *
+ * FP16 仿真不再携带独立的转换实现：旧版本地实现存在两处正确性缺陷
+ * （f16_to_f32 丢失次正规数、f32_to_f16 对 |x| < 2^-14 的值指数下溢
+ * 回绕后误判溢出返回 inf），在未报告 cl_khr_fp16 的 ICD 上会导致
+ * 小值输出 inf。现统一复用 opencl_type_utils.c OCL_MIXED_PREFIX 注入的
+ * k_f16_to_f32 / k_f32_to_f16（完整 IEEE 754 binary16：次正规数 +
+ * RNE 舍入 + NaN 传播），单一事实源，杜绝两份实现漂移。
+ * 注意：k_* 函数定义位于内核源码之前注入，宏延迟展开保证引用安全。 */
 
 static const char* BF16_DEF =
     "/* BF16 模拟类型定义和转换函数 */\n"
@@ -87,12 +75,12 @@ void ocl_dtype_table_init(ocl_dtype_table_t* table, const ocl_device_extensions_
     table->entries[ACE_DTYPE_FLOAT16] = (dtype_info_t){
         .dtype = ACE_DTYPE_FLOAT16, .name = native_fp16 ? "half" : "ushort",
         .extension = native_fp16 ? "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n" : "",
-        .type_def = native_fp16 ? "" : FP16_DEF,
+        .type_def = "",
         .k_zero = native_fp16 ? "#define K_ZERO ((half)0)" : "#define K_ZERO (ushort)0x0000",
         .k_one = native_fp16 ? "#define K_ONE ((half)1)" : "#define K_ONE (ushort)0x3C00",
         .k_neg_one = native_fp16 ? "#define K_NEG_ONE ((half)-1)" : "#define K_NEG_ONE (ushort)0xBC00",
-        .fn_to_f32 = native_fp16 ? "(float)" : "f16_to_f32",
-        .fn_from_f32 = native_fp16 ? "(half)" : "f32_to_f16",
+        .fn_to_f32 = native_fp16 ? "(float)" : "k_f16_to_f32",
+        .fn_from_f32 = native_fp16 ? "(half)" : "k_f32_to_f16",
         .size = 2, .needs_emulation = !native_fp16
     };
     table->entries[ACE_DTYPE_BFLOAT16] = (dtype_info_t){

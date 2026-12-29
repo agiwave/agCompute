@@ -1071,8 +1071,9 @@ static int run_gdn_case(ace_device_t dev, const q4_cfg_t* cfg,
     ACE_TEST_CHECK(ace_buffer_read(bs, hs, stbytes) == ACE_OK);
     for (int i = 0; i < vlen; i++) {
         float act = host_read(ho, i, cfg);
-        ACE_TEST_CHECK_MSG(fabsf(act - ho_ref[i]) <= cfg->tol * (1.0f + fabsf(ho_ref[i])),
-                           "%s gdn_out[S=%d,hv=%d]", cfg->name, S, h_v);
+                ACE_TEST_CHECK_MSG(fabsf(act - ho_ref[i]) <= cfg->tol * (1.0f + fabsf(ho_ref[i])),
+                                   "%s gdn_out[S=%d,hv=%d] i=%d got=%g want=%g",
+                                   cfg->name, S, h_v, i, act, ho_ref[i]);
     }
     for (int i = 0; i < stlen; i++) {
         ACE_TEST_CHECK_MSG(fabsf(hs[i] - hs_ref[i]) <= 2e-3f * (1.0f + fabsf(hs_ref[i])),
