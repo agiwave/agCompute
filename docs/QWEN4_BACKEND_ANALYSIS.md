@@ -1,5 +1,11 @@
 # Qwen4 Backend Capability and Performance Analysis (main branch)
 
+> Scope: kernel-layer case study (Qwen4-style quantized GEMV, attention, MoE, GDN kernels) and the
+> backend mechanism fixes it required. Device inventory/verification: [`DEVICES.md`](DEVICES.md);
+> framework-level tuning status and measurements: [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md),
+> [`PERFORMANCE.md`](PERFORMANCE.md). Kernel-layer gaps listed here are inputs to the tracker, not
+> framework built-in kernels (ACE remains primitives + user kernels).
+
 ## Conclusion
 
 The main branch **can** serve as a custom-kernel inference backend for models such as Qwen4-35B-A3B, and already has the main mechanisms needed for high performance. However, the performance kernels in the current test suite are still naive implementations, with a clear gap to the tuned built-in kernels on the Qwen4 branch. The gap comes mainly from **kernel implementation style** (multi-row shared activations, vectorized block decoding, flash attention / GQA merging, dp4a grouped GEMM, LDS staging, etc.), not from the engine being unusable. Before migration, several mechanism defects on HIP/CUDA/Vulkan in main were fixed; otherwise custom kernels would fail to compile or give inconsistent results across the five backends.

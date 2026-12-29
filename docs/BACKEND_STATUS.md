@@ -195,8 +195,8 @@ Each backend contains:
 - **Device count**: 1 (the local CPU)
 - **Implementation**: the `ACE_KERNEL` macro expands both a kernel source string and a C++ class template; the CPU backend instantiates and executes per data type
 - **Dispatch**: `ACE_KERNEL` in user files only generates a single-threaded execution callback `_ace_cpu_thread_*`; the callback is forwarded through the core bridge `src/core/engine_cpu.c` to the CPU backend's `src/cpu/cpu_dispatch.c`. The grid/block loops, thread count, and OpenMP scheduling all live in the CPU backend, not in `ace.h`.
-- **Parallelism**: the backend auto-detects OpenMP via CMake (`ACE_CPU_ENABLE_OPENMP` defaults to ON); it runs in parallel when the logical thread count is >= 4096, otherwise serially; the thread count is controlled by standard `OMP_NUM_THREADS`. `GID/LID/BSIZE` are thread-local, so OpenMP parallelism is safe.
-- **Shared memory/barriers**: supports `ACE_SHARED(type, name, count)` and `BARRIER()`; when a kernel uses these primitives, scheduling switches to block-level mode (each block runs on an OpenMP thread group, default 256KB block shared buffer, tunable via `cfg.shared_mem`). This mode requires OpenMP to be enabled at build time.
+- **Parallelism**: the backend auto-detects OpenMP via CMake (`ACE_CPU_ENABLE_OPENMP` defaults to ON); it runs in parallel when the logical thread count is >= 4096, otherwise serially; the thread count is controlled by standard `OMP_NUM_THREADS`. `GID/LID/BSIZE` are thread-local, so OpenMP parallelism is safe. The 1D grid path derives `(bid, lid)` once per worker thread and advances them incrementally instead of doing per-element divisions.
+- **Shared memory/barriers**: supports `ACE_SHARED(type, name, count)` and `BARRIER()`; when a kernel uses these primitives, scheduling switches to block-level mode (each block runs on an OpenMP thread group, default 256KB block shared buffer, tunable via `cfg.shared_mem`). The block barrier is a cache-line-separated generation barrier with x86 `pause` spinning and an adaptive yield policy for oversubscribed teams. This mode requires OpenMP to be enabled at build time.
 - **Limitations**: block-level mode spawns `BSIZE` threads per block, so use reasonable block sizes; without OpenMP, shared-memory kernels return `ACE_ERROR_BACKEND`; `GID` is linearized as `x + nx*(y + ny*z)`, consistent with the 1D `GID` convention of GPU backends under 1D launches
 - **Usage**: identical to other backends; source files that define `ACE_KERNEL` must be compiled as C++
 - **Support**: all data types, scalar arguments, memory read/write, and synchronization; `test_kernel`, `test_dtype`, and `test_memory` all run the CPU as a real device
@@ -211,80 +211,26 @@ Each backend contains:
   (`base`/`avx`/`avx2`/`avx512`/`vnni`/`all`) deterministically downgrades (never fabricates)
   for regression testing; covered by `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`.
 
-## Test Status
+## Test Status and Verification
 
-Linux 8-device baseline (CPU + NVIDIA CUDA + OpenCL + HIP gfx906 + Vulkan x4):
-all core CTest cases pass (22/22). Windows 5-device local validation (CPU + CUDA GTX 960M +
-OpenCL NVIDIA ICD + Vulkan GTX 960M/Intel HD 530): all core CTest cases pass (25/25). Per-device summary:
-- `API_Test`: 7/7 passed
-- `Memory_Test`: 72/72 passed
-- `Kernel_Test`: 88/88 passed
-- `Data_Type_Test`: 72/72 passed
-- `LLM_Kernel_Test`: 24/24 passed
-- `Portability_Test`: 223/223 passed (1 skipped: Intel ANV `subgroup_shuffle_down` boundary)
-- `Qwen4_Kernel_Test`: 24/24 passed
-- `Mixed_Dtype_Test`: 8/8 passed
-- `Device_Lib_Test`: 24/24 passed
-- `Runtime_Test`: Windows 5-device 28/28 passed (2 skipped where a backend lacks an extension); Linux 8-device baseline 44/44 passed (4 skipped) — device properties/capability macros/events/async invocation/stream host callback (`OPT-P05`)/native wrapping x all backends
-- `Arch_Guards_Test`: 8/8 passed (JIT-injected `ACE_DEVICE_ARCH_TIER`/`ACE_WAVE_SIZE`/`ACE_DEVICE_CAPS`/`ACE_HAS_*` vs host `ace_device_props` parity x CPU/CUDA/OpenCL/HIP/Vulkan)
-- `Perf_Primitives_Test`: 24/24 passed (`ace_device_suggest_grid` persistent coverage, `k_nt_load`/`k_prefetch`, `k_swizzle_xor`/`k_lds_pad` x all backends)
-- `Launch_Geometry_Test`: PASS (internal `ace_device_auto_launch_1d` correctness and auto block range on software-SIMT devices; explicit `ace_launch_config_t` still wins)
-- `Async_Copy_Test`: PASS (OPT-M08 `ACE_ASYNC_COPY*` multi-segment copy, unaligned source offsets, FLOAT32/FLOAT16/BFLOAT16 x CPU/CUDA/OpenCL/Vulkan x2; CUDA sm_80+ `cp.async` and HIP code-level aligned only)
-- `Pipeline_Test`: PASS (OPT-B02 portable 4-tile double-buffered global→shared pipeline built on OPT-M08 + OPT-M05, FLOAT32/FLOAT16/BFLOAT16 x 5 devices)
-- `Buffer_Pool_Test`: PASS (OPT-M09 core-internal best-fit device buffer reuse pool: repeated alloc/free, best-fit reuse, multi-buffer liveness, out-of-order frees and content isolation x 5 devices)
-- `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`: 3/3 passed each (ISA caps sanity, `ace_cpu_dot4_i8` parity vs portable reference, `ACE_FORCE_CPU_ISA=base` downgrade)
-- `Profile_Test`: 24/24 passed (kernel profiling callback: immediate host-side timing, device-side async timing, zero callbacks when disabled x all backends)
-- `Gateway_Test`: PASS
-- `MultiDevice_Test`: 2/2 passed (cross-device copies, offset copies, and 2D copies)
-- `Native_Interop_Test`: PASS
+The device inventory, verified devices on the current host, test-suite coverage and historical
+multi-backend baselines are maintained in [`DEVICES.md`](DEVICES.md). Performance measurements and
+internal tuning mechanisms are in [`PERFORMANCE.md`](PERFORMANCE.md); per-technique status is in
+[`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md).
+
+Current host (2026-12-29, CPU + CUDA GTX 1050 Ti + OpenCL UHD 630 + Vulkan ×2): full `ctest`
+**25/25 passed**. Linux 8-device baseline (M3): **22/22 passed**.
 
 ### Performance Alignment
 
-For per-stage performance analysis and measured comparisons, see `docs/PERFORMANCE.md`; `bench_backends` provides a
-cross-backend comparison matrix covering launch, events, bandwidth, compute, cold compile, gateway, and cross-device copy.
-`bench_launch_floor` (OPT-O06) additionally measures the launch floor three ways (N×sync / batched async+single sync /
-graph replay) on all local devices — see `docs/PERFORMANCE.md` §3.1 for the Linux baseline.
-Current optimizations include CUDA/HIP stream-level synchronization, disabling profiling on the OpenCL default queue and caching scalar arguments,
-reusing host staging buffers, removing `getenv` and repeated scans from the gateway/CPU hot paths, gating Vulkan debug output,
-device capability bitmask discovery (OPT-T04), JIT-injected arch guard macros (OPT-C04), CPU ISA-tiered dispatch (OPT-T09),
-internal launch-geometry auto-tuning (OPT-O10 / partial OPT-B16), portable async global→shared copy (OPT-M08),
-internal device buffer reuse pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
-lightweight CPU block barrier (OPT-B18), and the optional kernel profiling callback `ace_kernel_profile_set`.
-
-> The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel HD Graphics 530 + NVIDIA GeForce GTX 960M) and with `libvulkan-dev` + `libshaderc-dev` (Linux, verified on Intel ARL / AMD RADV VEGA20 / NVIDIA A3000 / llvmpipe); non-conformant Mesa Dozen D3D12 bridge ICDs (`conformanceVersion=0`, `VK_DRIVER_ID_MESA_DOZEN`) are filtered internally in `src/vulkan/vulkan_device.c`. Full `ctest` passes 22/22 (Linux, 2026-12-30) and 25/25 (Windows, 2026-12-30).
-
-### Backend Test Coverage
-- CPU: pass (single-threaded static template execution)
-- CUDA: pass (system `/usr/local/cuda-13.1`)
-- HIP: pass
-- OpenCL: pass
-- Vulkan: pass (SDK + shaderc; `test_portability` skips the driver-divergent `subgroup_shuffle_down` boundary case on Intel ANV, documented above)
-
-### Data Type Tests (`test_dtype`)
-- **Coverage**: FLOAT32/FLOAT64/INT32/INT64/FLOAT16/BFLOAT16/INT8/UINT8/INT16
-  x ADD/SUB/MUL/DIV/SQUARE/ABS/SCALE/MAX/MIN/EQ/NE/LT/LE/GT/GE
-- **Checks**: generic double expected values, dtype normalization, output guard bounds checks, repeated compilation cache
-- **Result**: 36 passed, 0 failed, 0 skipped on CPU/CUDA/OpenCL/HIP
-
-### Functional Tests (`test_kernel`)
-- Binary arithmetic: ADD/SUB/MUL/DIV
-- Scalar arguments: SCALE/FILL
-- Memory transfer: COPY
-- Activations and math functions: ReLU/Sigmoid/ABS/SQUARE/sqrt/exp/sin/cos/log/pow
-- Boundary guards, 1D launch configuration, repeated-call cache hits, large-size parallel dispatch
-
-## Performance Benchmarks
-
-Run the benchmarks:
-```bash
-cd build && ./bin/benchmark
-```
-
-Test items:
-- Vector addition bandwidth
-- Vector multiplication bandwidth
-
-Reports effective bandwidth (GB/s) per device and validates results; benchmarks are not part of CTest.
+All performance mechanisms are framework-internal and device-agnostic for callers: device
+capability bitmask discovery (OPT-T04), JIT-injected arch guard macros (OPT-C04), CPU ISA-tiered
+dispatch (OPT-T09), internal launch-geometry auto-tuning (OPT-O10 / partial OPT-B16), portable
+async global→shared copy (OPT-M08), internal device buffer reuse pool (OPT-M09), Vulkan descriptor
+cache + stream batching (OPT-O11), lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast
+indexing (§3.5 of `PERFORMANCE.md`), and the optional profiling callback `ace_kernel_profile_set`.
+`bench_backends`, `bench_launch_floor`, `bench_launch_geometry` and `bench_buffer_pool` are the
+manual benchmarks (not part of CTest).
 
 ## Usage Examples
 

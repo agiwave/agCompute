@@ -2,24 +2,26 @@
 
 Goal: let LLM inference projects (e.g. Qwen-series MoE models) develop with one kernel codebase on CPU/AMD/NVIDIA/OpenCL devices, with multi-device collaborative inference support.
 
-## Completed (performance tuning track, 2026-12-30)
+## Completed (performance tuning track)
 
-Device-agnostic mechanism track driven by `docs/PERFORMANCE_MECHANISMS_RESEARCH.md` (Vol II tracker); every item verified by ctest before commit. Principle: callers and kernel authors never see device/vendor/ISA differences — the framework internalizes dispatch.
+Device-agnostic mechanism track driven by [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md)
+(Vol II tracker; single source of truth for per-item status, evidence and the prioritized backlog).
+Principle: callers and kernel authors never see device/vendor/ISA differences — the framework
+internalizes dispatch. Every item is verified by `ctest` before commit.
 
-- **OPT-C04 JIT-time architecture guards** (`9c46f17`): `ace_device_guards_prelude` injects `ACE_DEVICE_ARCH_TIER` / `ACE_DEVICE_CAPS` / `ACE_WAVE_SIZE` + `ACE_ARCH_IS` / `ACE_ARCH_AT_LEAST` / `ACE_HAS_*` on all five backends; GLSL-preprocessor-compatible forms throughout (`test_arch_guards` 8/8).
-- **OPT-T04 device capability bitmask** (`fd2cd48`): `ACE_DEVICE_CAP_{MMA_F16,DP4A,FP8,XMX,VNNI,NATIVE_F16}` + `ace_device_props_t.capabilities`; host query and JIT macro injection share one source per device (`test_arch_guards` probes 6–7).
-- **OPT-O03/M04/M05 portable perf primitives** (`c3cf6a6`): `ace_device_suggest_grid()` (persistent grid from device metadata, conservative fallback), `k_nt_load`/`k_prefetch` (CUDA `__ldcs` + PTX L2 prefetch, documented no-op degradation), `k_swizzle_xor`/`k_lds_pad` (bank-conflict helpers, pure-int GLSL-safe) — `test_perf_primitives` 24/24.
-- **OPT-T09 CPU ISA-tiered dispatch** (`bb6ddad`): `ace_cpu_isa_caps()` runtime probe (SSE2/AVX/AVX2/AVX512F/VNNI/NEON), `ACE_FORCE_CPU_ISA` deterministic downgrade-only override, runtime function table dispatching `ace_cpu_dot4_i8` (portable vs AVX2, bit-exact); CPU VNNI capability reporting via the single source (`test_cpu_isa` ×2 ctest entries).
-- **OPT-O06 launch floor benchmark** (`8a7da70`): `bench_launch_floor` measures N×sync vs batch-32 async+single sync vs graph replay on all 8 local devices; batch-mode floor CUDA 1.61 / OpenCL 1.69 / HIP 2.27 µs/call — CUDA/OpenCL meet the ≤2 µs/call acceptance; decode path should use async submission + single stream sync. Small-graph replay is slower than batched submit (instance/upload not amortized at 32 nodes); decode-window-scale graph validation is next.
-- **Local cross-backend regression hardening** (`d37474e`, `24e0637`): CUDA 11+ `cuGraphInstantiate_v2` and shared FP16/BF16 emulation conversion (`test_qwen4_kernels` FLOAT16), OpenCL `clFlush` on idle-stream query + MinGW `SwitchToThread` pause, Vulkan internal filtering of non-conformant Mesa Dozen D3D12 bridge ICDs + `ACE_DEBUG=1` pipeline error reporting; enables full Windows CPU/CUDA/OpenCL/Vulkan validation.
-- **OPT-O10 / partial OPT-B16 internal launch geometry auto-tuning** (`8776862`, `12cd194`): `ace_device_auto_launch_1d` + cached `ace_kernel_needs_block` remove the hardcoded `block=256` from `ace_kernel_invoke`; hardware-subgroup GPUs keep 256, software-SIMT block kernels converge to power-of-two `[4,64]` at ~half `compute_units`, explicit `ace_launch_config_t` always wins. `test_launch_geometry` + `bench_launch_geometry` A/B (CPU ~9× with OPT-B18: 4.6–5.1 vs 43–47 ms/launch; Vulkan 1.11×).
-- **OPT-B18 lightweight CPU block barrier** (`5b22971`, `da935db`): CPU blocked dispatch and `BARRIER()` use a cache-line-separated `seq_cst` generation barrier with adaptive spin (4096 spins then OS yield) and thread-private context instead of `#pragma omp barrier`, eliminating Windows libgomp's 153–312 µs barrier cost; fully internal to the CPU backend. 4-thread barrier 153.6→0.34 µs (~450×), CPU block kernel 327→1.6 ms/launch (~200×), `ctest` wall time 153.7→108.9 s.
-- **OPT-M08 portable async global→shared copy** (`1f1de65`): `ACE_ASYNC_COPY_BEGIN/COPY/COMMIT/WAIT` with array base + element offsets (no C pointer arithmetic) maps to CUDA sm_80+ `cp.async.cg/ca` + commit/wait groups, OpenCL `async_work_group_copy`, and documented work-group-distributed scalar copy + barrier on HIP/CPU/Vulkan; `test_async_copy` 12 cases PASS on 5 local devices.
-- **OPT-B02 portable double-buffered pipeline** (`test_pipeline`): 4-tile global→shared pipeline built on M08 + M05 (`ACE_SHARED` + `ACE_ASYNC_COPY*`), `Pipeline_Test` PASS on 5 local devices; sm_80+ hardware `cp.async` overlap remains unmeasured locally.
-- **OPT-M09 internal device buffer reuse pool** (`29b6e70`): core-level best-fit reuse of regular `ace_buffer_alloc/free` native buffers, no public API; Managed/Async/Wrap semantics unchanged; flushed on device release / `ace_cleanup`. `test_buffer_pool` + `bench_buffer_pool` PASS on 5 devices; CUDA/Vulkan repeated alloc/free ~500–600 µs → ~0.1–0.2 µs (`ACE_BUFFER_POOL=0` A/B).
-- **OPT-O11 Vulkan descriptor cache + stream batching** (`8efd5ee`): cache bound `VkBuffer` handles and accumulate up to 32 dispatches per `vkQueueSubmit`, flush+wait before descriptor mutation or pipeline rebuild; caller API unchanged. `bench_launch_floor` Windows Vulkan async 201.44→5.02 µs/call (GTX 960M), 204.00→13.23 µs/call (Intel HD 530).
-- **OPT-P05 Vulkan stream-host callback** (`96bdec1`): `vk_stream_launch_host_func` flushes and waits prior stream work then invokes the callback on the host thread, giving all five backends consistent `ace_stream_launch_host_func` semantics with no caller branching; `test_runtime.c:stream_host_func` PASS on 5 local devices.
-- Docs synced: `PERFORMANCE_MECHANISMS_RESEARCH.md` (C04/T04/O03/M04/M05/T09/O10/M08/B02/M09/O11/B18/P05 → IMPLEMENTED, B16 → PARTIAL, O06 benchmark landed; dashboard 45/19/19, 112 tracked), `PERFORMANCE.md` §3.1 Linux re-baseline + §3.2 internal launch geometry / async copy + §3.3 buffer pool / Vulkan batching + §3.4 CPU block barrier, `BACKEND_STATUS.md` (primitive matrix + ctest 22/22 Linux, 25/25 Windows), `API.md` / `LLM_GUIDE.md` (stream-batched submission guidance).
+- **Compile-time / capability mechanisms**: JIT-time arch guards (OPT-C04), device capability
+  bitmask (OPT-T04), CPU ISA-tiered dispatch with deterministic override (OPT-T09).
+- **Portable perf primitives**: persistent grid suggestion (OPT-O03), non-temporal load/prefetch
+  and layout helpers (OPT-M04/M05), async global→shared copy (OPT-M08), double-buffered pipeline
+  (OPT-B02).
+- **Internal runtime mechanisms**: launch-geometry auto-tuning (OPT-O10 / partial OPT-B16),
+  internal device buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
+  lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast indexing, Vulkan stream-host
+  callback (OPT-P05).
+- **Measurement / validation**: `bench_launch_floor` (OPT-O06), `bench_launch_geometry`
+  (buffer sizing + per-path warm-up fixed), full cross-backend regression on current Windows host
+  (25/25, 5 devices) and Linux baseline (22/22, 8 devices). Details and measurements:
+  [`PERFORMANCE.md`](PERFORMANCE.md); verified device inventory: [`DEVICES.md`](DEVICES.md).
 
 ## Completed (v1.2.6)
 

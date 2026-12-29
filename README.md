@@ -74,16 +74,10 @@ ace_device_sync(dev);
 
 ## Supported Backends
 
-| Backend | Status | Compilation | Notes |
-|---------|--------|-------------|-------|
-| CUDA | ✅ | NVRTC | Table-driven architecture |
-| HIP | ✅ | hipRTC | AMD ROCm/HIP, table-driven architecture |
-| OpenCL | ✅ | Runtime | Table-driven architecture |
-| Vulkan | ✅ | shaderc | Table-driven architecture |
-| CPU | ✅ | Static templates + backend dispatch | The same kernel source generates a CPU implementation automatically; dispatch/OpenMP live in the CPU backend (must be compiled as C++) |
-| Metal | ❌ | - | Not implemented |
-
-> Use `ACE_DEVICE_ALL` to iterate over all available devices. See [API docs](docs/API.md).
+CUDA (NVRTC), HIP (hipRTC), OpenCL, Vulkan (shaderc), and CPU (static templates + OpenMP);
+Metal is reserved but not implemented. Device requirements, the verified device inventory for
+the current host, and runtime capability queries are in [docs/DEVICES.md](docs/DEVICES.md).
+Use `ACE_DEVICE_ALL` to iterate over all available devices. See [API docs](docs/API.md).
 
 ## Build
 
@@ -135,22 +129,11 @@ Tests are split into the following core executables by responsibility (plus manu
 | `Profile_Test` | Kernel profiling callback: immediate host-side timing, async device-side timing with graceful degradation, zero callbacks when disabled | Per device |
 | `Native_Interop_Test` | Native stream/pointer wrapping and custom async launch (HIP, conditional build) | HIP |
 
-The current environment (CPU + NVIDIA CUDA + OpenCL) has verified all tests pass:
-- `API_Test`: 7/7
-- `Memory_Test`: 27/27
-- `Kernel_Test`: 30/30
-- `Data_Type_Test`: 27/27
-- `LLM_Kernel_Test`: 9/9
-- `Portability_Test`: 69/69
-- `Qwen4_Kernel_Test`: 9/9
-- `Mixed_Dtype_Test`: 3/3
-- `Device_Lib_Test`: 9/9
-- `Gateway_Test`: PASS
-- `Runtime_Test`: 15/15 (CPU / CUDA / OpenCL)
-- `Profile_Test`: 9/9 (CPU / CUDA / OpenCL)
-- `MultiDevice_Test`: 2/2
-
-For per-phase cross-backend performance analysis and measurements, see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md);
+The current host (CPU + NVIDIA CUDA + OpenCL + Vulkan ×2, 5 devices) passes all 25 CTest
+entries; per-test results, device properties and historical multi-backend baselines are
+maintained in [docs/DEVICES.md](docs/DEVICES.md). For per-phase cross-backend performance
+analysis see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) and the tuning tracker
+[`docs/PERFORMANCE_MECHANISMS_RESEARCH.md`](docs/PERFORMANCE_MECHANISMS_RESEARCH.md);
 for deep kernel tuning, use the `ace_kernel_profile_set` callback mechanism (see `docs/API.md`).
 
 ## Example Programs
@@ -237,10 +220,13 @@ See [Backend Status](docs/BACKEND_STATUS.md) for details.
 
 ## Documentation
 
+- [Devices](docs/DEVICES.md) - Supported backends, verified device inventory, capability queries
 - [API Reference](docs/API.md) - Complete API documentation
 - [LLM Kernel Development Guide](docs/LLM_GUIDE.md) - Common LLM kernel patterns, multi-device data movement, and limitations
+- [Performance](docs/PERFORMANCE.md) - Cross-backend measurements and internal tuning mechanisms
+- [Performance Tracker](docs/PERFORMANCE_MECHANISMS_RESEARCH.md) - Per-technique implementation status (single source of truth)
 - [Roadmap](docs/ROADMAP.md) - Future plans for LLM inference and multi-device support
-- [Backend Status](docs/BACKEND_STATUS.md) - Implementation status and test reports per backend
+- [Backend Status](docs/BACKEND_STATUS.md) - Implementation status per backend
 
 ## License
 

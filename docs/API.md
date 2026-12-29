@@ -747,53 +747,12 @@ int main(void) {
 
 ---
 
-## Backend Architecture
+## Backend Architecture and Devices
 
-### Table-Driven Design
+The table-driven backend architecture (device-scoped dtype tables + globally unique kernel ops
+tables) and per-backend implementation details are documented in
+[`BACKEND_STATUS.md`](BACKEND_STATUS.md). The supported backend/device inventory, verified devices
+on the current host, and capability-query guidance are in [`DEVICES.md`](DEVICES.md).
 
-```
-+-----------------------------------------------------+
-|                  User application layer              |
-|              ACE_KERNEL, ace_kernel_invoke           |
-+-----------------------------------------------------+
-                          |
-+-----------------------------------------------------+
-|                   Core engine layer                  |
-|   Device management, memory management, kernel       |
-|   scheduling, argument passing                       |
-+-----------------------------------------------------+
-                          |
-+-----------------------------------------------------+
-|                  Backend layer                       |
-|  +--------+--------+--------+--------+------------+  |
-|  |  CUDA  |  HIP   | OpenCL | Vulkan |    CPU     |  |
-|  | dev->  | dev->  | dev->  | dev->  | templates  |  |
-|  | dtype_ | dtype_ | dtype_ | dtype_ | + dispatch |  |
-|  | table  | table  | table  | table  | loop       |  |
-|  | ops_   | ops_   | ops_   | ops_   |            |  |
-|  | table  | table  | table  | table  |            |  |
-|  |(global)|(global)|(global)|(global)|            |  |
-|  +--------+--------+--------+--------+------------+  |
-+-----------------------------------------------------+
-```
-
-Each backend contains:
-- **Data type table** (`*_dtype_table.h/c`): **device-scoped**, initialized dynamically from device capabilities
-- **Kernel ops table** (`*_kernel_ops_table.h/c`): **globally unique**, generic op injection logic
-
-See [BACKEND_STATUS.md](BACKEND_STATUS.md) for details.
-
----
-
-## Supported Backends
-
-| Backend | Status | Compilation |
-|---------|--------|-------------|
-| CUDA | Yes | NVRTC |
-| HIP | Yes | hipRTC |
-| OpenCL | Yes | Runtime |
-| Vulkan | Yes | shaderc |
-| CPU | Yes | Static templates |
-| Metal | No | - |
-
-> Use `ACE_DEVICE_ALL` to iterate all available devices.
+> Use `ACE_DEVICE_ALL` to iterate all available devices; kernels select behavior by neutral
+> capability macros (`ACE_HAS_*`, `ACE_ARCH_AT_LEAST`), never by vendor or backend name.

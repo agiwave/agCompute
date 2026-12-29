@@ -243,25 +243,20 @@ for TMA efficiency); CUDA Graph requires stable tensor addresses (`cuMemMap` / p
 
 ## 5. Per-Backend Optimization Guide for AgCompute
 
-### 5.1 Current Baseline (this workspace, `docs/PERFORMANCE.md`)
+### 5.1 Current Baseline
 
-| Phase | CPU | CUDA (GTX 1050 Ti) | OpenCL (UHD 630) | HIP / Vulkan |
-|---|---|---|---|---|
-| `launch_sync` | 0.10 µs | 14.84 µs | 89.38 µs | not measured on this machine |
-| `launch_async` | 0.10 µs | 12.46 µs | 8.32 µs | not measured |
-| `event_rt` | 0.03 µs | 13.12 µs | 115.46 µs | not measured |
-| `compile_cold` | N/A | 64.73 ms | 409.37 ms | not measured |
-| `h2d` / `d2h` | 12.33 / 12.89 GB/s | 7.47 / 6.48 GB/s | 9.34 / 9.53 GB/s | not measured |
-| `d2d` / `memset` | 12.33 / 23.60 GB/s | 383.13 / 48.24 GB/s | 11.94 / 18.98 GB/s | not measured |
-| `vec_add` (4M) | 1.28 GB/s | 95.45 GB/s | 21.50 GB/s | not measured |
-| `fma_peak_est` | 3.91 GFLOP/s | 2488 GFLOP/s | 306.82 GFLOP/s | not measured |
-| `gemm_fp32` (512×2048×1024) | 0.10 GFLOP/s | 1148 GFLOP/s | 38.55 GFLOP/s | not measured |
+Live per-phase measurements, environment IDs and the latest internal mechanisms are in
+[`PERFORMANCE.md`](PERFORMANCE.md); verified devices are listed in [`DEVICES.md`](DEVICES.md);
+per-technique status is tracked in [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md).
+This volume is the industry/case-study survey behind those mechanisms; it intentionally does not
+duplicate measurement tables.
 
-Baseline optimizations already implemented: cache key includes `dtype/dtype2/device-lib version/compile
-config`; OpenCL scalar-arg value cache (pointer args deliberately not cached); `CL_QUEUE_PROFILING_ENABLE`
-removed from default queue; CUDA/HIP sync launch narrowed to default stream; reusable host staging
-buffer (CPU→CUDA 16 MB copy 1.69→4.17 GB/s); `getenv` cached; `ACE_DEBUG_KERNEL` gating; profiling
-callback `ace_kernel_profile_set` (host_us only, zero sync in launch path).
+Baseline mechanisms already implemented when this survey was written: cache key includes
+`dtype/dtype2/device-lib version/compile config`; OpenCL scalar-arg value cache (pointer args
+deliberately not cached); `CL_QUEUE_PROFILING_ENABLE` removed from default queue; CUDA/HIP sync
+launch narrowed to default stream; reusable host staging buffer; `getenv` cached;
+`ACE_DEBUG_KERNEL` gating; profiling callback `ace_kernel_profile_set` (host_us only, zero sync
+in launch path).
 
 ### 5.2 CPU Backend
 
@@ -527,60 +522,12 @@ Interpretation:
 
 ## 8. Recommended Optimization Roadmap for agCompute
 
-Guiding principles (from `AGENTS.md`): project goals and long-term quality first; public API stays small;
-cross-backend semantic consistency with documented, predictable degradation; incremental verifiable
-deliverables; no silent divergence.
-
-### P0 — Remove the floor, then fix the dominant LLM kernels (highest confident ROI)
-
-1. **Stream-batched submission and launch-floor instrumentation**
-   - Add `bench_launch_floor` measuring: N launches with per-call sync vs N launches + one
-     `ace_stream_sync` vs `ace_graph_*` across CPU/CUDA/HIP/OpenCL/Vulkan.
-   - Document and encourage "one stream + one sync per batch" in `docs/API.md` and the LLM guide.
-   - Acceptance: CUDA/HIP per-call overhead ≤2 µs in graph/batch mode on the local GTX 1050 Ti /
-     MI50 (where available); no semantic change.
-2. **Packed Q8_0/Q4_K/Q5_K GEMV and small-M LDS tiling**
-   - Port the measured Strata insights into reusable `ACE_KERNEL` patterns / `ACE_DEVICE_LIB` helpers:
-     lossless plane repack, 16-byte aligned vector + non-temporal loads, LDS activation staging
-     (`ACE_SHARED`), `R` rows per block, persistent grid-stride workgroups, single fall-through loop
-     shape (avoid LLVM exec-mask branch regression).
-   - Add int8/Q8_1 activation ABI option alongside F32 so activation bytes drop 4×.
-   - Acceptance: on MI50 gfx906, 2048→8192 Q8_0 multi-column GEMV ≥400 GB/s; 2048→512 small-shape
-     launch-floor overhead isolated and reported; `bench_gemv_quant` extended to Q4_K/Q5_K.
-3. **Fused GDN/RMSNorm+GATE and MoE expert paths**
-   - Single-token path: fuse recurrence + out-norm + sigmoid(z) gate (Strata 25.54 µs vs ACE 41.31 µs).
-   - Multi-token (T≥8) path: scan-style kernel with low µs/token (Strata observed ACE scan 5.53 µs/token).
-   - MoE: T=1 grouped gate/up+SwiGLU+down+weighted combine; add T≥8 window expert kernel before
-     claiming verify-window parity; compare Q4_K/Q5_K vs int8 weight bytes end-to-end.
-4. **gfx906 / wave64 codegen hardening**
-   - Document auto `__launch_bounds__` and expose `max_regs`/occupancy via compile config; add a
-     `test_wave64` parity+timing case for `k_warp_reduce_*`, `ACE_SHARED`, `BARRIER()`, and LDS swizzle.
-   - Add an ISA/spill check (`--print-resource-usage` for HIP) in the gfx906 benchmark path.
-
-### P1 — Debug/profiling, autotune, tensor cores
-
-5. **Phase-level profiling facility**: complement `ace_kernel_profile_set` (host_us only, zero sync) with
-   an opt-in, documented stream-event timing API for per-phase GPU ms (never inserted implicitly into the
-   launch path; keeps cross-backend semantics uniform).
-6. **Shape→solution table for native BLAS fallback**: extend `ace_gateway_register_kernel` with a
-   `(device arch, library version, shape/stride/workspace)` keyed solution table, guarded fallback when
-   incompatible, plus a calibration tool (`ace_tune_blas` analogue of `tune_rocblas`).
-7. **Tensor-core GEMM / grouped GEMM**: extend `k_mma_f16_16x32x16` to INT8/FP8, add tiled GEMM and
-   grouped MoE GEMM benchmarks on CUDA sm_80+ and HIP (MFMA/WMMA), with XOR SMEM swizzle and
-   non-power-of-two tile occupancy checks.
-8. **Reproducible A/B harness**: adopt Strata's discipline — restart-per-arm, fixed synthetic prompts,
-   median of N trials, log both positive and negative results, parse phase timings into a report,
-   and gate merged optimizations on end-to-end token output equality (not just kernel microbenchmarks).
-
-### P2 — Backend breadth and multi-device
-
-9. **Vulkan cooperative matrix** + `subgroup_size_control` + multi-function source splitting;
-   **OpenCL vectorized tiled GEMM** + subgroup opt-in; **Metal backend** on unified memory with
-   Metal 4 Tensor API if Apple Silicon support becomes a goal.
-10. **Multi-device orchestration examples**: device-role placement (`hot`/`cold`/`PLE`), async helper
-    overlap with pinned staging buffers, PD separation demo, and cross-backend consistency tests.
-
----
+The actionable, prioritized backlog (P0/P1/P2) with acceptance criteria and current status is
+maintained in [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md) §3 and §5;
+this section is superseded by that tracker and does not keep a second copy. Guiding principles
+(from `AGENTS.md`): project goals and long-term quality first; public API stays small;
+cross-backend semantic consistency with documented, predictable degradation; incremental
+verifiable deliverables; no silent divergence.
 
 ## 9. Risks and Open Questions
 

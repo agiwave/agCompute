@@ -6,26 +6,14 @@ This document presents AgCompute (ACE)'s performance bottleneck analysis, implem
 
 ## 1. Measurement Environment and Method
 
-Historical baseline (§2–§3 tables):
+Device inventory, capabilities and per-host verification results are maintained in
+[`DEVICES.md`](DEVICES.md) (single source). This document refers to those environments by ID:
 
-| Item | Value |
-|------|-------|
-| OS | Windows (MSYS2 / Ninja build) |
-| CPU | 8 logical cores, OpenMP (libomp) enabled |
-| CUDA | NVIDIA GeForce GTX 1050 Ti, 6 SM, 1620 MHz, 48 KB shared memory, NVRTC 12.9 |
-| OpenCL | Intel(R) UHD Graphics 630, 23 EU, 1000 MHz, 64 KB local memory (CPU runtime) |
-| Not measured | Vulkan / HIP (no Vulkan SDK or ROCm/HIP toolchain on this machine; code-level alignment only) |
-
-Current local validation environment (§3.2, 2026-12-30):
-
-| Item | Value |
-|------|-------|
-| OS | Windows (MSYS2 / Ninja, VS 2022 CMake) |
-| CPU | 8 logical cores, OpenMP enabled |
-| CUDA | NVIDIA GeForce GTX 960M, NVRTC 11.8 (sm_50; `cp.async` sm_80+ path not executed locally) |
-| OpenCL | NVIDIA CUDA ICD on GeForce GTX 960M |
-| Vulkan | LunarG Vulkan SDK 1.4.370.0 + shaderc; GeForce GTX 960M + Intel HD Graphics 530 |
-| Not measured | HIP/ROCm, Metal (code-level alignment only) |
+| ID | Environment | Used for |
+|---|---|---|
+| M1 | Current Windows host: Core i5-8300H (4C/8T), CPU + CUDA GTX 1050 Ti (sm_61, NVRTC 12.9) + OpenCL Intel UHD 630 + Vulkan ×2 | §2–§3 baseline, §3.5 latest CPU results |
+| M2 | Windows host: GTX 960M (NVRTC 11.8) + OpenCL NVIDIA ICD + Vulkan GTX 960M / Intel HD 530 | §3.2–§3.4 internal-mechanism A/B |
+| M3 | Linux host: Ultra 7 265K + RTX A3000 (CUDA 13.1) + OpenCL + HIP gfx906 + Vulkan ×4 | §3.1 launch-floor baseline |
 
 Unified benchmark: `./bin/bench_backends [CPU|CUDA|OPENCL]`
 (`tests/bench_backends.c`, using the monotonic clock in `tests/lib/ace_bench.h`;
@@ -34,6 +22,9 @@ after warm-up each phase loops for ≥150–200 ms and takes the mean; the devic
 Covered phases: synchronous launch, amortized async submission, event round-trip, H2D/D2H/D2D/memset bandwidth,
 vector memory-access bandwidth, pure FMA compute peak, tiled FP32 GEMM, cold JIT compilation,
 gateway hot-kernel dispatch, cross-device copy bandwidth.
+
+> All optimizations in this document are **framework-internal**: callers and `ACE_KERNEL` sources
+> stay device-agnostic; no vendor/backend branching is added to user code.
 
 ---
 
@@ -79,6 +70,8 @@ gateway hot-kernel dispatch, cross-device copy bandwidth.
 ---
 
 ## 3. Measured Performance Comparison (Before → After Optimization)
+
+Historical baseline measured on M1 (`bench_backends`, 2026-12-29):
 
 | Metric | Unit | CPU Before→After | CUDA Before→After | OpenCL Before→After |
 |--------|------|------------------|-------------------|---------------------|
@@ -227,6 +220,33 @@ with `Qwen4_Kernel_Test` from 69.7 s to 28.7 s. Callers and `ACE_KERNEL` sources
 
 ---
 
+### 3.5 CPU 1D Fast Indexing and Adaptive Block Barrier (OPT-B16 / OPT-B18 continuation, M1)
+
+Both changes are **fully internal to the CPU backend**; callers and `ACE_KERNEL` sources are unchanged.
+
+- **1D fast indexing** (`src/cpu/cpu_dispatch.c`): the 1D grid path (`ny=nz=by=bz=1`) derives
+  `(bid, lid)` once per worker thread and advances them incrementally, eliminating per-element
+  integer divisions/modulo; the blocked 1D path also fills thread info without per-block division.
+  `bench_backends CPU` `vec_add` (4M floats): **1.36 → 2.10 GB/s (+54%)**.
+- **Adaptive block barrier spin** (`cpu_block_barrier_wait`): adds an x86 `pause` hint while spinning;
+  when the block team is oversubscribed (`team_size > omp_get_max_threads()`, e.g. explicit
+  `block=256` on 8 threads) it switches to a short spin then yields instead of burning full spin
+  budget. Barrier micro-benchmark (2000 barriers per launch, M1): 2/4 threads unchanged
+  (0.11 / 0.20 µs), 8 threads **5.8 → 3.9 µs**, 16 threads **73.2 → 14.7 µs (~5×)**.
+  Full `ctest` wall time dropped **144.5 → 121.9 s** (25/25 passing).
+- **Benchmark correction** (`tests/bench_launch_geometry.c`): output buffer was sized for 256 blocks
+  while the auto geometry launches 512 blocks (n=2048, block=4), and the fixed `block=256` warm-up
+  polluted the libomp thread pool before measuring the auto path. With per-path warm-up and a
+  1024-float buffer, M1 A/B is auto **0.35–0.39 ms/launch** vs fixed `block=256` **10.1–12.1 ms/launch
+  (~29–31×)**; GPU devices keep `block=256` (auto vs fixed within noise).
+- **Negative result (reverted)**: splitting the block team into multiple concurrent block groups
+  (`teams = max_threads / bsize`) helped a compute-heavy block kernel only ~1.18× on this
+  4-core/8-thread host, but degraded barrier-heavy kernels ~2× because 8 spinning threads contend on
+  4 physical cores. Single-team block scheduling was kept; concurrency would need physical-core
+  awareness to be worthwhile.
+
+---
+
 ## 4. Real-Time Kernel Launch Overhead Callback (Deep Tuning)
 
 ### 4.1 Why the Callback Reports Only Host-Side Time
@@ -275,5 +295,6 @@ ace_kernel_profile_set(NULL, 0, NULL);
 
 - `Profile_Test`: passing on CPU / CUDA / OpenCL / Vulkan (immediate host-side records, async launch record count and monotonically increasing sequence, zero callbacks when disabled).
 - Issues found and fixed during regression are described in §2.2 (`cl_mem` handle caching), §2.3 (3D NDRange), and §2.6 (CPU block-level reduction semantics).
-- Linux re-baseline (2026-12-30): full `ctest` 22/22 passing on CPU / CUDA / OpenCL / HIP / Vulkan (8 devices), including the new `Arch_Guards_Test` (8/8), `Perf_Primitives_Test` (24/24), `Cpu_Isa_Test` and `Cpu_Isa_Force_Base_Test` (3/3 each). `bench_launch_floor` results in §3.1.
-- Windows re-baseline (2026-12-30): full `ctest` **25/25** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test`, `Async_Copy_Test`, `Pipeline_Test` and `Buffer_Pool_Test`; results in §3.2 and §3.3. HIP/ROCm and Metal are not testable on this machine.
+- Linux re-baseline (M3, 2026-12-30): full `ctest` 22/22 passing on CPU / CUDA / OpenCL / HIP / Vulkan (8 devices), including `Arch_Guards_Test` (8/8), `Perf_Primitives_Test` (24/24), `Cpu_Isa_Test` and `Cpu_Isa_Force_Base_Test` (3/3 each). `bench_launch_floor` results in §3.1.
+- Windows re-baseline (M2, 2026-12-30): full `ctest` **25/25** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test`, `Async_Copy_Test`, `Pipeline_Test` and `Buffer_Pool_Test`; results in §3.2 and §3.3. HIP/ROCm and Metal are not testable on that machine.
+- Current host re-validation (M1, 2026-12-29, commits `0a2db50`, `b2d1670`, `81f2dac`): CUDA 12 graph-instantiate compatibility restored; full `ctest` **25/25** on 5 devices (CPU / CUDA GTX 1050 Ti / OpenCL UHD 630 / Vulkan ×2), wall time 121.9 s; CPU improvements in §3.5. Device list and capabilities: [`DEVICES.md`](DEVICES.md).

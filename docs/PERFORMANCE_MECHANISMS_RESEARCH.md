@@ -77,6 +77,10 @@ protocol in §6.
 > (OPT-B02), internal buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11)
 > and the lightweight CPU block barrier (OPT-B18) are all internal to the framework; `ctest` 25/25
 > on CPU / CUDA / OpenCL / Vulkan ×2.
+> 2026-12-29 current-host update: CUDA 12 graph-instantiate compatibility (`0a2db50`), CPU 1D fast
+> indexing and adaptive barrier spin/oversubscription yield (`b2d1670`, `81f2dac`); `ctest` 25/25 on
+> 5 devices (CPU / CUDA GTX 1050 Ti / OpenCL UHD 630 / Vulkan ×2), wall time 144.5 → 121.9 s;
+> device inventory in `docs/DEVICES.md`. OPT-B16 remains `PARTIAL`, OPT-B18 stays `IMPLEMENTED`.
 
 ### 2.2 Distribution by layer
 
@@ -269,9 +273,9 @@ in groups C–A.
 | OPT-B13 | OpenCL subgroup opt-in (`ACE_OCL_SUBGROUPS=1`) | Vol I §5.6; `cl_khr_subgroups` on some Intel parts misbehaves | Opt-in env var; default `warp_size=1` fallback; `k_subgroup_reduce_*` helpers | PARTIAL | P2 / G8 | Align detected subgroup size with `ACE_DEVICE_WARP_SIZE`; expand conformance tests |
 | OPT-B14 | Metal backend: unified memory, `MTLHeap`/`MTLResidencySet`, Metal 4 Tensor API, MPS | Vol I §4.4, §5.7; Strata `MAC.md`, `mma.metal` | `ACE_DEVICE_METAL` reserved with count = 0; no backend | DEFERRED | P2 / G8/G12 | Implement Metal backend + capability version guards; no Apple hardware locally |
 | OPT-B15 | CPU persistent OpenMP team + fixed-2-barrier block reduce/scan | Vol I §5.2; ROADMAP v1.2.3/v1.2.4 | `src/core/engine_cpu.c`, `engine_primitives.c`: 996 ms/iter → 377 ms/iter on `bench_vec_gemv CPU 64` | IMPLEMENTED | - | `ctest` 17/17 on `build-cpu`; `test_portability.c` |
-| OPT-B16 | CPU grid-parallel scheduling without inter-block barriers | Vol I §5.2, ROADMAP next phase | `ace_device_auto_launch_1d()` converges block-level kernels to power-of-two `[4,64]` at ~half `compute_units` on software-SIMT devices, cutting CPU barrier storms without caller branching; CPU backend still has a generic end-of-block barrier and no schedule selection | PARTIAL | P1 | `test_launch_geometry` + `bench_launch_geometry` (~9× CPU speedup with OPT-B18: 4.6–5.1 vs 43–47 ms/launch); row/grid-parallel schedule where one logical thread owns one independent reduction output remains |
+| OPT-B16 | CPU grid-parallel scheduling without inter-block barriers | Vol I §5.2, ROADMAP next phase | `ace_device_auto_launch_1d()` converges block-level kernels to power-of-two `[4,64]` at ~half `compute_units` on software-SIMT devices, cutting CPU barrier storms without caller branching; CPU dispatch adds 1D fast indexing (per-thread incremental `(bid,lid)`, no per-element divisions) and blocked 1D info fill without per-block division; CPU backend still has a generic end-of-block barrier and no grid-parallel schedule selection | PARTIAL | P1 | `test_launch_geometry` + fixed `bench_launch_geometry` (M1: auto 0.35–0.39 vs fixed-256 10.1–12.1 ms/launch, ~29–31×; GPU auto keeps 256); `bench_backends CPU` vec_add 1.36→2.10 GB/s; multi-team concurrent blocks tested and reverted (HT barrier contention 2× regression on small blocks, only 1.18× on compute-heavy); row/grid-parallel schedule remains |
 | OPT-B17 | CPU `#pragma omp simd` / explicit vector inner loops | Vol I §5.2 | Generated C++ kernels rely on compiler `-O3` only; no SIMD pragma injection | NOT IMPLEMENTED | P1 / G9 | T09/T10 acceptance |
-| OPT-B18 | Lightweight CPU block barrier replacing libgomp `#pragma omp barrier` | Windows MinGW/libgomp barrier 79.9/153.6/312.0 µs for 2/4/8 threads | `src/cpu/cpu_dispatch.c` + `cpu_backend.c`: cache-line-separated seq_cst generation barrier, adaptive spin (4096 spins then OS yield), thread-private barrier context (`BARRIER()` and inter-block sync both use it); caller API and kernel source unchanged | IMPLEMENTED | P0 / G3 | Micro-benchmark 4-thread barrier 153.6→0.28–0.34 µs (~450×); end-to-end CPU block kernel 327→1.5–1.7 ms/launch (~200×); `ctest` 25/25, wall time 153.7→108.9 s |
+| OPT-B18 | Lightweight CPU block barrier replacing libgomp `#pragma omp barrier` | Windows MinGW/libgomp barrier 79.9/153.6/312.0 µs for 2/4/8 threads | `src/cpu/cpu_dispatch.c` + `cpu_backend.c`: cache-line-separated seq_cst generation barrier, thread-private barrier context (`BARRIER()` and inter-block sync both use it), x86 `pause` spin hint, and adaptive short-spin+yield when `team_size > omp_get_max_threads()` (oversubscribed); caller API and kernel source unchanged | IMPLEMENTED | P0 / G3 | Micro-benchmark 4-thread barrier 153.6→0.28–0.34 µs (~450×); M1 re-measure (2000 barriers/launch): 2/4 threads 0.11/0.20 µs, 8 threads 5.8→3.9 µs, 16 threads 73.2→14.7 µs (~5×); `ctest` 25/25, wall time 144.5→121.9 s |
 
 ---
 
@@ -354,16 +358,20 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-30 | OPT-O11 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Vulkan descriptor-set value caching + up to 32 dispatches per stream batch, with flush+wait before descriptor mutation or pipeline rebuild; `bench_launch_floor` async 201→5.02 µs/call (GTX 960M) and 204→13.23 µs/call (Intel HD 530); `ctest` 25/25 | `8efd5ee` |
 | 2026-12-30 | OPT-B18 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Lightweight CPU generation barrier with adaptive spin and thread-private context replaces libgomp `#pragma omp barrier` in blocked dispatch and `BARRIER()`; 4-thread barrier 153.6→0.34 µs, CPU block kernel 327→1.6 ms/launch; `ctest` 25/25 | `5b22971`, `da935db` |
 | 2026-12-30 | OPT-P05 | `PARTIAL` → `IMPLEMENTED` | Vulkan `vk_stream_launch_host_func` (flush+wait then host-ordered callback) + `test_runtime.c:stream_host_func` covering all 5 local devices; `ctest` 25/25 | `96bdec1` |
+| 2026-12-29 | build | CUDA 12 compatibility | `cuGraphInstantiateWithFlags` for CUDA 11+ (CUDA 12 removed `_v2` symbol); current host rebuilt, `ctest` 25/25 on 5 devices | `0a2db50` |
+| 2026-12-29 | OPT-B16 | refined (`PARTIAL`) | CPU 1D fast indexing (`vec_add` 1.36→2.10 GB/s); multi-team concurrent blocks measured and reverted (HT contention: barrier-heavy kernels ~2× slower); `bench_launch_geometry` buffer/warm-up fix → auto vs fixed-256 0.35–0.39 vs 10.1–12.1 ms/launch (~29–31×) | `b2d1670` |
+| 2026-12-29 | OPT-B18 | refined (`IMPLEMENTED`) | x86 `pause` spin hint + oversubscription-aware yield (16-thread barrier 73.2→14.7 µs, 8-thread 5.8→3.9 µs); `ctest` 25/25, wall 144.5→121.9 s | `81f2dac` |
+| 2026-12-29 | docs | dedup + device inventory | Added `docs/DEVICES.md` (single source for supported/verified devices); deduplicated README/BACKEND_STATUS/API/PERFORMANCE/ROADMAP/RESEARCH sections to reference it and the tracker | this commit |
 
 ---
 
 ## 7. Verification Coverage and Limitations
 
-- **Measured locally on this Windows machine (2026-12-30)**: CPU (OpenMP, 8 logical cores),
-  CUDA (NVIDIA GeForce GTX 960M, NVRTC 11.8, sm_50), OpenCL (NVIDIA CUDA ICD),
-  Vulkan 1.4.370.0 (NVIDIA GeForce GTX 960M + Intel HD Graphics 530, shaderc); full `ctest`
-  **25/25 passing** on 5 devices. Earlier Windows `build-cpu` ctest 17/17 and Linux 8-device
-  22/22 baselines also passed.
+- **Measured locally**: current Windows host (2026-12-29, Core i5-8300H 4C/8T, CPU + CUDA
+  GTX 1050 Ti NVRTC 12.9 sm_61 + OpenCL Intel UHD 630 + Vulkan Intel UHD 630/GTX 1050 Ti,
+  SDK 1.4.370.0): full `ctest` **25/25 passing** on 5 devices. Earlier M2 Windows host (GTX 960M
+  NVRTC 11.8 + NVIDIA OpenCL ICD + Vulkan GTX 960M/Intel HD 530) also passed 25/25; Linux 8-device
+  baseline (M3) passed 22/22. Full device inventory and capabilities: `docs/DEVICES.md`.
 - **Not measurable locally**: HIP/ROCm (gfx906), Metal (Apple Silicon), Hopper/Blackwell
   (sm_90+/sm_100), Intel Xe/XMX, CUDA sm_80+ `cp.async` execution. Claims about those devices come from
   `D:/bing/Strata-gfx906` documents/code or industry sources and are explicitly marked as such;
