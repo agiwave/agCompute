@@ -25,6 +25,17 @@ static int cuda_kernel_debug_enabled(void) {
     return enabled;
 }
 
+/* OPT-C10：可选 JIT 资源报告（ACE_JIT_REPORT=1）。CI 基准运行时开启即可
+ * 采集寄存器/本地内存（含溢出）与静态共享内存，无需改动调用方代码。 */
+static int cuda_jit_report_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char* v = getenv("ACE_JIT_REPORT");
+        enabled = (v && v[0] && v[0] != '0') ? 1 : 0;
+    }
+    return enabled;
+}
+
 static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* kernel_def,
                                              int kernel_id, int bucket, cuda_kernel_t** out_kernel) {
     ace_dtype_t dtype = (ace_dtype_t)kernel_def->dtype;
@@ -175,6 +186,20 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
         free(k->name);
         free(k);
         return ACE_ERROR_COMPILE;
+    }
+
+    /* OPT-C10：采集编译产物的寄存器/本地内存/静态共享内存用量 */
+    {
+        int regs = 0, local = 0, shared = 0;
+        cuFuncGetAttribute(&regs, CU_FUNC_ATTRIBUTE_NUM_REGS, k->func);
+        cuFuncGetAttribute(&local, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, k->func);
+        cuFuncGetAttribute(&shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, k->func);
+        k->num_regs = regs;
+        k->local_bytes = (size_t)local;
+        if (cuda_jit_report_enabled()) {
+            printf("[CUDA] JIT '%s' regs=%d local_bytes=%d shared_bytes=%d\n",
+                   k->name, regs, local, shared);
+        }
     }
 
     /* 添加到缓存 */

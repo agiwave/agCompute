@@ -59,9 +59,9 @@ protocol in §6.
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 46 | 40.7% |
+| `IMPLEMENTED` | 47 | 41.6% |
 | `PARTIAL` | 19 | 16.8% |
-| `NOT IMPLEMENTED` | 19 | 16.8% |
+| `NOT IMPLEMENTED` | 18 | 15.9% |
 | `DEFERRED` | 2 | 1.8% |
 | `OUT OF SCOPE` | 25 | 22.1% |
 | `VALIDATION PENDING` | 1 | 0.9% |
@@ -95,12 +95,17 @@ protocol in §6.
 > (11.2×), `d2d` 0.05→41.0 GB/s; integrated UHD 630 unchanged; `ctest` 25/25.
 > 2026-12-29 OPT-T10 continuation: CPU `k_fma` and all `k_*` half/bf16 conversions inlined;
 > redundant `ace_cpu_*` exports removed; `fma_peak_est` 3.89→5.32 GFLOPS, `ctest` 25/25.
+> 2026-12-29 OPT-M13 continuation: pooled staging command buffer (`cmd_busy` atomic) and
+> `vk_copy_async` → `vk_mem_copy`; `ctest` 25/25, wall 137.3→125.4 s (`e621fd9`).
+> 2026-12-29 OPT-C10 (new): CUDA opt-in JIT resource reporting (`ACE_JIT_REPORT=1`) via
+> `cuFuncGetAttribute` (regs / local spills / static shared), cached in `cuda_kernel_t` for CI gates;
+> off by default, no API change; `ctest` 25/25.
 
 ### 2.2 Distribution by layer
 
 | Group | Theme | Total | Implemented | Partial | Not impl. | Deferred | Out of scope | Validation pending |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| C | Compile-time specialization & codegen | 10 | 3 | 3 | 2 | 0 | 2 | 0 |
+| C | Compile-time specialization & codegen | 10 | 4 | 3 | 1 | 0 | 2 | 0 |
 | O | Occupancy, launch floor & persistent grid | 11 | 6 | 3 | 1 | 0 | 0 | 1 |
 | M | Memory hierarchy, layout & async pipeline | 13 | 11 | 2 | 0 | 0 | 0 | 0 |
 | P | Inter-kernel overlap, graph & dependency | 6 | 3 | 1 | 2 | 0 | 0 | 0 |
@@ -110,16 +115,16 @@ protocol in §6.
 | A | Calibration, profiling & A/B methodology | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
 | B | Backend infrastructure & runtime knobs | 18 | 10 | 4 | 3 | 1 | 0 | 0 |
-| **Total** | | **113** | **46** | **19** | **19** | **2** | **25** | **1** |
+| **Total** | | **113** | **47** | **19** | **18** | **2** | **25** | **1** |
 
 ### 2.3 Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
 | Priority | Open items (`NOT IMPLEMENTED` + `PARTIAL` + `VALIDATION PENDING`) |
 |---|---:|
 | P0 | 16 |
-| P1 | 20 |
+| P1 | 19 |
 | P2 | 5 |
-| **Total open** | **41** |
+| **Total open** | **40** |
 
 ---
 
@@ -138,7 +143,7 @@ protocol in §6.
 | OPT-C07 | Conditional `__restrict__` for alias/load-hoisting control (`STRATA_PDL_RESTRICT`) | Strata: `include/strata/kernels/pdl.hpp` removes `__restrict__` on sm_70+ activations, keeps it on Pascal | Generated kernel signatures have no aliasing contract; only `ACE_ARG_BUFFER` size metadata | NOT IMPLEMENTED | P0 / G10 | Opt-in aliasing/restrict hint in config, included in cache key; parity test on exact mode |
 | OPT-C08 | Auto `__launch_bounds__` derived from launch thread count (gfx906 VGPR spill avoidance) | Strata: `verify_kernels.cu:486` `GDN_COMMIT_HI` 64 VGPR/72 spills → 138 VGPR/0 spills, 116.8→119.5 tok/s | `src/hip/hip_kernel.c:180` auto-generates `__launch_bounds__(launch_threads)` when `max_threads <= 0`; CUDA uses `ace_compile_config_t.max_threads` | IMPLEMENTED | - / G3 | Documented and tested across wave32/wave64 devices; add `test_wave64` resource-usage check |
 | OPT-C09 | Register cap / optimization-level knobs (`--maxrregcount`, HIP `-O3`) | Strata: `-O3` gfx906 build, explicit VGPR budget | `src/ace_compile_config.h`: `max_regs` (CUDA), `opt_level` (HIP `-O3`), both in cache key; internal header only | PARTIAL | P0 / G3 | Expose publicly and validate on HIP wave32/wave64; see O02 |
-| OPT-C10 | Compiler codegen / ISA spill regression reporting | Strata: `tree_verify_kernels.cu` 0 stack spills, 0 odd-UR LDGSTS quality gate | No automated ISA/spill check in JIT compile path; manual `--print-resource-usage` only | NOT IMPLEMENTED | P1 / G3 | Compile-time resource reporting hook (register/spill counts) wired into CI benchmarks |
+| OPT-C10 | Compiler codegen / ISA spill regression reporting | Strata: `tree_verify_kernels.cu` 0 stack spills, 0 odd-UR LDGSTS quality gate | `src/cuda/cuda_kernel.c`: opt-in `ACE_JIT_REPORT=1` queries `cuFuncGetAttribute` (`NUM_REGS`/`LOCAL_SIZE_BYTES`/`SHARED_SIZE_BYTES`) after NVRTC compile and caches regs/local spills in `cuda_kernel_t`; no equivalent counter on HIP/OpenCL/Vulkan | IMPLEMENTED | - / G3 | `ACE_JIT_REPORT=1 bench_backends CUDA` verified on sm_61 (`bb_gemm_tile` regs=64 local=0 shared=8192); `ctest` 25/25 |
 
 ### Group O — Occupancy, Launch Floor and Persistent Grid
 
@@ -329,7 +334,7 @@ items are excluded. Detailed acceptance criteria live in §3.
 - **G8 + G9**: OPT-T02, T04, T05, T09, T10, B16, B17
 - **G10 + G7**: OPT-Q06, T12, M04
 - **G11 + G12**: OPT-A03, A04, A05, A06, S06, S07, B06 (M09 landed)
-- **Codegen stability**: OPT-C10, O09, P05
+- **Codegen stability**: OPT-O09, P05 (C10 landed)
 
 ### P2 — Ecosystem and heterogeneous orchestration
 - OPT-T06, T11, P04, S09, B13, B14
@@ -384,6 +389,7 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-29 | OPT-T10 | refined (`PARTIAL`) | CPU `k_fma` → header-inline `std::fma`, all `k_*` half/bf16 conversions → `ace_detail_*`; removed unused `ace_cpu_fma` and 4 `ace_cpu_*` conversion exports; `fma_peak_est` 3.89→5.32 GFLOPS, `vec_add` 7.50→8.13 GB/s; `ctest` 25/25, wall 137.3 s | `894e9f9` |
 | 2026-12-29 | OPT-M13 | refined (`IMPLEMENTED`) | Pooled one-shot command buffer for staging copies (`cmd_busy` atomic), `vk_copy_async` delegates to `vk_mem_copy` removing duplicated transient pool; `ctest` 25/25, wall 137.3→125.4 s | this commit |
 | 2026-12-29 | docs | dedup + device inventory | Added `docs/DEVICES.md` (single source for supported/verified devices); deduplicated README/BACKEND_STATUS/API/PERFORMANCE/ROADMAP/RESEARCH sections to reference it and the tracker | this commit |
+| 2026-12-29 | OPT-C10 | `NOT IMPLEMENTED` → `IMPLEMENTED` | CUDA opt-in `ACE_JIT_REPORT=1` reports per-kernel registers, local spills and static shared via `cuFuncGetAttribute`; cached in `cuda_kernel_t`; `ACE_JIT_REPORT=1 bench_backends CUDA` (`bb_gemm_tile` regs=64 local=0 shared=8192), `ctest` 25/25, wall 136.20 s | this commit |
 
 ---
 

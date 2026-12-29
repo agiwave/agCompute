@@ -333,6 +333,16 @@ Intel UHD 630 (integrated, already on mapped device-local memory): `vec_add` 16.
 small transfers in tests now pay per-call staging submit/wait overhead; benchmark kernels and
 D2D/host bandwidth on discrete Vulkan improved substantially).
 
+### 3.10 Optional JIT Resource Reporting (OPT-C10, CUDA)
+
+`ACE_JIT_REPORT=1` enables a compile-time resource report in the CUDA backend (env-gated, off by
+default, no public API or caller change): each newly compiled NVRTC kernel is queried with
+`cuFuncGetAttribute` for per-thread registers, local memory (including spills), and static shared
+memory, e.g. `[CUDA] JIT 'bb_gemm_tile' regs=64 local_bytes=0 shared_bytes=8192`. CI can run
+`ACE_JIT_REPORT=1 ./bin/bench_backends CUDA` to gate register/spill regressions. HIP/OpenCL/Vulkan
+do not expose equivalent register/spill counters, so this hook is CUDA-only (no silent divergence
+in public semantics). Full `ctest` **25/25** passing.
+
 ---
 
 ## 4. Real-Time Kernel Launch Overhead Callback (Deep Tuning)

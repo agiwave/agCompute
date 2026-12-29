@@ -135,6 +135,7 @@ Each backend contains:
   - Full kernel compilation and execution support
   - FLOAT16/BFLOAT16 choose native or emulated implementations based on compute capability
   - Automatically enables `-use_fast_math` for performance
+  - Optional JIT resource reporting (`ACE_JIT_REPORT=1`): prints per-kernel register count, local memory (spills) and static shared memory via `cuFuncGetAttribute` at compile time; off by default, no API change
 - **Minimum requirement**: CUDA Compute Capability 6.0+ (FP16 support recommended)
 
 ### HIP
@@ -184,9 +185,8 @@ Each backend contains:
   - Stream extensions: `sync` / `query` (non-blocking fence query) / `wait_event`
   - Events are implemented as "submit an empty batch": the batch is ordered after already-enqueued stream work, so its completion implies that all stream work before `record` has completed. The event carries its own fence as the host-side observation point: `sync` waits on the fence and `query` checks its status; `wait_event` attaches `pWaitSemaphores` to the next `vkQueueSubmit` (timeline events also carry a `VkTimelineSemaphoreSubmitInfo` target value), so the queue waits on the GPU side without blocking the host
   - **Note**: `pWaitDstStageMask` is optional in the Vulkan spec, but Intel ANV and Mesa crash inside `vkQueueSubmit` when it is `NULL`, so it is explicitly set to `TOP_OF_PIPE`
-  - Software FP16/BF16 conversion (`f16_to_f32` / `f32_to_f16` / `bf16_to_f32` / `f32_to_bf16`) is bit-exact with the host helpers in `src/core/engine_primitives.c` (round-to-nearest-even, subnormals, underflow, Inf/NaN)
+  - Software FP16/BF16 conversion (`f16_to_f32` / `f32_to_f16` / `bf16_to_f32` / `f32_to_bf16`) is bit-exact with the header-inline host helpers (`ace_detail_*` in `include/ace.h`) (round-to-nearest-even, subnormals, underflow, Inf/NaN)
   - **Memory allocation (internal)**: prefers `DEVICE_LOCAL` memory — `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` (ideally `HOST_CACHED`) when available, so integrated GPUs keep the direct mapped path; otherwise unmapped device-local memory on discrete GPUs with transparent host transfers through a reusable per-device staging buffer + `vkCmdCopyBuffer` (`vkCmdFillBuffer` for aligned memsets). CPU reads of write-combined mapped memory are routed through the cached staging path. The same-device D2D copy path uses `vkCmdCopyBuffer` directly.
-  - Native handle reach: `ace_device_native_handle` returns `VkDevice`, `ace_buffer_native_ptr` returns `VkBuffer`; `ace_buffer_wrap_native` returns `ACE_ERROR_NOT_SUPPORTED` (Vulkan buffers are opaque handles, not host-mappable pointers)
 - **Extension requirements**:
   - FLOAT16: `GL_EXT_shader_explicit_arithmetic_types_float16`
   - INT64: `GL_EXT_shader_explicit_arithmetic_types_int64`
