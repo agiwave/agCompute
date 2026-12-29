@@ -63,26 +63,62 @@ void vk_shutdown(ace_backend_info_t* info) {
     g_vk_initialized = 0;
 }
 
+/* 枚举可用于通用计算的 Vulkan 物理设备（过滤非一致性的 D3D12 桥接 ICD）。
+ *
+ * Windows 上 Mesa Dozen 的「Microsoft Direct3D12 (...)」设备是 D3D12 到
+ * Vulkan 的转换层，conformanceVersion=0，其计算管线创建会返回
+ * VK_ERROR_OUT_OF_HOST_MEMORY；它不是可用的 Vulkan 计算后端。该平台差异
+ * 由后端内化过滤，调用者看到的仍然是统一的设备列表，无需感知 ICD 实现。 */
+static uint32_t vk_enumerate_usable_devices(VkPhysicalDevice* out, uint32_t cap) {
+    uint32_t n = 0;
+    if (!g_vk_instance || vkEnumeratePhysicalDevices(g_vk_instance, &n, NULL) != VK_SUCCESS || n == 0)
+        return 0;
+    VkPhysicalDevice* all = (VkPhysicalDevice*)malloc((size_t)n * sizeof(*all));
+    if (!all) return 0;
+    if (vkEnumeratePhysicalDevices(g_vk_instance, &n, all) != VK_SUCCESS) {
+        free(all);
+        return 0;
+    }
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        VkPhysicalDeviceDriverProperties dp = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES
+        };
+        VkPhysicalDeviceProperties2 p2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &dp
+        };
+        vkGetPhysicalDeviceProperties2(all[i], &p2);
+        if (dp.driverID == VK_DRIVER_ID_MESA_DOZEN) continue;
+        if (out && kept < cap) out[kept] = all[i];
+        kept++;
+    }
+    free(all);
+    return kept;
+}
+
 ace_error_t vk_device_count(int* count) {
     if (!g_vk_initialized) {
         *count = 0;
         return ACE_OK;
     }
-    uint32_t n = 0;
-    vkEnumeratePhysicalDevices(g_vk_instance, &n, NULL);
-    *count = (int)n;
+    *count = (int)vk_enumerate_usable_devices(NULL, 0);
     return ACE_OK;
 }
 
 ace_error_t vk_device_get(int idx, void** dev) {
     if (!g_vk_initialized) return ACE_ERROR_DEVICE;
 
-    uint32_t count = 0;
-    vkEnumeratePhysicalDevices(g_vk_instance, &count, NULL);
-    if (idx >= (int)count) return ACE_ERROR_DEVICE;
+    uint32_t count = vk_enumerate_usable_devices(NULL, 0);
+    if (idx < 0 || (uint32_t)idx >= count) return ACE_ERROR_DEVICE;
 
     VkPhysicalDevice* devices = (VkPhysicalDevice*)malloc(count * sizeof(VkPhysicalDevice));
-    vkEnumeratePhysicalDevices(g_vk_instance, &count, devices);
+    if (!devices) return ACE_ERROR_MEM;
+    uint32_t got = vk_enumerate_usable_devices(devices, count);
+    if ((uint32_t)idx >= got) {
+        free(devices);
+        return ACE_ERROR_DEVICE;
+    }
 
     vk_device_internal_t* d = (vk_device_internal_t*)calloc(1, sizeof(*d));
     d->dev = (vk_device_t*)calloc(1, sizeof(vk_device_t));

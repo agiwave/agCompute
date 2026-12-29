@@ -12,6 +12,15 @@
 
 #ifdef SHADERC_AVAILABLE
 
+static int ace_debug_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char* e = getenv("ACE_DEBUG");
+        enabled = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return enabled;
+}
+
 static ace_error_t compile_spirv(const char* glsl_src, uint32_t** spirv_out,
                                  size_t* spirv_size_out, const ace_kernel_def_t* def) {
     shaderc_compiler_t compiler = shaderc_compiler_initialize();
@@ -175,8 +184,12 @@ static ace_error_t create_pipeline_object(vk_device_internal_t* d, vk_cached_ker
         .layout = k->layout
     };
     VkPipeline new_pipeline = VK_NULL_HANDLE;
-    if (vkCreateComputePipelines(d->dev->device, VK_NULL_HANDLE, 1,
-                                 &pipeline_info, NULL, &new_pipeline) != VK_SUCCESS) {
+    VkResult pres = vkCreateComputePipelines(d->dev->device, VK_NULL_HANDLE, 1,
+                                             &pipeline_info, NULL, &new_pipeline);
+    if (pres != VK_SUCCESS) {
+        if (ace_debug_enabled()) {
+            printf("[Vulkan] vkCreateComputePipelines failed: VkResult=%d\n", (int)pres);
+        }
         return ACE_ERROR_COMPILE;
     }
     if (k->pipeline) vkDestroyPipeline(d->dev->device, k->pipeline, NULL);
