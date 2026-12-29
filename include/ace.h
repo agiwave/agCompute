@@ -44,6 +44,7 @@
 #define ACE_H
 
 #ifdef __cplusplus
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -553,16 +554,14 @@ inline float k_f16_to_f32(unsigned short h) { return ace_cpu_f16_to_f32(h); }
 inline unsigned short k_f32_to_f16(float f) { return ace_cpu_f32_to_f16(f); }
 inline float k_bf16_to_f32(unsigned short h) { return ace_cpu_bf16_to_f32(h); }
 inline unsigned short k_f32_to_bf16(float f) { return ace_cpu_f32_to_bf16(f); }
-inline unsigned int k_f32_to_u32_bits(float f) {
-    union { float f; unsigned int u; } cv;
-    cv.f = f;
-    return cv.u;
-}
-inline float k_u32_to_f32_bits(unsigned int u) {
-    union { float f; unsigned int u; } cv;
-    cv.u = u;
-    return cv.f;
-}
+/* FP32 <-> u32 纯位重解释：保留 NaN payload / sNaN / ±0 / 次正规数，不做任何规范化。
+ * 刻意以 C++20 std::bit_cast 内联实现而非走 engine_primitives.c + ACE_API：
+ * 一是 std::bit_cast 无运行时开销、不引入 ace_core 链接依赖；
+ * 二是下沉到 C 源文件 engine_primitives.c 后无法直接使用 std::bit_cast，
+ *   而 union 类型双关在 C++ 中属于未定义行为。 */
+static_assert(sizeof(float) == sizeof(unsigned int), "k_f32_to_u32_bits requires 32-bit float/uint");
+inline unsigned int k_f32_to_u32_bits(float f) { return std::bit_cast<unsigned int>(f); }
+inline float k_u32_to_f32_bits(unsigned int u) { return std::bit_cast<float>(u); }
 inline float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); }
 template<typename X> inline X k_ldg(const X* p, int i) { return p[i]; }
 template<typename X> inline X k_warp_reduce_sum(X v) { return v; }
@@ -724,10 +723,9 @@ extern "C" {
     static unsigned short k_f32_to_f16(float f) { return ace_cpu_f32_to_f16(f); } \
     static float k_bf16_to_f32(unsigned short h) { return ace_cpu_bf16_to_f32(h); } \
     static unsigned short k_f32_to_bf16(float f) { return ace_cpu_f32_to_bf16(f); } \
-    static unsigned int k_f32_to_u32_bits(float f) { \
-        union { float f; unsigned int u; } cv; cv.f = f; return cv.u; } \
-    static float k_u32_to_f32_bits(unsigned int u) { \
-        union { float f; unsigned int u; } cv; cv.u = u; return cv.f; } \
+    /* FP32 <-> u32 位重解释：薄转发至头文件内联实现（避免重复实现与 ace_core 链接依赖） */ \
+    static unsigned int k_f32_to_u32_bits(float f) { return ace::cpu::k_f32_to_u32_bits(f); } \
+    static float k_u32_to_f32_bits(unsigned int u) { return ace::cpu::k_u32_to_f32_bits(u); } \
     /* ---- 融合乘加 / 只读缓存加载 / warp 级归约 / warp 同步 ---- */ \
     static float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); } \
     template<typename X> static X k_ldg(const X* p, int i) { return p[i]; } \
