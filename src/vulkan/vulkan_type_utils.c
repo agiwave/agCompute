@@ -466,6 +466,15 @@ static const char* VK_MIXED_PREFIX =
      * no-op 用 do-while(false) 语句宏表达 */
     "#define k_nt_load(p, i) ((p)[(i)])\n"
     "#define k_prefetch(p) do { } while (false)\n"
+    /* OPT-M08：GLSL 无指针与异步全局->共享拷贝指令，按工作组线程分摊
+     * 元素复制 + 组屏障等价退化；dst/src 为数组基址，offset 以元素计。 */
+    "#define ACE_ASYNC_COPY_BEGIN() do { } while (false)\n"
+    "#define ACE_ASYNC_COPY(dst, dst_off, src, src_off, count) do { \\\n"
+    "    for (int _ace_ac_i = LID; _ace_ac_i < int(count); _ace_ac_i += BSIZE) \\\n"
+    "        (dst)[(dst_off) + _ace_ac_i] = (src)[(src_off) + _ace_ac_i]; \\\n"
+    "} while (false)\n"
+    "#define ACE_ASYNC_COPY_COMMIT() do { } while (false)\n"
+    "#define ACE_ASYNC_COPY_WAIT() ace_barrier()\n"
     "#define k_syncwarp() ace_barrier()\n"
     /* GLSL 无独立的 device/system 两级 fence，均映射为全内存屏障 */
     "#define k_threadfence() memoryBarrier()\n"

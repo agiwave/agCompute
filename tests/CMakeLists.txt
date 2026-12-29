@@ -41,6 +41,7 @@ set_source_files_properties(
     test_arch_guards.c
     test_perf_primitives.c
     test_launch_geometry.c
+    test_async_copy.c
     test_native_interop.c
     bench_qwen4.c
     bench_vec_gemv.c
@@ -229,6 +230,16 @@ else()
 endif()
 add_test(NAME Launch_Geometry_Test COMMAND test_launch_geometry)
 set_tests_properties(Launch_Geometry_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+
+# OPT-M08: portable async global->shared copy primitive group (five backends).
+add_executable(test_async_copy test_async_copy.c)
+if(WIN32)
+    target_link_libraries(test_async_copy PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_async_copy PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Async_Copy_Test COMMAND test_async_copy)
+set_tests_properties(Async_Copy_Test PROPERTIES LABELS "Core;Kernel;Portability" TIMEOUT 180)
 
 # OPT-T09: CPU ISA layered dispatch — capability-bit sanity, dot4_i8 parity
 # against the portable reference (native AND base-downgraded paths).

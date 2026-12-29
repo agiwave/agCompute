@@ -866,10 +866,46 @@ extern "C" {
     template<typename X> void k_prefix_scan(X v, X* work) { \
         ace_cpu_block_scan((const void*)&v, (void*)work, LID, BSIZE, sizeof(X), \
             [](void* a, const void* b) { *(X*)a = *(X*)a + *(const X*)b; }); \
-    }
+    } \
+    /* ---- OPT-M08：可移植异步全局->共享内存拷贝（CPU 等价同步路径） ---- \
+     * CPU 无独立异步拷贝引擎，按工作组线程分摊逐元素复制，并在 WAIT 处 \
+     * 执行块级屏障，与 CUDA cp.async / OpenCL async_work_group_copy 语义一致。 */ \
+    template<typename D, typename S> static void k_async_copy(D* dst, int dst_off, \
+                                                              const S* src, int src_off, int count) { \
+        for (int _ace_i = LID; _ace_i < count; _ace_i += BSIZE) \
+            dst[dst_off + _ace_i] = (D)src[src_off + _ace_i]; \
+    } \
+    static void k_async_copy_commit() {} \
+    static void k_async_copy_wait() { ace_cpu_barrier(); }
 
 #define ACE_SHARED(type, name, count) \
     type* name = static_cast<type*>(ace_cpu_shared_alloc(sizeof(type) * (size_t)(count)))
+
+/* OPT-M08：可移植异步全局->共享内存拷贝原语组（五端统一，设备差异内化）。
+ *
+ * 用法（同一份内核源码，不含任何设备/厂商判断或指针算术）：
+ *     ACE_ASYNC_COPY_BEGIN();
+ *     ACE_ASYNC_COPY(smem, 0, in, tile_base, count);
+ *     ACE_ASYNC_COPY_COMMIT();
+ *     ... 与拷贝重叠的独立计算 ...
+ *     ACE_ASYNC_COPY_WAIT();
+ *
+ * 语义：整个工作组协同把 src[src_off .. src_off+count) 拷贝到
+ * dst[dst_off .. dst_off+count)；dst/src 为数组/缓冲基址，offset 以元素计。
+ * 多次 COPY 在 COMMIT 归入同一拷贝组，WAIT 等待该组完成并保证结果对
+ * 整个工作组可见（隐含块级屏障）。
+ *
+ * 内部映射（文档化等价退化，语义五端一致）：
+ *   - CUDA sm_80+：cp.async.cg/ca.shared.global + commit_group/wait_group 0
+ *   - CUDA sm_50~75 / HIP：按 LID/BSIZE 分摊的标量拷贝 + __syncthreads()
+ *   - OpenCL：async_work_group_copy + wait_group_events
+ *   - CPU / Vulkan：按 LID/BSIZE 分摊的标量拷贝 + 块级屏障
+ *     （CPU 与 GLSL 均无对应异步拷贝引擎/指令） */
+#define ACE_ASYNC_COPY_BEGIN()   do { } while (0)
+#define ACE_ASYNC_COPY(dst, dst_off, src, src_off, count) \
+    k_async_copy((dst), (dst_off), (src), (src_off), (count))
+#define ACE_ASYNC_COPY_COMMIT()  k_async_copy_commit()
+#define ACE_ASYNC_COPY_WAIT()    k_async_copy_wait()
 
 /* 辅助：按第二类型 dtype2 分派到 _ace_cpu_dispatch_##name<ACE_T, ACE_T2>。
  * 仅 ACE_KERNEL_MIXED 展开，避免所有内核都实例化 (dtype, dtype2) 组合。 */

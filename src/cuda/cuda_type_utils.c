@@ -193,8 +193,10 @@ char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char
     size_t total_len = strlen(name) + entry_len + strlen(helpers) + 24576 +
                        strlen(type->headers) + strlen(type2->headers) + strlen(type->k_zero) +
                        strlen(dot_dsl) + strlen(lb_attr) +
-                       strlen(ACE_GPU_VECTOR_PREFIX) +
-                       strlen(ACE_GPU_SUBGROUP_PREFIX) + 64;
+                       strlen(CUDA_ATOMIC_PREFIX) + strlen(CUDA_WAVE_PREFIX) +
+                       strlen(ACE_GPU_MIXED_PREFIX) + strlen(ACE_GPU_WARP_REDUCE) +
+                       strlen(ACE_GPU_SUBGROUP_PREFIX) + strlen(ACE_GPU_VECTOR_PREFIX) +
+                       strlen(ACE_GPU_ASYNC_COPY_PREFIX) + 64;
     char* out = (char*)malloc(total_len);
 
     char conv_macros[1024];
@@ -266,7 +268,7 @@ char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char
         "#define kmin(a, b) fminf((a), (b))\n"
         "#define BARRIER() __syncthreads()\n"
         "#define ACE_SHARED(type, name, count) __shared__ __align__(16) type name[count]\n"
-        "%s%s%s%s%s%s%s"
+        "%s%s%s%s%s%s%s%s"
         "/*ACE_OPS*/\n"
         "%s"
         "extern \"C\" __global__ void%s %s%.*s\n",
@@ -284,6 +286,7 @@ char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char
         ACE_GPU_WARP_REDUCE,
         ACE_GPU_SUBGROUP_PREFIX,
         ACE_GPU_VECTOR_PREFIX,
+        ACE_GPU_ASYNC_COPY_PREFIX,
         helpers,
         lb_attr,
         name, (int)entry_len, entry_sig

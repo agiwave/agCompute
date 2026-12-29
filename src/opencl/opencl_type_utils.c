@@ -234,6 +234,18 @@ static const char* OCL_MIXED_PREFIX =
      * load / no-op 预取（语义与 CUDA/HIP 路径一致） */
     "#define k_nt_load(p, i) ((p)[(i)])\n"
     "#define k_prefetch(p) ((void)(p))\n"
+    /* OPT-M08：OpenCL 原生异步全局->局部内存拷贝（DMA 引擎），
+     * 以元素偏移表达源/目的位置（避免指针算术），多次 COPY 通过事件链
+     * 串接，WAIT 一并等待并保证组可见。 */
+    "#define ACE_ASYNC_COPY_BEGIN() event_t _ace_async_copy_evt = 0\n"
+    "#define ACE_ASYNC_COPY(dst, dst_off, src, src_off, count) \\\n"
+    "    (_ace_async_copy_evt = async_work_group_copy((dst) + (dst_off), (src) + (src_off), \\\n"
+    "                                                  (size_t)(count), _ace_async_copy_evt))\n"
+    "#define ACE_ASYNC_COPY_COMMIT() do { } while (0)\n"
+    "#define ACE_ASYNC_COPY_WAIT() do { \\\n"
+    "    wait_group_events(1, &_ace_async_copy_evt); \\\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE); \\\n"
+    "} while (0)\n"
     "#define k_syncwarp() barrier(CLK_LOCAL_MEM_FENCE)\n"
     /* OpenCL 无独立的 device/system 两级 fence，均映射为全局内存写可见性屏障 */
     "#define k_threadfence() mem_fence(CLK_GLOBAL_MEM_FENCE)\n"

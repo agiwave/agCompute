@@ -360,4 +360,70 @@ static const char* ACE_GPU_VECTOR_PREFIX =
     "}\n"
     "#endif\n";
 
+/* ---------------------------------------------------------------------------
+ * OPT-M08：可移植异步全局->共享内存拷贝原语组（CUDA / HIP 共用前缀）
+ *
+ * 五端统一宏（数组基址 + 元素偏移，不依赖 C 指针算术）：
+ *   ACE_ASYNC_COPY_BEGIN() /
+ *   ACE_ASYNC_COPY(dst, dst_off, src, src_off, count) /
+ *   ACE_ASYNC_COPY_COMMIT() / ACE_ASYNC_COPY_WAIT()
+ *
+ * 语义：工作组协同把 src[src_off .. src_off+count) 拷贝到
+ * dst[dst_off .. dst_off+count)，按 LID/BSIZE 分摊字节区间。
+ * CUDA sm_80+：cp.async.cg/ca.shared.global 按 16B/4B 对齐分块异步拷贝，
+ *   commit_group 与 wait_group 0 形成可与其他计算重叠的拷贝组；
+ *   不对齐的区间走普通共享内存写入（commit 前即完成）。
+ * CUDA sm_50~75 与 HIP：无等价异步拷贝指令，退化为普通逐字节拷贝 +
+ *   __syncthreads()，文档化等价退化，内核源码零分支。
+ * --------------------------------------------------------------------------- */
+static const char* ACE_GPU_ASYNC_COPY_PREFIX =
+    "__device__ inline void k_async_copy(void* dst, int dst_off, const void* gsrc, int src_off,\n"
+    "                                     int count, int elem_size) {\n"
+    "    unsigned int nbytes = (unsigned int)(count) * (unsigned int)(elem_size);\n"
+    "    if (nbytes == 0u) return;\n"
+    "    unsigned char* d = (unsigned char*)dst + (unsigned int)dst_off * (unsigned int)elem_size;\n"
+    "    const unsigned char* s = (const unsigned char*)gsrc + (unsigned int)src_off * (unsigned int)elem_size;\n"
+    "    unsigned int nthreads = (unsigned int)BSIZE;\n"
+    "    unsigned int chunk = ((nbytes + nthreads - 1u) / nthreads + 15u) & ~15u;\n"
+    "    unsigned int begin = (unsigned int)LID * chunk;\n"
+    "    unsigned int end = begin + chunk;\n"
+    "    if (begin >= nbytes) return;\n"
+    "    if (end > nbytes) end = nbytes;\n"
+    "    unsigned int off = begin;\n"
+    "#if defined(__CUDACC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n"
+    "    unsigned int daddr = (unsigned int)__cvta_generic_to_shared((void*)d);\n"
+    "    while (off + 16u <= end &&\n"
+    "           ((((unsigned long long)(s + off)) & 15ULL) == 0ULL) && (((daddr + off) & 15u) == 0u)) {\n"
+    "        const void* gaddr = __cvta_generic_to_global((void*)(s + off));\n"
+    "        asm volatile(\"cp.async.cg.shared.global [%0], [%1], 16;\\n\"\n"
+    "                     :: \"r\"(daddr + off), \"l\"(gaddr));\n"
+    "        off += 16u;\n"
+    "    }\n"
+    "    while (off + 4u <= end &&\n"
+    "           ((((unsigned long long)(s + off)) & 3ULL) == 0ULL) && (((daddr + off) & 3u) == 0u)) {\n"
+    "        const void* gaddr = __cvta_generic_to_global((void*)(s + off));\n"
+    "        asm volatile(\"cp.async.ca.shared.global [%0], [%1], 4;\\n\"\n"
+    "                     :: \"r\"(daddr + off), \"l\"(gaddr));\n"
+    "        off += 4u;\n"
+    "    }\n"
+    "#endif\n"
+    "    for (; off < end; ++off) d[off] = s[off];\n"
+    "}\n"
+    "__device__ inline void k_async_copy_commit(void) {\n"
+    "#if defined(__CUDACC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n"
+    "    asm volatile(\"cp.async.commit_group;\\n\" ::: \"memory\");\n"
+    "#endif\n"
+    "}\n"
+    "__device__ inline void k_async_copy_wait(void) {\n"
+    "#if defined(__CUDACC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n"
+    "    asm volatile(\"cp.async.wait_group 0;\\n\" ::: \"memory\");\n"
+    "#endif\n"
+    "    __syncthreads();\n"
+    "}\n"
+    "#define ACE_ASYNC_COPY_BEGIN() do { } while (0)\n"
+    "#define ACE_ASYNC_COPY(dst, dst_off, src, src_off, count) \\\n"
+    "    k_async_copy((dst), (dst_off), (src), (src_off), (count), (int)sizeof(*(dst)))\n"
+    "#define ACE_ASYNC_COPY_COMMIT() k_async_copy_commit()\n"
+    "#define ACE_ASYNC_COPY_WAIT() k_async_copy_wait()\n";
+
 #endif /* ACE_GPU_PRIMITIVES_H */
