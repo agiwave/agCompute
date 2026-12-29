@@ -234,6 +234,7 @@ static ace_error_t rebuild_kernel_for_block(vk_device_internal_t* d,
     k->block[0] = block[0] ? block[0] : 1u;
     k->block[1] = block[1] ? block[1] : 1u;
     k->block[2] = block[2] ? block[2] : 1u;
+    k->desc_valid = 0;  /* 管线重建后描述符集需重新写入 */
     return ACE_OK;
 }
 
@@ -445,33 +446,45 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
                               void** args, size_t* sizes, int n,
                               const uint32_t block[3],
                               const vk_cached_kernel_t** k_out,
-                              uint8_t* push_data, size_t* push_size_out) {
+                              uint8_t* push_data, size_t* push_size_out,
+                              void* stream) {
     if (!d || !d->dev || !kernel_def || !k_out || !push_data || !push_size_out)
         return ACE_ERROR_DEVICE;
 
     int kernel_id = ace_kernel_cache_key(kernel_def);
     vk_cached_kernel_t* k = find_cached_kernel(d, kernel_id);
+    int pipeline_changed = 0;
 
     if (!k) {
         int n_buffers = 0, n_scalars = 0;
         ace_error_t err = create_pipeline(d, kernel_def, &n_buffers, &n_scalars, block, args, sizes, n);
         if (err != ACE_OK) return err;
         k = &d->kernels[d->kernel_count - 1];
+        pipeline_changed = 1;
     } else {
         if (k->block[0] != block[0] || k->block[1] != block[1] || k->block[2] != block[2]) {
+            if (stream) {
+                /* 管线重建会销毁旧 shader/pipeline，须等待在飞批次完成。 */
+                ace_error_t fe = vk_stream_sync(stream);
+                if (fe != ACE_OK) return fe;
+            }
             ace_error_t err = rebuild_kernel_for_block(d, k, kernel_def, block);
             if (err != ACE_OK) return err;
+            pipeline_changed = 1;
         }
     }
 
     /* Update the descriptor set to reference the current buffer arguments.
-     * CPU-side, must precede vkBeginCommandBuffer (see header comment). */
+     * CPU-side, must precede vkBeginCommandBuffer (see header comment).
+     * OPT-O11: 缓存上次绑定的 VkBuffer 句柄，仅在变化时更新；若需更新则
+     * 先 flush 并等待该流在飞批次完成，保证描述符更新不会与在飞命令缓冲竞争。 */
     if (k->n_buffers > 0 && k->desc_set != VK_NULL_HANDLE) {
         VkWriteDescriptorSet writes[8];
         VkDescriptorBufferInfo buf_infos[8];
         memset(writes, 0, sizeof(writes));
         memset(buf_infos, 0, sizeof(buf_infos));
         int buf_idx = 0;
+        int changed = (!k->desc_valid || pipeline_changed);
         for (int i = 0; i < n && buf_idx < k->n_buffers && buf_idx < 8; i++) {
             if (sizes[i] == 0) {
                 vk_buffer_t* buf = (vk_buffer_t*)args[i];
@@ -479,6 +492,7 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
                 buf_infos[buf_idx].buffer = buf->buffer;
                 buf_infos[buf_idx].offset = 0;
                 buf_infos[buf_idx].range = VK_WHOLE_SIZE;
+                if (!changed && k->last_buffers[buf_idx] != buf->buffer) changed = 1;
 
                 writes[buf_idx].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 writes[buf_idx].dstSet = k->desc_set;
@@ -489,8 +503,15 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
                 buf_idx++;
             }
         }
-        if (buf_idx > 0)
+        if (buf_idx > 0 && changed) {
+            if (stream) {
+                ace_error_t fe = vk_stream_sync(stream);
+                if (fe != ACE_OK) return fe;
+            }
             vkUpdateDescriptorSets(d->dev->device, buf_idx, writes, 0, NULL);
+            for (int i = 0; i < buf_idx; i++) k->last_buffers[i] = buf_infos[i].buffer;
+            k->desc_valid = 1;
+        }
     }
 
     /* Pack scalar args into push_data (same layout as create_pipeline's
@@ -544,7 +565,7 @@ ace_error_t vk_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
     uint8_t push_data[256];
     size_t push_size = 0;
     ace_error_t err = vk_prepare_kernel(d, kernel_def, args, sizes, n,
-                                        block, &k, push_data, &push_size);
+                                        block, &k, push_data, &push_size, NULL);
     if (err != ACE_OK) return err;
 
     /* 使用环形命令缓冲池 */

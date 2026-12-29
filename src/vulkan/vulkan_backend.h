@@ -83,6 +83,10 @@ typedef struct {
     int n_buffers;
     int n_scalars;
     uint32_t block[3];     /* 当前着色器编译时使用的工作组大小 */
+    /* 描述符值缓存（OPT-O11）：仅当绑定的缓冲对象变化时调用
+     * vkUpdateDescriptorSets，避免提交中的命令缓冲与描述符更新竞争。 */
+    VkBuffer last_buffers[8];
+    int desc_valid;
 } vk_cached_kernel_t;
 
 #define MAX_CACHED_KERNELS 64
@@ -177,14 +181,21 @@ extern shaderc_compiler_t g_shaderc_compiler;
 
 /* Registration entry called from ace_backend_init_extra() */
 void vk_register_ext_ops(ace_backend_ops_t* ops);
+/* Flush a stream's pending batched dispatches (OPT-O11). */
+ace_error_t vk_stream_flush(void* stream);
+/* Flush and wait for the stream's in-flight work (OPT-O11), used before
+ * mutating shared descriptor sets or destroying cached pipelines. */
+ace_error_t vk_stream_sync(void* stream);
 
 /* Shared kernel-launch helpers (implemented in vulkan_kernel.c) used by
- * both the sync path and the async extension path. */
+ * both the sync path and the async extension path.
+ * stream: 异步流句柄（NULL 表示同步路径）；描述符需要更新时会先 flush 该流。 */
 ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_def,
                               void** args, size_t* sizes, int n,
                               const uint32_t block[3],
                               const vk_cached_kernel_t** k_out,
-                              uint8_t* push_data, size_t* push_size_out);
+                              uint8_t* push_data, size_t* push_size_out,
+                              void* stream);
 /* Records bind + push constants + vkCmdDispatch. Caller owns begin/end. */
 ace_error_t vk_record_dispatch(vk_device_internal_t* d, VkCommandBuffer cmd,
                                const vk_cached_kernel_t* k,

@@ -60,13 +60,16 @@
  * ============================================================================ */
 
 #define VK_MAX_PENDING_WAITS 8
+#define VK_MAX_BATCH_DISPATCHES 32
 
 typedef struct vk_stream_s {
     VkCommandPool pool;
     VkCommandBuffer cmd;
     VkFence fence;
     vk_device_t* dev;
-    int in_use;           /* recorded but not yet synced */
+    int in_use;           /* submitted but not yet synced */
+    int recording;        /* cmd buffer currently open for batched dispatches (OPT-O11) */
+    int batch_count;      /* dispatches recorded into current batch */
     /* wait_event 登记的待等待信号量：在下次 vkQueueSubmit 时作为
      * pWaitSemaphores 提交，由队列在 GPU 侧等待，宿主不阻塞。 */
     VkSemaphore pending_waits[VK_MAX_PENDING_WAITS];
@@ -140,6 +143,7 @@ static ace_error_t vk_stream_create(void* dev, void** stream) {
 static void vk_stream_destroy(void* stream) {
     vk_stream_t* s = (vk_stream_t*)stream;
     if (!s) return;
+    vk_stream_flush(s);
     /* Wait for outstanding work before destroying pool/fence. */
     if (s->in_use) {
         vkWaitForFences(s->dev->device, 1, &s->fence, VK_TRUE, UINT64_MAX);
@@ -151,9 +155,11 @@ static void vk_stream_destroy(void* stream) {
     free(s);
 }
 
-static ace_error_t vk_stream_sync(void* stream) {
+ace_error_t vk_stream_sync(void* stream) {
     vk_stream_t* s = (vk_stream_t*)stream;
     if (!s) return ACE_ERROR_INVALID;
+    ace_error_t fe = vk_stream_flush(s);
+    if (fe != ACE_OK) return fe;
     if (!s->in_use) return ACE_OK;
     VkResult r = vkWaitForFences(s->dev->device, 1, &s->fence, VK_TRUE, UINT64_MAX);
     s->in_use = 0;
@@ -202,12 +208,24 @@ static ace_error_t vk_stream_submit(vk_stream_t* s, VkCommandBuffer cmd) {
     s->pending_wait_count = 0;
     s->pending_wait_timeline = 0;
     s->in_use = 1;
+    s->recording = 0;
+    s->batch_count = 0;
     return ACE_OK;
 }
 
-/* Begin/end record helpers shared by async launch and native launch. */
+/* Submit any pending batched dispatches on the stream (OPT-O11). */
+ace_error_t vk_stream_flush(void* stream) {
+    vk_stream_t* s = (vk_stream_t*)stream;
+    if (!s || !s->recording) return ACE_OK;
+    if (vkEndCommandBuffer(s->cmd) != VK_SUCCESS) return ACE_ERROR_LAUNCH;
+    return vk_stream_submit(s, s->cmd);
+}
+
+/* Begin record: append to an already open batch, or open a new command buffer.
+ * vk_stream_idle is only needed when starting a new batch. */
 static ace_error_t vk_stream_begin_record(vk_stream_t* s) {
     if (!s) return ACE_ERROR_DEVICE;
+    if (s->recording) return ACE_OK;
     ace_error_t err = vk_stream_idle(s);
     if (err != ACE_OK) return err;
     vkResetFences(s->dev->device, 1, &s->fence);
@@ -216,13 +234,25 @@ static ace_error_t vk_stream_begin_record(vk_stream_t* s) {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
     };
-    return (vkBeginCommandBuffer(s->cmd, &bi) == VK_SUCCESS)
-               ? ACE_OK : ACE_ERROR_LAUNCH;
+    if (vkBeginCommandBuffer(s->cmd, &bi) != VK_SUCCESS) return ACE_ERROR_LAUNCH;
+    s->recording = 1;
+    s->batch_count = 0;
+    return ACE_OK;
+}
+
+/* Finish one recorded dispatch; submit when batch reaches the cap. */
+static ace_error_t vk_stream_finish_dispatch(vk_stream_t* s) {
+    s->batch_count++;
+    if (s->batch_count >= VK_MAX_BATCH_DISPATCHES)
+        return vk_stream_flush(s);
+    return ACE_OK;
 }
 
 static ace_error_t vk_stream_query(void* stream) {
     vk_stream_t* s = (vk_stream_t*)stream;
     if (!s) return ACE_ERROR_INVALID;
+    ace_error_t fe = vk_stream_flush(s);
+    if (fe != ACE_OK) return fe;
     if (!s->in_use) return ACE_OK;
     return (vkGetFenceStatus(s->dev->device, s->fence) == VK_SUCCESS)
                ? ACE_OK : ACE_ERROR_NOT_READY;
@@ -233,6 +263,8 @@ static ace_error_t vk_stream_wait_event(void* stream, void* event, unsigned int 
     vk_event_box_t* box = (vk_event_box_t*)event;
     (void)flags;
     if (!s || !box) return ACE_ERROR_INVALID;
+    ace_error_t fe = vk_stream_flush(s);
+    if (fe != ACE_OK) return fe;
     if (!s->dev->supports_submit_wait) return ACE_ERROR_NOT_SUPPORTED;
     if (s->pending_wait_count >= VK_MAX_PENDING_WAITS) return ACE_ERROR_NOT_SUPPORTED;
 
@@ -314,6 +346,8 @@ static ace_error_t vk_event_record(void* stream, void* event) {
     vk_stream_t* s = (vk_stream_t*)stream;
     vk_event_box_t* box = (vk_event_box_t*)event;
     if (!s || !box) return ACE_ERROR_DEVICE;
+    ace_error_t fe = vk_stream_flush(s);
+    if (fe != ACE_OK) return fe;
 
     /* 提交一个空批次：它在队列中排在此前全部工作之后，因此批次完成即代表
      * 「record 之前入队的流工作已完成」——这正是事件的完成点。
@@ -948,7 +982,17 @@ static ace_error_t vk_native_launch(void* dev, void* func,
         return ACE_ERROR_COMPILE;
     }
 
-    /* --- Record + submit on the stream --- */
+    /* --- Record + submit on the stream ---
+     * 原生内核路径每次创建/销毁临时管线，先提交此前累积的批处理。 */
+    ace_error_t fe = vk_stream_flush(s);
+    if (fe != ACE_OK) {
+        vkDestroyPipeline(d->dev->device, pipeline, NULL);
+        vkDestroyPipelineLayout(d->dev->device, layout, NULL);
+        if (desc_set) vkFreeDescriptorSets(d->dev->device, desc_pool, 1, &desc_set);
+        if (desc_pool) vkDestroyDescriptorPool(d->dev->device, desc_pool, NULL);
+        if (desc_layout) vkDestroyDescriptorSetLayout(d->dev->device, desc_layout, NULL);
+        return fe;
+    }
     ace_error_t err = vk_stream_begin_record(s);
     if (err != ACE_OK) {
         vkDestroyPipeline(d->dev->device, pipeline, NULL);
@@ -1017,7 +1061,7 @@ static ace_error_t vk_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_de
     size_t push_size = 0;
 
     ace_error_t err = vk_prepare_kernel(d, kernel_def, args, sizes, n,
-                                        block, &k, push_data, &push_size);
+                                        block, &k, push_data, &push_size, s);
     if (err != ACE_OK) return err;
 
     err = vk_stream_begin_record(s);
@@ -1025,10 +1069,13 @@ static ace_error_t vk_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_de
 
     err = vk_record_dispatch(d, s->cmd, k, cfg->grid, args, sizes, n,
                              push_data, push_size);
-    if (err != ACE_OK) { vkEndCommandBuffer(s->cmd); return err; }
-
-    if (vkEndCommandBuffer(s->cmd) != VK_SUCCESS) return ACE_ERROR_LAUNCH;
-    return vk_stream_submit(s, s->cmd);
+    if (err != ACE_OK) {
+        vkEndCommandBuffer(s->cmd);
+        s->recording = 0;
+        s->batch_count = 0;
+        return err;
+    }
+    return vk_stream_finish_dispatch(s);
 }
 
 /* ============================================================================
