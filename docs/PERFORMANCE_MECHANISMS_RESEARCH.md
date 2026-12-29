@@ -55,46 +55,50 @@ protocol in §6.
 
 ## 2. Progress Dashboard
 
-### 2.1 Status distribution (baseline 2026-12-29)
+### 2.1 Status distribution (baseline 2026-12-29, updated 2026-12-30)
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 38 | 35.2% |
-| `PARTIAL` | 17 | 15.7% |
-| `NOT IMPLEMENTED` | 21 | 19.4% |
-| `DEFERRED` | 2 | 1.9% |
-| `OUT OF SCOPE` | 25 | 23.1% |
+| `IMPLEMENTED` | 40 | 36.7% |
+| `PARTIAL` | 21 | 19.3% |
+| `NOT IMPLEMENTED` | 20 | 18.3% |
+| `DEFERRED` | 2 | 1.8% |
+| `OUT OF SCOPE` | 25 | 22.9% |
 | `VALIDATION PENDING` | 1 | 0.9% |
-| **Total tracked techniques** | **108** | 100% |
+| **Total tracked techniques** | **109** | 100% |
 
 > Updated 2026-12-30: C04, T04, O03, M04, M05, T09 promoted `PARTIAL`/`NOT IMPLEMENTED` →
 > `IMPLEMENTED` (commits `9c46f17`, `fd2cd48`, `c3cf6a6`, `bb6ddad`); O06 benchmark landed
 > (`8a7da70`, CUDA/OpenCL batch-mode ≤2 µs/call; see §6.2).
+> Local Windows regression added `d37474e` (CUDA/OpenCL build + FP16 emulation consistency),
+> `24e0637` (Vulkan non-conformant D3D12 bridge ICD filtering), `8776862` (internal launch geometry
+> auto-tuning / OPT-O10 + partial OPT-B16), and `1f1de65` (OPT-M08 five-backend async copy);
+> `ctest` 23/23 on CPU / CUDA / OpenCL / Vulkan ×2.
 
 ### 2.2 Distribution by layer
 
 | Group | Theme | Total | Implemented | Partial | Not impl. | Deferred | Out of scope | Validation pending |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | C | Compile-time specialization & codegen | 10 | 3 | 3 | 2 | 0 | 2 | 0 |
-| O | Occupancy, launch floor & persistent grid | 9 | 4 | 3 | 1 | 0 | 0 | 1 |
-| M | Memory hierarchy, layout & async pipeline | 12 | 8 | 2 | 2 | 0 | 0 | 0 |
+| O | Occupancy, launch floor & persistent grid | 10 | 5 | 3 | 1 | 0 | 0 | 1 |
+| M | Memory hierarchy, layout & async pipeline | 12 | 9 | 2 | 1 | 0 | 0 | 0 |
 | P | Inter-kernel overlap, graph & dependency | 6 | 2 | 2 | 2 | 0 | 0 | 0 |
-| T | Tensor cores, ISA tiers & compute | 12 | 4 | 1 | 5 | 1 | 1 | 0 |
+| T | Tensor cores, ISA tiers & compute | 12 | 4 | 2 | 4 | 1 | 1 | 0 |
 | Q | Quantization & numeric contract | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | S | Runtime scheduling, residency & multi-device | 10 | 5 | 2 | 1 | 0 | 2 | 0 |
 | A | Calibration, profiling & A/B methodology | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
-| B | Backend infrastructure & runtime knobs | 17 | 8 | 4 | 4 | 1 | 0 | 0 |
-| **Total** | | **108** | **38** | **17** | **21** | **2** | **25** | **1** |
+| B | Backend infrastructure & runtime knobs | 17 | 8 | 5 | 3 | 1 | 0 | 0 |
+| **Total** | | **109** | **40** | **21** | **20** | **2** | **25** | **1** |
 
 ### 2.3 Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
 | Priority | Open items (`NOT IMPLEMENTED` + `PARTIAL` + `VALIDATION PENDING`) |
 |---|---:|
-| P0 | 18 |
-| P1 | 18 |
-| P2 | 4 |
-| **Total open** | **40** |
+| P0 | 17 |
+| P1 | 20 |
+| P2 | 5 |
+| **Total open** | **42** |
 
 ---
 
@@ -128,6 +132,7 @@ protocol in §6.
 | OPT-O07 | Kernel-argument value caching | Strata: `HIP_FORCE_DEV_KERNARG=1` | OpenCL scalar-arg value cache (pointer args excluded); no CUDA/HIP kernarg pooling knob | PARTIAL | P0 | Extend argument caching where safe; measure per-call host overhead before/after |
 | OPT-O08 | Synchronous launch narrowed to default stream | Strata: sync launch tax analysis | CUDA/HIP sync path uses `cu/hipStreamSynchronize` on default stream only; `cuCtxSynchronize` removed | IMPLEMENTED | - | `bench_backends` launch_sync column; no cross-stream stalls |
 | OPT-O09 | Codegen fragility guard against loop-shape rewrites | Strata: `native_mmvq.cu:3991` loop shape alone 10.1 µs/439 GB/s vs 45.8 µs/97 GB/s (4.5×) | No ISA/timing gate for JIT template refactors | VALIDATION PENDING | P1 / G3 | Add `bench_codegen_parity` with ISA/timing regression gate before merging JIT template changes |
+| OPT-O10 | Internal launch-geometry auto-tuning in the invoke path (no caller device branching) | Vol I §5.2; CPU 8-core block barrier storm at `block=256` | `ace_device_auto_launch_1d()` in `src/core/engine_device.c` + `ace_kernel_needs_block()` cached per template: GPU keeps 256; software-SIMT block kernels converge to `[32,64]` by `4×compute_units`; explicit `ace_launch_config_t` always wins | IMPLEMENTED | P0 / G3 | `test_launch_geometry` + `bench_launch_geometry` A/B: CPU auto 446.9 vs fixed256 630.7 ms/launch (1.41×), CUDA 0.071 vs 0.087, OpenCL 0.129 vs 0.141 |
 
 ### Group M — Memory Hierarchy, Layout and Async Pipeline
 
@@ -140,7 +145,7 @@ protocol in §6.
 | OPT-M05 | XOR swizzle / bank-conflict padding helpers | Strata: `qsa_decode_attn.cu:2265` 2-way→1-way LDS.128; `dense_fp4_tc.cu` `W_STRIDE=48` | `k_swizzle_xor`/`k_lds_pad` shared prelude (`src/ace_backend_api.h`) + `ace::cpu` twins; GLSL-compatible pure-int bit ops | IMPLEMENTED | P0 / G7 | `test_perf_primitives` `layout_parity` (XOR-fold bijection on [0,32), padding linear arithmetic) on all available backends |
 | OPT-M06 | Layout descriptors (stride, alignment, swizzle, plane layout, block scale) | Strata: Q8P `qs`+`d` planes, FP4/FP8 block scales | `ace_quant_layout_t` (4 uint32 fields) covers logical↔byte counting only | PARTIAL | P0 / G7 | Extend to `ace_layout_t` metadata usable at host + compile-time specialization key |
 | OPT-M07 | Lossless plane repack for quantized weights (Q8_PACKED) | Strata: `native_mmvq.cu:3863` bitwise identical repack; ACE A/B Q8_0 GEMV 1.1–1.6× gap after small-M LDS | `include/ace_qwen4_kernels.h` contains Q8_PACKED GEMV kernels; `tests/bench_gemv_quant.c` | PARTIAL | P0 / G7 | Kernel examples exist; promote layout/repack into reusable mechanism and verify bitwise parity |
-| OPT-M08 | Async global→shared copy + commit/wait, double buffering | Strata: `cp.async` 325 hits / 32 files; `dense_q6k_cpasync.cuh` `cp.async.cg` + commit/wait 0 | None in portable API (`ACE_SHARED` is static) | NOT IMPLEMENTED | P0 / G5 | `ACE_ASYNC_COPY`/`COMMIT`/`WAIT` mapped to `cp.async` (sm_80+), `async_work_group_copy`, Vulkan workgroup copy, CPU `memcpy`; `test_pipeline` parity |
+| OPT-M08 | Async global→shared copy + commit/wait, double buffering | Strata: `cp.async` 325 hits / 32 files; `dense_q6k_cpasync.cuh` `cp.async.cg` + commit/wait 0 | `ACE_ASYNC_COPY_BEGIN/COPY/COMMIT/WAIT` in `include/ace.h` (array base + element offsets, no C pointer arithmetic): CUDA/HIP `src/ace_gpu_primitives.h` `cp.async.cg/ca` on sm_80+ with documented scalar fallback, OpenCL `async_work_group_copy`, Vulkan/CPU work-group distributed scalar copy + barrier; `test_async_copy` 12 cases (FLOAT32/16/BF16 × sizes × unaligned offsets) | IMPLEMENTED | P0 / G5 | `test_async_copy` PASS on CPU/CUDA/OpenCL/Vulkan ×2 (5 devices); CUDA sm_80+ `cp.async` path and HIP code-level aligned but not locally executed (local CUDA is sm_50, no ROCm); multi-stage double-buffer pipeline kernel (`test_pipeline`) remains future work under B02 |
 | OPT-M09 | Bump allocation / buffer pool for weight slabs | Strata: `gemm_mxfp8.cuh` single-slab VRAM bump allocator, 0 `cudaMalloc` during prefill | `ace_buffer_alloc/free` per tensor; no pool | NOT IMPLEMENTED | P1 / G12 | `ace_buffer_pool_create()` with bump allocation and deterministic reuse; `test_buffer_pool` |
 | OPT-M10 | Reusable pinned host staging buffer | Strata: `AMD_HIP_PERFORMANCE.md` reusable pinned staging for HIP expert uploads | Reusable host staging buffer in engine; CPU→CUDA 16 MB copy 1.69→4.17 GB/s | IMPLEMENTED | - | `docs/PERFORMANCE.md` H2D baseline |
 | OPT-M11 | Managed allocation and prefetch hints | Strata: pinned + cgroup-aware host RAM mirror | `ace_buffer_alloc_managed`, `ace_buffer_prefetch` | IMPLEMENTED | - | `test_memory.c`, `test_multidevice.c` |
@@ -246,7 +251,7 @@ in groups C–A.
 | ID | Technique | Evidence / Source | AgCompute Counterpart | Status | Priority / Gap | Acceptance & Verification |
 |---|---|---|---|---|---|---|
 | OPT-B01 | CUDA Hopper/Blackwell async pipeline (TMA, WGMMA, UMMA, TMEM, `setmaxnreg`) | Vol I §4.1; Strata `dflash2.cu`, `dense_fp4_tc.cu` | NVRTC compiled source can use inline PTX, but no portable primitives; no sm_90+ machine locally | NOT IMPLEMENTED | P1 / G5/G8 | Provide M08/T02 mechanisms; validate when sm_90+/sm_100 hardware is available |
-| OPT-B02 | CUDA `cp.async` multi-stage SMEM pipeline + XOR swizzle | Strata `dense_q6k_cpasync.cuh` (325 `cp.async` hits) | M05 + M08 absent; CUDA kernel translation supports `__shared__` | PARTIAL | P0 / G5/G7 | Delivered via M05/M08; `test_pipeline` |
+| OPT-B02 | CUDA `cp.async` multi-stage SMEM pipeline + XOR swizzle | Strata `dense_q6k_cpasync.cuh` (325 `cp.async` hits) | Enabling primitives M05 (`k_swizzle_xor`/`k_lds_pad`) and M08 (`ACE_ASYNC_COPY*`) now implemented; no multi-stage double-buffer pipeline kernel/test yet | PARTIAL | P0 / G5/G7 | Add `test_pipeline` (2–3 stage SMEM pipeline using M08 + M05) and verify on sm_80+ hardware |
 | OPT-B03 | CUDA `HIP_FORCE_DEV_KERNARG`-equivalent kernel-arg optimization | Vol I §5.3, §5.4 | No kernarg pooling option (O07); CUDA sync uses `cuStreamSynchronize` (O08) | PARTIAL | P0 | O07 acceptance |
 | OPT-B04 | HIP wave64-aware codegen (`k_wave_size`, `k_lane_id`, shuffle trees) | Strata wave64 swizzle/reduce12; gfx906 correctness rule | `src/hip/hip_type_utils.c`: `k_wave_size()`=`warpSize`; `k_reduce_*` handles `_acegws >= 64` with an explicit 32-lane shuffle step; `k_lane_id()` returns `[0,32)` within the 32-lane subgroup, matching `__shfl_*` default width and the documented contract in `docs/API.md` | IMPLEMENTED | - / G2 | Intentional 32-lane subgroup contract (not a bug); cross-backend `test_portability.c`; HIP wave64 hardware validation pending locally |
 | OPT-B05 | HIP `hipFuncSetAttribute` dynamic shared memory opt-in | Strata 155 `cudaFuncSetAttribute` hits | Automatically invoked on CUDA/HIP for `shared_mem > 48 KB` | IMPLEMENTED | - / G3 | O01 acceptance for carveout extension |
@@ -260,7 +265,7 @@ in groups C–A.
 | OPT-B13 | OpenCL subgroup opt-in (`ACE_OCL_SUBGROUPS=1`) | Vol I §5.6; `cl_khr_subgroups` on some Intel parts misbehaves | Opt-in env var; default `warp_size=1` fallback; `k_subgroup_reduce_*` helpers | PARTIAL | P2 / G8 | Align detected subgroup size with `ACE_DEVICE_WARP_SIZE`; expand conformance tests |
 | OPT-B14 | Metal backend: unified memory, `MTLHeap`/`MTLResidencySet`, Metal 4 Tensor API, MPS | Vol I §4.4, §5.7; Strata `MAC.md`, `mma.metal` | `ACE_DEVICE_METAL` reserved with count = 0; no backend | DEFERRED | P2 / G8/G12 | Implement Metal backend + capability version guards; no Apple hardware locally |
 | OPT-B15 | CPU persistent OpenMP team + fixed-2-barrier block reduce/scan | Vol I §5.2; ROADMAP v1.2.3/v1.2.4 | `src/core/engine_cpu.c`, `engine_primitives.c`: 996 ms/iter → 377 ms/iter on `bench_vec_gemv CPU 64` | IMPLEMENTED | - | `ctest` 17/17 on `build-cpu`; `test_portability.c` |
-| OPT-B16 | CPU grid-parallel scheduling without inter-block barriers | Vol I §5.2, ROADMAP next phase | CPU backend still has a generic end-of-block barrier; no schedule selection | NOT IMPLEMENTED | P1 | Row/grid-parallel schedule where one logical thread owns one independent reduction output |
+| OPT-B16 | CPU grid-parallel scheduling without inter-block barriers | Vol I §5.2, ROADMAP next phase | `ace_device_auto_launch_1d()` converges block-level kernels to `[32,64]` (`4×compute_units`) on software-SIMT devices, cutting CPU barrier storms without caller branching; CPU backend still has a generic end-of-block barrier and no schedule selection | PARTIAL | P1 | `test_launch_geometry` + `bench_launch_geometry` (1.41× CPU speedup); row/grid-parallel schedule where one logical thread owns one independent reduction output remains |
 | OPT-B17 | CPU `#pragma omp simd` / explicit vector inner loops | Vol I §5.2 | Generated C++ kernels rely on compiler `-O3` only; no SIMD pragma injection | NOT IMPLEMENTED | P1 / G9 | T09/T10 acceptance |
 
 ---
@@ -293,7 +298,7 @@ items are excluded. Detailed acceptance criteria live in §3.
 - **G1 + G2**: OPT-C01, C03, C04, C07, Q05
 - **G3 + G4**: OPT-C09, O01, O02, O03, O04
 - **G7 + G10**: OPT-M05, M06, M07, Q03, Q04
-- **G5 + G6**: OPT-M08, P01
+- **G5 + G6**: OPT-P01, B02
 - **Launch floor**: OPT-O06, O07, B03, B07
 
 ### P1 — Compute, numeric contracts and tuning
@@ -335,16 +340,24 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-30 | OPT-M05 | `NOT IMPLEMENTED` → `IMPLEMENTED` | `k_swizzle_xor`/`k_lds_pad` shared prelude + `ace::cpu` twins (GLSL-compatible); `test_perf_primitives` `layout_parity` bijection check | `c3cf6a6` |
 | 2026-12-30 | OPT-T09 | `NOT IMPLEMENTED` → `IMPLEMENTED` | `engine_cpu_isa.c`: `ace_cpu_isa_caps()` + `ACE_FORCE_CPU_ISA` downgrade-only override + runtime function table; `ace_cpu_dot4_i8` portable/AVX2 dispatch; `test_cpu_isa` registered twice (default + `ACE_FORCE_CPU_ISA=base`) | `bb6ddad` |
 | 2026-12-30 | OPT-O06 | `PARTIAL` → `IMPLEMENTED` | `bench_launch_floor` on 8 local devices: batch-32 async floor CUDA 1.61 / OpenCL 1.69 / HIP 2.27 µs/call (≤2 µs acceptance met on CUDA/OpenCL); small-graph replay slower than batched submit — decode-window-scale graph validation left as future work | `8a7da70` |
+| 2026-12-30 | OPT-O10 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Internal `ace_device_auto_launch_1d` + cached `ace_kernel_needs_block`; `test_launch_geometry` + `bench_launch_geometry` A/B (CPU 1.41×, CUDA/OpenCL small gain) on CPU/CUDA/OpenCL/Vulkan | `8776862` |
+| 2026-12-30 | OPT-B16 | `NOT IMPLEMENTED` → `PARTIAL` | Auto block convergence `[32,64]` for CPU software-SIMT block kernels via OPT-O10; generic end-of-block barrier still present | `8776862` |
+| 2026-12-30 | OPT-M08 | `NOT IMPLEMENTED` → `IMPLEMENTED` | `ACE_ASYNC_COPY_BEGIN/COPY/COMMIT/WAIT` five-backend primitive; `test_async_copy` 12 cases PASS on CPU/CUDA/OpenCL/Vulkan ×2 (5 devices); sm_80+ `cp.async` and HIP code-level aligned only | `1f1de65` |
+| 2026-12-30 | OPT-B02 | `PARTIAL` (counterpart updated) | Enabling primitives M05 + M08 now present; multi-stage `test_pipeline` still outstanding | `1f1de65` |
 
 ---
 
 ## 7. Verification Coverage and Limitations
 
-- **Measured locally on this Windows machine**: CPU (OpenMP), CUDA (GTX 1050 Ti, sm_61), OpenCL
-  (UHD 630); `build-cpu` ctest 17/17 passing, `build-ocl` key tests passing.
-- **Not measurable locally**: HIP/ROCm (gfx906), Vulkan SDK, Metal (Apple Silicon), Hopper/Blackwell
-  (sm_90+/sm_100), Intel Xe/XMX. Claims about those devices come from `D:/bing/Strata-gfx906`
-  documents/code or industry sources and are explicitly marked as such.
+- **Measured locally on this Windows machine (2026-12-30)**: CPU (OpenMP, 8 logical cores),
+  CUDA (NVIDIA GeForce GTX 960M, NVRTC 11.8, sm_50), OpenCL (NVIDIA CUDA ICD),
+  Vulkan 1.4.370.0 (NVIDIA GeForce GTX 960M + Intel HD Graphics 530, shaderc); full `ctest`
+  **23/23 passing** on 5 devices. Earlier Windows `build-cpu` ctest 17/17 and Linux 8-device
+  22/22 baselines also passed.
+- **Not measurable locally**: HIP/ROCm (gfx906), Metal (Apple Silicon), Hopper/Blackwell
+  (sm_90+/sm_100), Intel Xe/XMX, CUDA sm_80+ `cp.async` execution. Claims about those devices come from
+  `D:/bing/Strata-gfx906` documents/code or industry sources and are explicitly marked as such;
+  OPT-M08's CUDA sm_80+ and HIP paths are code-level aligned but not locally executed.
 - **`OUT OF SCOPE` is a disposition, not a dismissal**: every such row names the ACE enabling
   mechanism. If an enabling mechanism is missing, its own row carries the actionable status.
 - **External "ACE" A/B data caveat**: `engine/docs/ACE_INTEGRATION.md` compares Strata against an

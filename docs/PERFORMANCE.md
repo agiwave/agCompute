@@ -6,6 +6,8 @@ This document presents AgCompute (ACE)'s performance bottleneck analysis, implem
 
 ## 1. Measurement Environment and Method
 
+Historical baseline (§2–§3 tables):
+
 | Item | Value |
 |------|-------|
 | OS | Windows (MSYS2 / Ninja build) |
@@ -13,6 +15,17 @@ This document presents AgCompute (ACE)'s performance bottleneck analysis, implem
 | CUDA | NVIDIA GeForce GTX 1050 Ti, 6 SM, 1620 MHz, 48 KB shared memory, NVRTC 12.9 |
 | OpenCL | Intel(R) UHD Graphics 630, 23 EU, 1000 MHz, 64 KB local memory (CPU runtime) |
 | Not measured | Vulkan / HIP (no Vulkan SDK or ROCm/HIP toolchain on this machine; code-level alignment only) |
+
+Current local validation environment (§3.2, 2026-12-30):
+
+| Item | Value |
+|------|-------|
+| OS | Windows (MSYS2 / Ninja, VS 2022 CMake) |
+| CPU | 8 logical cores, OpenMP enabled |
+| CUDA | NVIDIA GeForce GTX 960M, NVRTC 11.8 (sm_50; `cp.async` sm_80+ path not executed locally) |
+| OpenCL | NVIDIA CUDA ICD on GeForce GTX 960M |
+| Vulkan | LunarG Vulkan SDK 1.4.370.0 + shaderc; GeForce GTX 960M + Intel HD Graphics 530 |
+| Not measured | HIP/ROCm, Metal (code-level alignment only) |
 
 Unified benchmark: `./bin/bench_backends [CPU|CUDA|OPENCL]`
 (`tests/bench_backends.c`, using the monotonic clock in `tests/lib/ace_bench.h`;
@@ -119,6 +132,37 @@ Observations:
 - Vulkan launch floor is driver-dominated (22–170 µs/call across four devices) and its async path shows no batching benefit on this machine; Vulkan graph capture is not implemented (returns `ACE_ERROR_NOT_SUPPORTED`).
 - CPU launch floor is 0.03 µs/call on both paths (static template execution, no JIT).
 
+### 3.2 Internal Launch Geometry and Portable Async Copy (OPT-O10 / OPT-B16 / OPT-M08)
+
+Both mechanisms are **fully internal**: `ace_kernel_invoke` and user `ACE_KERNEL` sources contain no
+device/vendor/ISA branching; explicit `ace_launch_config_t` passed to `ace_kernel_launch` always takes
+precedence.
+
+**Internal launch geometry (OPT-O10, commit `8776862`)** — `ace_device_auto_launch_1d()` in
+`src/core/engine_device.c` caches `ace_kernel_needs_block()` (detects `BARRIER(` / `ACE_SHARED(`)
+per kernel template. Hardware-subgroup GPUs keep `block=256`; software-SIMT devices with block-level
+kernels converge to `[32,64]` derived from `4×compute_units`, avoiding the 256-thread block barrier
+storm on 8-core CPUs. `bench_launch_geometry` A/B (auto vs explicit `block=256`):
+
+| Device | auto (ms/launch) | fixed 256 (ms/launch) | Speedup |
+|---|---:|---:|---:|
+| CPU | **446.908** | 630.747 | **1.41×** |
+| CUDA (GTX 960M) | **0.071** | 0.087 | 1.23× |
+| OpenCL (NVIDIA ICD) | **0.129** | 0.141 | 1.09× |
+
+`test_launch_geometry` verifies numerical correctness of block-level kernels and the expected auto
+block range on software-SIMT devices, while non-block kernels keep `block=256`.
+
+**Portable async global→shared copy (OPT-M08, commit `1f1de65`)** — `ACE_ASYNC_COPY_BEGIN/COPY/
+COMMIT/WAIT` in `include/ace.h` uses array base + element offsets (no C pointer arithmetic, so the
+same source compiles on GLSL and all other backends). The whole work-group cooperatively copies
+`src[src_off..src_off+count)` → `dst[dst_off..dst_off+count)`; `WAIT` guarantees work-group visibility.
+Internal mapping: CUDA sm_80+ `cp.async.cg/ca.shared.global` + `commit_group`/`wait_group 0`;
+CUDA sm_50~75 / HIP / CPU / Vulkan documented work-group-distributed scalar copy + barrier;
+OpenCL `async_work_group_copy` + `wait_group_events`. `test_async_copy` covers FLOAT32/FLOAT16/BFLOAT16
+× {64,65,129,193} × unaligned source offsets, passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices);
+the CUDA sm_80+ `cp.async` path and HIP path are code-level aligned only on this machine.
+
 ---
 
 ## 4. Real-Time Kernel Launch Overhead Callback (Deep Tuning)
@@ -170,3 +214,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 - `Profile_Test`: passing on CPU / CUDA / OpenCL / Vulkan (immediate host-side records, async launch record count and monotonically increasing sequence, zero callbacks when disabled).
 - Issues found and fixed during regression are described in §2.2 (`cl_mem` handle caching), §2.3 (3D NDRange), and §2.6 (CPU block-level reduction semantics).
 - Linux re-baseline (2026-12-30): full `ctest` 22/22 passing on CPU / CUDA / OpenCL / HIP / Vulkan (8 devices), including the new `Arch_Guards_Test` (8/8), `Perf_Primitives_Test` (24/24), `Cpu_Isa_Test` and `Cpu_Isa_Force_Base_Test` (3/3 each). `bench_launch_floor` results in §3.1.
+- Windows re-baseline (2026-12-30): full `ctest` **23/23** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test` and `Async_Copy_Test`; results in §3.2. HIP/ROCm and Metal are not testable on this machine.

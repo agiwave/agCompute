@@ -37,6 +37,7 @@
 | `k_f32_to_u32_bits` / `k_u32_to_f32_bits` | `__float_as_uint` / `__uint_as_float` | Same as CUDA | `as_uint` / `as_float` | `floatBitsToUint` / `uintBitsToFloat` | Header inline (`std::bit_cast`) |
 | `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | `ace_core` API / direct load / no-op |
 | `k_threadfence` / `k_threadfence_system` | `__threadfence` / `__threadfence_system` | Same as CUDA | `mem_fence(CLK_GLOBAL_MEM_FENCE)` (both levels identical) | `memoryBarrier()` (both levels identical) | `ace_core` API (sequentially consistent barrier, both levels identical) |
+| `ACE_ASYNC_COPY_BEGIN/COPY/COMMIT/WAIT` (OPT-M08) | `cp.async.cg/ca.shared.global` + `commit_group`/`wait_group 0` on sm_80+; scalar + `__syncthreads()` on sm_50~75 | Scalar + `__syncthreads()` | `async_work_group_copy` + `wait_group_events` | Work-group-distributed scalar copy + `barrier()` | Work-group-distributed scalar copy + `ace_cpu_barrier()` |
 | `k_warp_reduce_sum/max/min` | Shuffle fast path | Same as CUDA | Native subgroup or identity fallback | GLSL subgroup | Identity (single lane) |
 | `atomic_add/max/min/cas/xchg/...` | CUDA atomic built-ins | HIP atomic built-ins | OpenCL atomic built-ins | GLSL atomics | `ace_core` API (`__atomic`/`Interlocked`) |
 | Multi-function source (helper + entry) | Supported (`__device__ inline`) | Supported | Supported (`inline`, pointers get `__global`) | Supported (translated to GLSL functions; pointer helpers specialized per call site) | Naturally supported (member functions) |
@@ -212,8 +213,9 @@ Each backend contains:
 
 ## Test Status
 
-Tests run in the current environment (CPU + NVIDIA CUDA + OpenCL + HIP gfx906 + Vulkan x4):
-all core CTest cases pass (22/22). Per-device summary:
+Linux 8-device baseline (CPU + NVIDIA CUDA + OpenCL + HIP gfx906 + Vulkan x4):
+all core CTest cases pass (22/22). Windows 5-device local validation (CPU + CUDA GTX 960M +
+OpenCL NVIDIA ICD + Vulkan GTX 960M/Intel HD 530): all core CTest cases pass (23/23). Per-device summary:
 - `API_Test`: 7/7 passed
 - `Memory_Test`: 72/72 passed
 - `Kernel_Test`: 88/88 passed
@@ -226,6 +228,8 @@ all core CTest cases pass (22/22). Per-device summary:
 - `Runtime_Test`: 36/36 passed (device properties/capability macros/events/async invocation/native wrapping x all backends; 4 skipped where a backend lacks an extension)
 - `Arch_Guards_Test`: 8/8 passed (JIT-injected `ACE_DEVICE_ARCH_TIER`/`ACE_WAVE_SIZE`/`ACE_DEVICE_CAPS`/`ACE_HAS_*` vs host `ace_device_props` parity x CPU/CUDA/OpenCL/HIP/Vulkan)
 - `Perf_Primitives_Test`: 24/24 passed (`ace_device_suggest_grid` persistent coverage, `k_nt_load`/`k_prefetch`, `k_swizzle_xor`/`k_lds_pad` x all backends)
+- `Launch_Geometry_Test`: PASS (internal `ace_device_auto_launch_1d` correctness and auto block range on software-SIMT devices; explicit `ace_launch_config_t` still wins)
+- `Async_Copy_Test`: PASS (OPT-M08 `ACE_ASYNC_COPY*` multi-segment copy, unaligned source offsets, FLOAT32/FLOAT16/BFLOAT16 x CPU/CUDA/OpenCL/Vulkan x2; CUDA sm_80+ `cp.async` and HIP code-level aligned only)
 - `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`: 3/3 passed each (ISA caps sanity, `ace_cpu_dot4_i8` parity vs portable reference, `ACE_FORCE_CPU_ISA=base` downgrade)
 - `Profile_Test`: 24/24 passed (kernel profiling callback: immediate host-side timing, device-side async timing, zero callbacks when disabled x all backends)
 - `Gateway_Test`: PASS
@@ -241,9 +245,10 @@ graph replay) on all local devices — see `docs/PERFORMANCE.md` §3.1 for the L
 Current optimizations include CUDA/HIP stream-level synchronization, disabling profiling on the OpenCL default queue and caching scalar arguments,
 reusing host staging buffers, removing `getenv` and repeated scans from the gateway/CPU hot paths, gating Vulkan debug output,
 device capability bitmask discovery (OPT-T04), JIT-injected arch guard macros (OPT-C04), CPU ISA-tiered dispatch (OPT-T09),
+internal launch-geometry auto-tuning (OPT-O10 / partial OPT-B16), portable async global→shared copy (OPT-M08),
 and the optional kernel profiling callback `ace_kernel_profile_set`.
 
-> The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel UHD Graphics 630 + NVIDIA GeForce GTX 1050 Ti) and with `libvulkan-dev` + `libshaderc-dev` (Linux, verified on Intel ARL / AMD RADV VEGA20 / NVIDIA A3000 / llvmpipe); full `ctest` passes 22/22 (Linux, 2026-12-30).
+> The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel HD Graphics 530 + NVIDIA GeForce GTX 960M) and with `libvulkan-dev` + `libshaderc-dev` (Linux, verified on Intel ARL / AMD RADV VEGA20 / NVIDIA A3000 / llvmpipe); non-conformant Mesa Dozen D3D12 bridge ICDs (`conformanceVersion=0`, `VK_DRIVER_ID_MESA_DOZEN`) are filtered internally in `src/vulkan/vulkan_device.c`. Full `ctest` passes 22/22 (Linux, 2026-12-30) and 23/23 (Windows, 2026-12-30).
 
 ### Backend Test Coverage
 - CPU: pass (single-threaded static template execution)
