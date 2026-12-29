@@ -39,7 +39,7 @@ typedef struct {
     int has_timeline_semaphore;           /* timelineSemaphore feature available */
     /* waitSemaphores 支持提交等待边（VK 1.2 核心）。缺它时 stream_wait_event
      * 只能退化为宿主阻塞等待，会破坏「不阻塞宿主」的跨后端契约。 */
-    int supports_submit_wait;             /* apiVersion >= 1.2 */
+    int supports_submit_wait;             /* Vulkan 1.0 core: pWaitSemaphores */
     VkSemaphoreType timeline_type;        /* TIMELINE or BINARY depending on has_timeline_semaphore */
 
     PFN_vkGetBufferDeviceAddress pfn_bda;

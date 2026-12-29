@@ -1344,13 +1344,43 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     if (*n_scalars > 0) {
         strcpy(push_constants, "layout(push_constant) uniform PC {\n");
         int scalar_idx = 0;
+        size_t pc_off = 0;
         for (int i = 0; i < n_params; i++) {
             if (!params[i].is_buffer) {
-                char line[128];
-                snprintf(line, sizeof(line), "  %s s%d;\n", params[i].glsl_type, scalar_idx);
+                const char* gt = params[i].glsl_type;
+                /* 显式标注 std430 偏移，与 vk_pack_scalar_args 的主机侧打包严格对齐。
+                 * 部分 Vulkan 1.1 驱动（如 Intel UHD 630）读取 64-bit double push
+                 * constant 时只取低 32 位导致恒为 0；拆成两个 32-bit 成员后由
+                 * packDouble2x32 重组，主机侧小端 8 字节布局保持不变。 */
+                char line[192];
+                char access[192];
+                int is_double = (strcmp(gt, "double") == 0 ||
+                                 (strcmp(gt, "ACE_T") == 0 && dtype == ACE_DTYPE_FLOAT64) ||
+                                 (strcmp(gt, "ACE_T2") == 0 && dtype2 == ACE_DTYPE_FLOAT64));
+                if (is_double) {
+                    pc_off = (pc_off + 3) & ~(size_t)3;
+                    snprintf(line, sizeof(line),
+                             "  layout(offset = %u) uint s%d_lo;\n"
+                             "  layout(offset = %u) uint s%d_hi;\n",
+                             (unsigned)pc_off, scalar_idx,
+                             (unsigned)(pc_off + 4), scalar_idx);
+                    snprintf(access, sizeof(access),
+                             "#define %s packDouble2x32(uvec2(pc.s%d_lo, pc.s%d_hi))\n",
+                             params[i].name, scalar_idx, scalar_idx);
+                    pc_off += 8;
+                } else {
+                    int wide = (strcmp(gt, "int64_t") == 0 || strcmp(gt, "uint64_t") == 0 ||
+                                strcmp(gt, "int64") == 0 || strcmp(gt, "uint64") == 0 ||
+                                (strcmp(gt, "ACE_T") == 0 && (dtype == ACE_DTYPE_FLOAT64 || dtype == ACE_DTYPE_INT64)) ||
+                                (strcmp(gt, "ACE_T2") == 0 && (dtype2 == ACE_DTYPE_FLOAT64 || dtype2 == ACE_DTYPE_INT64)));
+                    size_t align = wide ? 8 : 4;
+                    pc_off = (pc_off + align - 1) & ~(align - 1);
+                    snprintf(line, sizeof(line), "  layout(offset = %u) %s s%d;\n",
+                             (unsigned)pc_off, gt, scalar_idx);
+                    snprintf(access, sizeof(access), "#define %s pc.s%d\n", params[i].name, scalar_idx);
+                    pc_off += align;
+                }
                 strcat(push_constants, line);
-                char access[128];
-                snprintf(access, sizeof(access), "#define %s pc.s%d\n", params[i].name, scalar_idx);
                 strcat(pc_access, access);
                 scalar_idx++;
             }
@@ -1809,59 +1839,6 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
                     if (!matched) scan += strlen(pat);
                 }
             }
-        }
-    }
-
-    /* 扫描并注入内核操作（同名操作只注入一次） */
-    const char* injected_ops[16];
-    int injected_count = 0;
-    const char* s = src;
-    while (*s) {
-        if (islower((unsigned char)*s) && s[1] && islower((unsigned char)s[1]) && s[2] && islower((unsigned char)s[2])) {
-            const char* start = s;
-            while (islower((unsigned char)*s)) s++;
-            if (*s == '(') {
-                char func_name[16];
-                size_t len = (size_t)(s - start);
-                if (len < sizeof(func_name)) {
-                    strncpy(func_name, start, len);
-                    func_name[len] = '\0';
-                    if (func_name[0] == 'k' && func_name[1] && func_name[2]) {
-                        const kernel_op_t* op = find_kernel_op(func_name);
-                        int already = 0;
-                        for (int oi = 0; oi < injected_count; oi++) {
-                            if (strcmp(injected_ops[oi], func_name) == 0) { already = 1; break; }
-                        }
-                        if (op && op->inject && !already && injected_count < 16) {
-                            injected_ops[injected_count++] = op->name;
-                            /* 查找注入位置：在类型定义之后，void main() 之前 */
-                            char* insert_pos = strstr(out, "void main()");
-                            if (!insert_pos) insert_pos = out + strlen(out);
-                            
-                            /* 注入操作实现 */
-                            char inject_buf[1024];
-                            int inj_len = op->inject(inject_buf, type);
-                            if (inj_len > 0) {
-                                if (inj_len >= (int)sizeof(inject_buf)) inj_len = (int)sizeof(inject_buf) - 1;
-                                inject_buf[inj_len] = '\0';
-                                size_t prefix_len = (size_t)(insert_pos - out);
-                                size_t new_len = strlen(out) + (size_t)inj_len + 10;
-                                char* temp = (char*)malloc(new_len);
-                                if (temp) {
-                                    memcpy(temp, out, prefix_len);
-                                    memcpy(temp + prefix_len, inject_buf, (size_t)inj_len);
-                                    memcpy(temp + prefix_len + inj_len, "\n", 1);
-                                    strcpy(temp + prefix_len + inj_len + 1, insert_pos);
-                                    free(out);
-                                    out = temp;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            s++;
         }
     }
 

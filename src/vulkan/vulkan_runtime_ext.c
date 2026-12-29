@@ -74,6 +74,7 @@ typedef struct vk_stream_s {
      * 与 pending_waits 一一对应。 */
     uint64_t pending_wait_values[VK_MAX_PENDING_WAITS];
     int pending_wait_count;
+    int pending_wait_timeline;   /* 本批等待边是否为 timeline 信号量（不可与 binary 混批） */
 } vk_stream_t;
 
 /* Event handle. Defined ahead of the stream section because stream_wait_event
@@ -192,11 +193,14 @@ static ace_error_t vk_stream_submit(vk_stream_t* s, VkCommandBuffer cmd) {
         si.waitSemaphoreCount = (uint32_t)s->pending_wait_count;
         si.pWaitSemaphores = s->pending_waits;
         si.pWaitDstStageMask = stages;
-        si.pNext = &tsi;
+        /* 只有 timeline 等待才附加 VkTimelineSemaphoreSubmitInfo；
+         * binary 等待在 Vulkan 1.0/1.1 下不得挂 1.2 的等待值结构。 */
+        if (s->pending_wait_timeline) si.pNext = &tsi;
     }
     if (vkQueueSubmit(vk_default_queue(s->dev), 1, &si, s->fence) != VK_SUCCESS)
         return ACE_ERROR_LAUNCH;
     s->pending_wait_count = 0;
+    s->pending_wait_timeline = 0;
     s->in_use = 1;
     return ACE_OK;
 }
@@ -232,13 +236,15 @@ static ace_error_t vk_stream_wait_event(void* stream, void* event, unsigned int 
     if (!s->dev->supports_submit_wait) return ACE_ERROR_NOT_SUPPORTED;
     if (s->pending_wait_count >= VK_MAX_PENDING_WAITS) return ACE_ERROR_NOT_SUPPORTED;
 
-    /* timeline 事件按 payload 目标值等待，可重复登记、可与其它事件同批。
-     * binary 信号量只能被消费一次，且没有值语义，不能与 timeline 同批，
-     * 因此要求批次为空且该事件尚未被登记过。 */
+    /* timeline 事件按 payload 目标值等待，可重复登记、可与其它 timeline 同批；
+     * binary 信号量只能被消费一次，且不能与 timeline 混批。 */
+    if (s->pending_wait_count > 0 && s->pending_wait_timeline != box->timeline)
+        return ACE_ERROR_NOT_SUPPORTED;
     if (!box->timeline) {
         if (s->pending_wait_count > 0 || box->waited) return ACE_ERROR_NOT_SUPPORTED;
         box->waited = 1;
     }
+    s->pending_wait_timeline = box->timeline;
 
     s->pending_waits[s->pending_wait_count] = box->sem;
     s->pending_wait_values[s->pending_wait_count] = box->payload;
@@ -266,7 +272,9 @@ static ace_error_t vk_event_create(void* dev, int flags, void** event) {
     vk_event_box_t* box = (vk_event_box_t*)calloc(1, sizeof(*box));
     if (!box) return ACE_ERROR_MEM;
     box->dev = d->dev;
-    box->timeline = d->dev->has_timeline_semaphore;
+    /* timeline 信号量需要 Vulkan 1.2 核心（1.1 设备未启用对应扩展时
+     * VkSemaphoreTypeCreateInfo 可能被驱动忽略），1.1 设备回退 binary。 */
+    box->timeline = d->dev->has_timeline_semaphore && d->dev->api_version_12;
 
     VkSemaphoreTypeCreateInfo stci = {
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,

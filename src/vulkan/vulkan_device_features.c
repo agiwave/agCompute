@@ -161,8 +161,9 @@ void vk_ext_detect(vk_device_t* dev) {
     /* Timeline semaphores: VK 1.2 feature or KHR fallback struct */
     dev->has_timeline_semaphore = (found_tls && found_tls->timelineSemaphore) ? 1 : 0;
 
-    /* VkSubmitInfo.pWaitSemaphores 是 VK 1.2 核心能力，用它表达 GPU 侧等待边。 */
-    dev->supports_submit_wait = dev->api_version_12;
+    /* VkSubmitInfo.pWaitSemaphores 是 Vulkan 1.0 核心能力，binary semaphore
+     * 等待边在所有版本均可用（timeline 等待值才需要 1.2/扩展）。 */
+    dev->supports_submit_wait = 1;
 
     /* externalMemory: VK 1.1 core feature; fd export depends on driver support.
      * Note: externalMemory is NOT a field of VkPhysicalDeviceVulkan12Features
