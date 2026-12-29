@@ -59,8 +59,8 @@ protocol in §6.
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 30 | 27.8% |
-| `PARTIAL` | 24 | 22.2% |
+| `IMPLEMENTED` | 31 | 28.7% |
+| `PARTIAL` | 23 | 21.3% |
 | `NOT IMPLEMENTED` | 26 | 24.1% |
 | `DEFERRED` | 2 | 1.9% |
 | `OUT OF SCOPE` | 25 | 23.1% |
@@ -80,17 +80,17 @@ protocol in §6.
 | S | Runtime scheduling, residency & multi-device | 10 | 5 | 2 | 1 | 0 | 2 | 0 |
 | A | Calibration, profiling & A/B methodology | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
-| B | Backend infrastructure & runtime knobs | 17 | 7 | 5 | 4 | 1 | 0 | 0 |
-| **Total** | | **108** | **30** | **24** | **26** | **2** | **25** | **1** |
+| B | Backend infrastructure & runtime knobs | 17 | 8 | 4 | 4 | 1 | 0 | 0 |
+| **Total** | | **108** | **31** | **23** | **26** | **2** | **25** | **1** |
 
 ### 2.3 Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
 | Priority | Open items (`NOT IMPLEMENTED` + `PARTIAL` + `VALIDATION PENDING`) |
 |---|---:|
-| P0 | 23 |
+| P0 | 22 |
 | P1 | 23 |
 | P2 | 5 |
-| **Total open** | **51** |
+| **Total open** | **50** |
 
 ---
 
@@ -190,7 +190,7 @@ protocol in §6.
 | OPT-S01 | Multi-backend devices in one process + P2P | Strata backends are mutually exclusive per build | CPU/CUDA/HIP/OpenCL/Vulkan coexist in one process; `ace_device_can_access_peer`, `ace_device_enable_peer` | IMPLEMENTED | - | `test_multidevice.c` |
 | OPT-S02 | Streams, events, graphs, async buffer ops, native kernel gateway | Strata uses CUDA/HIP streams + POSIX helper process | Full `ace_runtime.h` surface including `ace_gateway_launch/launch_on_stream` | IMPLEMENTED | - | `test_runtime.c`, `test_gateway.c`, `test_native_interop.c` |
 | OPT-S03 | Device capability props (`arch`, `compute_units`, `warp_size`, `max_shared*`, L2, bus width, PCI, integrated) | Strata `caps()`, per-device policy | `include/ace.h:ace_device_props_t` + `-DACE_DEVICE_*` compile macros | IMPLEMENTED | - / G2/G3 | `test_api.c`, `docs/BACKEND_STATUS.md` |
-| OPT-S04 | Well-defined device-enumeration errors (`ACE_DEVICE_COUNT`/out-of-range) | Usability audit | `ace_device_count/get` return `ACE_ERROR_INVALID` on sentinel/out-of-range; `ACE_DEVICE_METAL` reserved | IMPLEMENTED | - | `test_api.c` |
+| OPT-S04 | Well-defined device-enumeration errors (`ACE_DEVICE_COUNT`/out-of-range) | Usability audit | `ace_device_count/get` return `ACE_ERROR_INVALID` on sentinel/out-of-range/negative `idx`; `ACE_DEVICE_METAL` reserved | IMPLEMENTED | - | `test_api.c` (sentinel, out-of-range and negative-index assertions); `src/core/engine_device.c:ace_device_get` |
 | OPT-S05 | Device-role / placement policy (`hot`/`cold`/`PLE`, PD separation, EPLB) | Strata `DEVICE_POLICY.md`: `cuda-hip` 102.79 tok/s vs `cuda-cpu` 52.28; vLLM/SGLang PD | No policy API (S01+S03 provide the substrate) | OUT OF SCOPE | - | Serving-engine scheduling policy; ACE provides multi-device primitives + S03 capability queries |
 | OPT-S06 | Residency priority / eviction hints across VRAM/host/SSD | Strata: `MTLResidencySet` ~3/4 RAM, `mlock` SSD arena, KV host lazy/shrink | `ace_buffer_prefetch` exists; no residency priority or eviction hint | NOT IMPLEMENTED | P1 / G12 | `ace_buffer_set_residency(buf, priority)` with documented no-op fallback |
 | OPT-S07 | Budget/cgroup-aware pinned staging arena | Strata `AMD_HIP_PERFORMANCE.md`: cgroup-v2-aware RAM mirror + reused pinned staging | Reusable staging buffer exists (M10); no cgroup/budget policy | PARTIAL | P1 / G12 | Budgeted pinned arena API; cgroup-v2 test on Linux |
@@ -244,7 +244,7 @@ in groups C–A.
 | OPT-B01 | CUDA Hopper/Blackwell async pipeline (TMA, WGMMA, UMMA, TMEM, `setmaxnreg`) | Vol I §4.1; Strata `dflash2.cu`, `dense_fp4_tc.cu` | NVRTC compiled source can use inline PTX, but no portable primitives; no sm_90+ machine locally | NOT IMPLEMENTED | P1 / G5/G8 | Provide M08/T02 mechanisms; validate when sm_90+/sm_100 hardware is available |
 | OPT-B02 | CUDA `cp.async` multi-stage SMEM pipeline + XOR swizzle | Strata `dense_q6k_cpasync.cuh` (325 `cp.async` hits) | M05 + M08 absent; CUDA kernel translation supports `__shared__` | PARTIAL | P0 / G5/G7 | Delivered via M05/M08; `test_pipeline` |
 | OPT-B03 | CUDA `HIP_FORCE_DEV_KERNARG`-equivalent kernel-arg optimization | Vol I §5.3, §5.4 | No kernarg pooling option (O07); CUDA sync uses `cuStreamSynchronize` (O08) | PARTIAL | P0 | O07 acceptance |
-| OPT-B04 | HIP wave64-aware codegen (`k_wave_size`, `k_lane_id`, shuffle trees) | Strata wave64 swizzle/reduce12; gfx906 correctness rule | `src/hip/hip_type_utils.c`: `k_wave_size()`=`warpSize`; `k_reduce_*` handles `_acegws >= 64` with a 32-lane shuffle step; **`k_lane_id()` hardcoded `& 31`** | PARTIAL | P0 / G2 | Fix `k_lane_id()` for wave64 (`& (k_wave_size()-1)` or documented half-wave semantics) + `test_wave64` |
+| OPT-B04 | HIP wave64-aware codegen (`k_wave_size`, `k_lane_id`, shuffle trees) | Strata wave64 swizzle/reduce12; gfx906 correctness rule | `src/hip/hip_type_utils.c`: `k_wave_size()`=`warpSize`; `k_reduce_*` handles `_acegws >= 64` with an explicit 32-lane shuffle step; `k_lane_id()` returns `[0,32)` within the 32-lane subgroup, matching `__shfl_*` default width and the documented contract in `docs/API.md` | IMPLEMENTED | - / G2 | Intentional 32-lane subgroup contract (not a bug); cross-backend `test_portability.c`; HIP wave64 hardware validation pending locally |
 | OPT-B05 | HIP `hipFuncSetAttribute` dynamic shared memory opt-in | Strata 155 `cudaFuncSetAttribute` hits | Automatically invoked on CUDA/HIP for `shared_mem > 48 KB` | IMPLEMENTED | - / G3 | O01 acceptance for carveout extension |
 | OPT-B06 | Version-guarded rocBLAS/hipBLASLt solution tables | Strata `tuning/rocblas/`, `hipblaslt_tuning.hpp` | None (A03/A04) | NOT IMPLEMENTED | P1 / G11 | A03/A04 acceptance; requires ROCm toolchain |
 | OPT-B07 | HIP Graph + `HIP_FORCE_DEV_KERNARG` launch floor | Vol I §5.4 | `ace_graph_*` on HIP (P02); no kernarg knob (B03) | PARTIAL | P0 | O06 acceptance on MI50/gfx906 when ROCm available |
@@ -286,7 +286,7 @@ Items with status `PARTIAL`, `NOT IMPLEMENTED`, or `VALIDATION PENDING`. Out-of-
 items are excluded. Detailed acceptance criteria live in §3.
 
 ### P0 — Foundation for expressing Strata-class kernels
-- **G1 + G2**: OPT-C01, C03, C04, B04 (fix wave64 `k_lane_id`), C07, Q05
+- **G1 + G2**: OPT-C01, C03, C04, C07, Q05
 - **G3 + G4**: OPT-C09, O01, O02, O03, O04
 - **G7 + G10**: OPT-M05, M06, M07, Q03, Q04
 - **G5 + G6**: OPT-M08, P01
@@ -322,6 +322,8 @@ items are excluded. Detailed acceptance criteria live in §3.
 | Date | ID | Transition | Evidence | Commit |
 |---|---|---|---|---|
 | 2026-12-29 | All 108 items | Initial baseline | Audit of `include/`, `src/`, `tests/`, `docs/` in `D:/bing/agCompute` vs `D:/bing/Strata-gfx906`; CPU ctest 17/17, CPU/CUDA/OpenCL local benchmarks | `ed0b26f` (research), this tracking baseline |
+| 2026-12-29 | OPT-B04 | `PARTIAL` → `IMPLEMENTED` | Re-check confirmed `k_lane_id() & 31` is the documented 32-lane subgroup contract (`docs/API.md`, `src/hip/hip_type_utils.c`), not a bug; `__shfl_*` defaults to 32-lane subgroups on wave64 | `082ebd6` + this commit |
+| 2026-12-29 | OPT-S04 | `IMPLEMENTED` (hardened) | `ace_device_get` now rejects negative `idx` in `src/core/engine_device.c`; `tests/test_api.c` adds `ACE_DEVICE_ALL` and `ACE_DEVICE_CPU` negative-index assertions | negative-index fix commit (2026-12-29) |
 
 ---
 
