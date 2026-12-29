@@ -284,12 +284,26 @@ static ace_error_t vk_stream_wait_event(void* stream, void* event, unsigned int 
     return ACE_OK;
 }
 
+/* OPT-P05: Vulkan 没有原生设备侧 host-callback 命令；先 flush 并等待此前
+ * 流内工作完成，再在宿主线程调用回调，保证「回调在先前流工作之后」的语义。
+ * 相比 CUDA cuLaunchHostFunc / OpenCL 事件回调，这是更严格的宿主同步执行，
+ * 不改变调用方接口，也避免为异步回调引入额外线程。 */
+static ace_error_t vk_stream_launch_host_func(void* stream, void (*fn)(void*), void* user_data) {
+    vk_stream_t* s = (vk_stream_t*)stream;
+    if (!s || !fn) return ACE_ERROR_INVALID;
+    ace_error_t err = vk_stream_sync(s);
+    if (err != ACE_OK) return err;
+    fn(user_data);
+    return ACE_OK;
+}
+
 static const ace_stream_ops_t g_vk_stream_ops = {
     .create  = vk_stream_create,
     .destroy = vk_stream_destroy,
     .sync    = vk_stream_sync,
     .query   = vk_stream_query,
     .wait_event = vk_stream_wait_event,
+    .launch_host_func = vk_stream_launch_host_func,
 };
 
 /* ============================================================================

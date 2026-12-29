@@ -9,6 +9,11 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+  #include <windows.h>
+#else
+  #include <sched.h>
+#endif
 #include "ace.h"
 #include "ace_runtime.h"
 #include "ace_test.h"
@@ -264,12 +269,73 @@ static int test_wrap_native_ownership(ace_device_t dev, void* user_data) {
     return ACE_TEST_PASS;
 }
 
+/* ============================================================================
+ * 6. ace_stream_launch_host_func：流宿主回调在所有支持后端语义一致
+ * ============================================================================ */
+
+typedef struct {
+    int called;
+} rt_host_cb_state_t;
+
+static void rt_host_cb(void* user_data) {
+    rt_host_cb_state_t* st = (rt_host_cb_state_t*)user_data;
+    st->called = 1;
+}
+
+static int test_stream_host_func(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    enum { N = 256 };
+    float val = 3.5f;
+
+    ace_buffer_t out = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, N * sizeof(float), &out) == ACE_OK);
+    ace_stream_t stream = NULL;
+    ACE_TEST_CHECK(ace_stream_create(dev, &stream) == ACE_OK);
+
+    int n = N;
+    void* args[] = { out, &n, &val };
+    size_t sizes[] = { 0, sizeof(int), sizeof(float) };
+    ace_error_t err = ace_kernel_invoke_async(dev, _ace_get_rt_fill(), ACE_DTYPE_FLOAT32,
+                                              N, args, sizes, 3, stream);
+    ACE_TEST_CHECK_MSG(err == ACE_OK, "invoke_async before host func failed: %s",
+                       ace_error_string(err));
+
+    rt_host_cb_state_t st = { 0 };
+    err = ace_stream_launch_host_func(stream, rt_host_cb, &st);
+    ACE_TEST_CHECK_MSG(err == ACE_OK, "launch_host_func failed: %s", ace_error_string(err));
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+
+    /* CUDA/OpenCL 回调可能在驱动线程上触发，短暂等待覆盖异步回调语义。 */
+    for (int i = 0; i < 100000 && !st.called; i++) {
+#ifdef _WIN32
+        SwitchToThread();
+#else
+        sched_yield();
+#endif
+    }
+    ACE_TEST_CHECK_MSG(st.called == 1, "stream host callback did not run");
+
+    float host[N];
+    memset(host, 0, sizeof(host));
+    ACE_TEST_CHECK(ace_buffer_read(out, host, sizeof(host)) == ACE_OK);
+    for (int i = 0; i < N; i++) {
+        ACE_TEST_CHECK_MSG(host[i] == val, "host func ordering mismatch at %d: %g != %g",
+                           i, host[i], val);
+    }
+
+    ACE_TEST_CHECK(ace_stream_launch_host_func(stream, NULL, NULL) == ACE_ERROR_INVALID);
+    ace_stream_destroy(stream);
+    ace_buffer_free(out);
+    return ACE_TEST_PASS;
+}
+
 int main(void) {
     ace_test_case_t cases[] = {
         {"device_props_contract", test_device_props_contract, NULL},
         {"capability_macros", test_capability_macros, NULL},
         {"event_lifecycle", test_event_lifecycle, NULL},
         {"invoke_async", test_invoke_async, NULL},
+        {"stream_host_func", test_stream_host_func, NULL},
         {"wrap_native_ownership", test_wrap_native_ownership, NULL},
     };
     return ace_test_run_devices("Runtime Contract Tests", cases,
