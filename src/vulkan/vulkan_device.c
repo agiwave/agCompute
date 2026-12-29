@@ -370,6 +370,10 @@ ace_error_t vk_device_props(void* dev, void* props) {
     p->max_shared_memory_optin = p->max_shared_memory;
     p->max_shared_memory_per_cu = p->max_shared_memory;
     p->warp_size = (size_t)(d->dev->subgroup_size ? d->dev->subgroup_size : 0);
+    /* 能力位掩码（OPT-T04）：与 JIT 前奏注入的 ACE_DEVICE_CAPS 同源。
+     * Vulkan 无 MMA/DP4A/XMX 类专用张量指令的中立等价物，
+     * 当前仅原生 float16 存储/运算能力可报告 */
+    p->capabilities = d->dtype_table.features.has_float16 ? ACE_DEVICE_CAP_NATIVE_F16 : 0;
     return ACE_OK;
 }
 

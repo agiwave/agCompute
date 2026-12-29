@@ -62,6 +62,22 @@ static inline const char* hip_get_type_name(const hip_device_t* dev, ace_dtype_t
 char* hip_translate_code(const hip_device_t* dev, const char* name, const char* src, ace_dtype_t dtype,
                          ace_dtype_t dtype2, const ace_compile_config_t* config);
 
+/* GCN/RDNA 架构名 -> 能力位掩码（OPT-T04，单一事实源；位定义见 ace.h）。
+ * 保守可归入：仅 CDNA 矩阵系列（MI 系列）置 MMA_F16；全部 AMD GPU 具
+ * 原生 FP16 算术。RDNA 的 WMMA/dp4a 覆盖不统一，暂不置位。 */
+static inline uint64_t hip_arch_caps(const char* gcn_arch) {
+    uint64_t caps = ACE_DEVICE_CAP_NATIVE_F16;
+    if (!gcn_arch) return caps;
+    if (strncmp(gcn_arch, "gfx", 3) != 0) return caps;
+    const char* f = gcn_arch + 3;
+    /* CDNA 矩阵系列：gfx908 / gfx90a / gfx93x / gfx94x / gfx95x */
+    if (f[0] == '9' && f[1] == '0' && (f[2] == '8' || f[2] == 'a'))
+        caps |= ACE_DEVICE_CAP_MMA_F16;
+    else if (f[0] == '9' && f[1] >= '3' && f[1] <= '5')
+        caps |= ACE_DEVICE_CAP_MMA_F16;
+    return caps;
+}
+
 /* ============================================================================
  * Device management (hip_device.c)
  * ============================================================================ */

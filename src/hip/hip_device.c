@@ -136,6 +136,7 @@ ace_error_t hip_device_props(void* dev, void* props) {
     p->pci_domain = d->props.pciDomainID;
     p->pci_bus = d->props.pciBusID;
     p->pci_device = d->props.pciDeviceID;
+    p->capabilities = hip_arch_caps(d->props.gcnArchName);
     return ACE_OK;
 }
 

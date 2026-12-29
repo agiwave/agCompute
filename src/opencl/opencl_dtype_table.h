@@ -39,6 +39,7 @@ typedef struct {
     int has_8bit_storage;      /* cl_khr_8bit_storage */
     int has_16bit_storage;     /* cl_khr_16bit_storage */
     int has_subgroups;         /* cl_khr_subgroups（warp/subgroup 原语） */
+    int has_dot_product;       /* cl_khr_integer_dot_product（int8 点积，OPT-T04） */
 } ocl_device_extensions_t;
 
 /**

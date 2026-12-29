@@ -48,12 +48,16 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
         char* translated = ocl_translate_code(d, kernel_def->name, kernel_def->src, dtype, dtype2);
         if (!translated) return ACE_ERROR_MEM;
 
-        /* 架构守卫前奏（OPT-C04）：注入设备无关的 ACE_ARCH_* 宏，
-         * 内核源码按中立分层特化，不见厂商架构名 */
+        /* 设备守卫前奏（OPT-C04 架构分层 + OPT-T04 能力位）：注入设备无关的
+         * ACE_ARCH_* / ACE_HAS_* 宏，内核源码按中立能力词汇特化 */
         {
-            char prelude[1024];
-            ace_arch_guards_prelude(ace_arch_tier_for(d->arch, 0, 0),
-                                    ocl_effective_warp_size(d), prelude, sizeof(prelude));
+            char prelude[2048];
+            unsigned caps = 0;
+            if (d->dtype_table.exts.has_fp16) caps |= ACE_DEVICE_CAP_NATIVE_F16;
+            if (d->dtype_table.exts.has_dot_product) caps |= ACE_DEVICE_CAP_DP4A;
+            ace_device_guards_prelude(ace_arch_tier_for(d->arch, 0, 0),
+                                      ocl_effective_warp_size(d), caps,
+                                      prelude, sizeof(prelude));
             size_t plen = strlen(prelude), slen = strlen(translated);
             char* with_guards = (char*)malloc(plen + slen + 1);
             if (with_guards) {

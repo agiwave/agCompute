@@ -54,6 +54,9 @@ static void check_device_extensions(cl_device_id device, ocl_device_extensions_t
     /* subgroup（warp）支持：cl_khr_subgroups 或 OpenCL 2.0+ 内建子组 */
     exts->has_subgroups = (strstr(extensions, "cl_khr_subgroups") != NULL);
 
+    /* int8 点积指令（OPT-T04 能力位输入） */
+    exts->has_dot_product = (strstr(extensions, "cl_khr_integer_dot_product") != NULL);
+
     printf("[OpenCL] Device extensions: FP16=%s, FP64=%s, INT64=%s, INT8=%s, INT16=%s, SUBGROUPS=%s\n",
            exts->has_fp16 ? "YES" : "NO",
            exts->has_fp64 ? "YES" : "NO",
@@ -248,6 +251,13 @@ ace_error_t ocl_device_props(void* dev, void* props) {
     p->max_shared_memory_per_cu = d->max_shared_memory;
     p->warp_size = (size_t)ocl_effective_warp_size(d);
     p->clock_rate_khz = d->clock_rate_khz;
+    /* 能力位掩码（OPT-T04）：由设备扩展探测得出，未探测=0 */
+    {
+        uint64_t caps = 0;
+        if (d->dtype_table.exts.has_fp16) caps |= ACE_DEVICE_CAP_NATIVE_F16;
+        if (d->dtype_table.exts.has_dot_product) caps |= ACE_DEVICE_CAP_DP4A;
+        p->capabilities = caps;
+    }
     cl_bool unified = CL_FALSE;
     if (clGetDeviceInfo(d->device, CL_DEVICE_HOST_UNIFIED_MEMORY, sizeof(unified), &unified, NULL) == CL_SUCCESS)
         p->integrated = unified ? 1 : 0;

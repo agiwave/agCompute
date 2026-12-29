@@ -262,6 +262,19 @@ ACE_API float ace_bfloat16_to_float(ace_bfloat16_t h);
  * 设备属性
  * ============================================================================ */
 
+/* 设备能力位掩码（OPT-T04/G8）：跨后端统一的硬件能力词汇。
+ * 宿主侧经 ace_device_props_t.capabilities 查询；内核侧由后端 JIT 注入
+ * ACE_DEVICE_CAPS 与 ACE_HAS_* 便捷宏（见「设备无关架构守卫」一节），
+ * 内核按能力位选路，不感知厂商指令名（WMMA/MFMA/XMX/...）。
+ * 位定义一旦发布不得复用；新增能力位追加。未探测到的能力一律为 0
+ * （保守可归入：宁可走可移植路径）。 */
+#define ACE_DEVICE_CAP_MMA_F16   (1ull << 0)  /* 硬件 FP16 矩阵乘累加（Tensor Core / WMMA / MFMA 等） */
+#define ACE_DEVICE_CAP_DP4A      (1ull << 1)  /* int8 四字节点积累加指令 */
+#define ACE_DEVICE_CAP_FP8       (1ull << 2)  /* 硬件 FP8 矩阵乘累加 */
+#define ACE_DEVICE_CAP_XMX       (1ull << 3)  /* Intel 矩阵扩展加速器 */
+#define ACE_DEVICE_CAP_VNNI      (1ull << 4)  /* CPU VNNI（int8/bf16 点积，AVX512-VNNI 等） */
+#define ACE_DEVICE_CAP_NATIVE_F16 (1ull << 5) /* 硬件原生 FP16 标量/向量算术（非仿真） */
+
 /* 通用设备元信息（跨后端统一命名）。新增字段一律追加在末尾；
  * 数值字段未知时为 0，字符串未知时为空串。 */
 typedef struct {
@@ -287,6 +300,7 @@ typedef struct {
     int pci_domain;                  /* PCI 域号；0=未知 */
     int pci_bus;                     /* PCI 总线号；0=未知 */
     int pci_device;                  /* PCI 设备号；0=未知 */
+    uint64_t capabilities;           /* 能力位掩码（ACE_DEVICE_CAP_*）；未探测=0 */
 } ace_device_props_t;
 
 /* ============================================================================
@@ -403,6 +417,37 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 #endif
 #ifndef ACE_WAVE_SIZE
 #define ACE_WAVE_SIZE ACE_DEVICE_WARP_SIZE
+#endif
+
+/* 能力位掩码默认值（OPT-T04）：CPU 静态路径编译期未知任何硬件矩阵/点积
+ * 能力，全部为 0（内核走可移植路径）；GPU 后端 JIT 时注入实际值。
+ * ACE_HAS_* 与 ace_backend_api.h 前奏中的定义保持一致。 */
+#ifndef ACE_DEVICE_CAPS
+#define ACE_DEVICE_CAPS 0u
+#endif
+/* 全部已定义能力位的合集（6 位全 1）：内核内做位段探测时用。
+ * 注意 GLSL 预处理受限（无续行、表达式受限），须为单行简单常量；
+ * 新增能力位时同步更新 src/ace_backend_api.h 前奏中的同值定义 */
+#ifndef ACE_DEVICE_CAP_ALL
+#define ACE_DEVICE_CAP_ALL 63u
+#endif
+#ifndef ACE_HAS_MMA_F16
+#define ACE_HAS_MMA_F16    0
+#endif
+#ifndef ACE_HAS_DP4A
+#define ACE_HAS_DP4A       0
+#endif
+#ifndef ACE_HAS_FP8
+#define ACE_HAS_FP8        0
+#endif
+#ifndef ACE_HAS_XMX
+#define ACE_HAS_XMX        0
+#endif
+#ifndef ACE_HAS_VNNI
+#define ACE_HAS_VNNI       0
+#endif
+#ifndef ACE_HAS_NATIVE_F16
+#define ACE_HAS_NATIVE_F16 0
 #endif
 
 /* ============================================================================

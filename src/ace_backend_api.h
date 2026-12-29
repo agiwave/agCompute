@@ -179,21 +179,38 @@ static inline int ace_arch_tier_for(const char* arch, int compute_major, int com
     return ACE_ARCH_TIER_UNKNOWN;
 }
 
-/* 生成守卫宏前奏文本（C/CUDA/HIP/OpenCL/GLSL 通用子集：仅 #define/#ifndef）。
+/* 生成设备守卫宏前奏文本（C/CUDA/HIP/OpenCL/GLSL 通用子集：仅 #define/#ifndef）。
+ * 包含两部分（OPT-C04 架构守卫 + OPT-T04 能力位掩码）：
+ *  - ACE_DEVICE_ARCH_TIER / ACE_ARCH_IS / ACE_ARCH_AT_LEAST / ACE_WAVE_SIZE
+ *  - ACE_DEVICE_CAPS / ACE_DEVICE_CAP_* / ACE_HAS_*（能力位，见 ace.h）
  * 所有宏带 #ifndef 保护：后端命令行已注入同名 -D 时不冲突。
- * 分层常量须与 include/ace.h 的 ACE_ARCH_TIER_* 定义保持一致（JIT 源码
- * 不包含 ace.h，故前奏自带定义）。 */
-static inline void ace_arch_guards_prelude(int tier, int warp_size, char* buf, size_t cap) {
+ * 常量须与 include/ace.h 的定义保持一致（JIT 源码不包含 ace.h，
+ * 故前奏自带定义）。ACE_HAS_* 用三元式返回 int（GLSL bool 不能隐式赋
+ * int）；能力位值域限定在 int32 内（GLSL 无 64 位整数字面量）。 */
+static inline void ace_device_guards_prelude(int tier, int warp_size,
+                                             unsigned int caps, char* buf, size_t cap) {
     snprintf(buf, cap,
-        "/* ACE arch guards (JIT-injected, device-independent; do not edit) */\n"
+        "/* ACE device guards (JIT-injected, device-independent; do not edit) */\n"
         "#ifndef ACE_ARCH_TIER_UNKNOWN\n"
         "#define ACE_ARCH_TIER_UNKNOWN 0\n"
         "#define ACE_ARCH_TIER_BASE 1\n"
         "#define ACE_ARCH_TIER_MODERN 2\n"
         "#define ACE_ARCH_TIER_ADVANCED 3\n"
         "#endif\n"
+        "#ifndef ACE_DEVICE_CAP_MMA_F16\n"
+        "#define ACE_DEVICE_CAP_MMA_F16 1\n"
+        "#define ACE_DEVICE_CAP_DP4A 2\n"
+        "#define ACE_DEVICE_CAP_FP8 4\n"
+        "#define ACE_DEVICE_CAP_XMX 8\n"
+        "#define ACE_DEVICE_CAP_VNNI 16\n"
+        "#define ACE_DEVICE_CAP_NATIVE_F16 32\n"
+        "#define ACE_DEVICE_CAP_ALL 63\n"
+        "#endif\n"
         "#ifndef ACE_DEVICE_ARCH_TIER\n"
         "#define ACE_DEVICE_ARCH_TIER %d\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_CAPS\n"
+        "#define ACE_DEVICE_CAPS %u\n"
         "#endif\n"
         "#ifndef ACE_WAVE_SIZE\n"
         "#define ACE_WAVE_SIZE %d\n"
@@ -203,8 +220,14 @@ static inline void ace_arch_guards_prelude(int tier, int warp_size, char* buf, s
         "#endif\n"
         "#ifndef ACE_ARCH_AT_LEAST\n"
         "#define ACE_ARCH_AT_LEAST(x) ((ACE_DEVICE_ARCH_TIER >= (x)) ? 1 : 0)\n"
-        "#endif\n",
-        tier, warp_size > 0 ? warp_size : 1);
+        "#endif\n"
+        "#define ACE_HAS_MMA_F16    (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_MMA_F16)) != 0 ? 1 : 0)\n"
+        "#define ACE_HAS_DP4A       (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_DP4A)) != 0 ? 1 : 0)\n"
+        "#define ACE_HAS_FP8        (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_FP8)) != 0 ? 1 : 0)\n"
+        "#define ACE_HAS_XMX        (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_XMX)) != 0 ? 1 : 0)\n"
+        "#define ACE_HAS_VNNI       (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_VNNI)) != 0 ? 1 : 0)\n"
+        "#define ACE_HAS_NATIVE_F16 (((ACE_DEVICE_CAPS) & (ACE_DEVICE_CAP_NATIVE_F16)) != 0 ? 1 : 0)\n",
+        tier, caps, warp_size > 0 ? warp_size : 1);
 }
 
 /* ============================================================================

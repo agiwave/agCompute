@@ -121,6 +121,7 @@ ace_error_t cuda_device_props(void* dev, void* props) {
     p->warp_size = (size_t)(d->warp_size > 0 ? d->warp_size : 32);
     p->compute_major = d->compute_major;
     p->compute_minor = d->compute_minor;
+    p->capabilities = cuda_compute_caps(d->compute_major, d->compute_minor);
 
     int v = 0;
     if (cuDeviceGetAttribute(&v, CU_DEVICE_ATTRIBUTE_INTEGRATED, d->device) == CUDA_SUCCESS)

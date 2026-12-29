@@ -26,12 +26,14 @@ ACE_KERNEL(arch_probe,
             else if (i == 3) out[3] = ACE_ARCH_IS(ACE_ARCH_TIER_ADVANCED);
             else if (i == 4) out[4] = ACE_ARCH_AT_LEAST(ACE_ARCH_TIER_MODERN);
             else if (i == 5) out[5] = ACE_WAVE_SIZE;
+            else if (i == 6) out[6] = (int)(ACE_DEVICE_CAPS & ACE_DEVICE_CAP_ALL);
+            else if (i == 7) out[7] = ACE_HAS_NATIVE_F16;
             else             out[i] = -1;
         }
     }
 )
 
-enum { PROBE_N = 6 };
+enum { PROBE_N = 8 };
 
 static int test_arch_guards(ace_device_t dev, void* user_data) {
     (void)user_data;
@@ -74,6 +76,16 @@ static int test_arch_guards(ace_device_t dev, void* user_data) {
     int expected_wave = p.warp_size > 0 ? (int)p.warp_size : 1;
     ACE_TEST_CHECK_MSG(vals[5] == expected_wave,
                        "ACE_WAVE_SIZE=%d != props.warp_size=%zu", vals[5], p.warp_size);
+
+    /* 5. OPT-T04：JIT 注入的能力位与宿主侧 props.capabilities 同源
+     * （内核只认识 ACE_HAS_* 中立能力词汇，不感知厂商差异） */
+    ACE_TEST_CHECK_MSG((unsigned)(vals[6] & ACE_DEVICE_CAP_ALL) ==
+                       (unsigned)(p.capabilities & ACE_DEVICE_CAP_ALL),
+                       "caps mismatch: kernel=0x%x host=0xllx",
+                       vals[6], (unsigned long long)p.capabilities);
+    ACE_TEST_CHECK_MSG(vals[7] == ((p.capabilities & ACE_DEVICE_CAP_NATIVE_F16) ? 1 : 0),
+                       "ACE_HAS_NATIVE_F16 inconsistent with props.capabilities=0xllx",
+                       (unsigned long long)p.capabilities);
     return ACE_TEST_PASS;
 }
 

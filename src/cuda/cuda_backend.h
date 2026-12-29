@@ -66,6 +66,17 @@ static inline const char* cuda_get_type_name(const cuda_device_t* dev, ace_dtype
 char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char* src, ace_dtype_t dtype,
                           ace_dtype_t dtype2, const ace_compile_config_t* config);
 
+/* 计算能力 -> 能力位掩码（OPT-T04，单一事实源；位定义见 ace.h ACE_DEVICE_CAP_*）。
+ * 保守可归入：仅置有架构文档保证的能力位。 */
+static inline uint64_t cuda_compute_caps(int major, int minor) {
+    uint64_t caps = 0;
+    if (major >= 7) caps |= ACE_DEVICE_CAP_MMA_F16;                 /* Volta+ Tensor Core */
+    if ((major == 8 && minor >= 9) || major >= 9) caps |= ACE_DEVICE_CAP_FP8; /* Ada / Hopper+ */
+    if (major >= 6 && minor >= 1) caps |= ACE_DEVICE_CAP_DP4A;      /* Pascal sm_61+ */
+    if (major >= 5) caps |= ACE_DEVICE_CAP_NATIVE_F16;              /* Maxwell+ */
+    return caps;
+}
+
 /* ============================================================================
  * Device management (cuda_device.c)
  * ============================================================================ */
