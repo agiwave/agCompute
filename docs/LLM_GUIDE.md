@@ -150,7 +150,7 @@ Behavior:
 - **Warp/subgroup primitives and Tensor Core**: portable wrappers are available for `k_wave_size`/`k_shuffle*`/`k_ballot`, `k_warp_reduce_*`, `atomic_*`, block-level reduce/scan, `k_dot4_i8`, mixed-precision conversions, etc.; WMMA/MMA (Tensor Core) and vector load/store still need follow-up work. If strata kernels depend on these advanced instructions, a cross-backend op table or backend-specific kernel entry will be needed.
 - **Vulkan**: built and verified in the current environment (`libvulkan-dev` + `libshaderc-dev`); `ACE_SHARED`/`BARRIER()` are supported.
 - **OpenCL FP16**: when the device lacks `cl_khr_fp16`, `ushort` emulation is used; performance and precision differ from native FP16.
-- **Async/streams**: `ace_stream_*` / `ace_event_*` / graph capture and `ace_kernel_invoke_async` / `ace_kernel_launch_async` are available; backends without a native async entry (such as CPU) degrade to synchronous launch.
+- **Async/streams**: `ace_stream_*` / `ace_event_*` / graph capture and `ace_kernel_invoke_async` / `ace_kernel_launch_async` are available; backends without a native async entry (such as CPU) degrade to synchronous launch. For decode/window pipelines, submit the whole batch with `*_async` on one stream and call `ace_stream_sync` once per batch (not per kernel); this is the device-independent way to cut the launch floor (see `docs/PERFORMANCE.md` §3.1).
 - **Large-tensor cross-device copy**: currently staged once through host memory; very large tensors need chunked/peer-copy support later.
 
 ## 6. Related Documentation

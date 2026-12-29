@@ -59,8 +59,8 @@ protocol in §6.
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 40 | 36.7% |
-| `PARTIAL` | 21 | 19.3% |
+| `IMPLEMENTED` | 41 | 37.6% |
+| `PARTIAL` | 20 | 18.3% |
 | `NOT IMPLEMENTED` | 20 | 18.3% |
 | `DEFERRED` | 2 | 1.8% |
 | `OUT OF SCOPE` | 25 | 22.9% |
@@ -73,7 +73,7 @@ protocol in §6.
 > Local Windows regression added `d37474e` (CUDA/OpenCL build + FP16 emulation consistency),
 > `24e0637` (Vulkan non-conformant D3D12 bridge ICD filtering), `8776862` (internal launch geometry
 > auto-tuning / OPT-O10 + partial OPT-B16), and `1f1de65` (OPT-M08 five-backend async copy);
-> `ctest` 23/23 on CPU / CUDA / OpenCL / Vulkan ×2.
+> `ctest` 23/23 on CPU / CUDA / OpenCL / Vulkan ×2; `test_pipeline` (OPT-B02) later added and passed 5/5 devices.
 
 ### 2.2 Distribution by layer
 
@@ -88,17 +88,17 @@ protocol in §6.
 | S | Runtime scheduling, residency & multi-device | 10 | 5 | 2 | 1 | 0 | 2 | 0 |
 | A | Calibration, profiling & A/B methodology | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
-| B | Backend infrastructure & runtime knobs | 17 | 8 | 5 | 3 | 1 | 0 | 0 |
-| **Total** | | **109** | **40** | **21** | **20** | **2** | **25** | **1** |
+| B | Backend infrastructure & runtime knobs | 17 | 9 | 4 | 3 | 1 | 0 | 0 |
+| **Total** | | **109** | **41** | **20** | **20** | **2** | **25** | **1** |
 
 ### 2.3 Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
 | Priority | Open items (`NOT IMPLEMENTED` + `PARTIAL` + `VALIDATION PENDING`) |
 |---|---:|
-| P0 | 17 |
+| P0 | 16 |
 | P1 | 20 |
 | P2 | 5 |
-| **Total open** | **42** |
+| **Total open** | **41** |
 
 ---
 
@@ -251,7 +251,7 @@ in groups C–A.
 | ID | Technique | Evidence / Source | AgCompute Counterpart | Status | Priority / Gap | Acceptance & Verification |
 |---|---|---|---|---|---|---|
 | OPT-B01 | CUDA Hopper/Blackwell async pipeline (TMA, WGMMA, UMMA, TMEM, `setmaxnreg`) | Vol I §4.1; Strata `dflash2.cu`, `dense_fp4_tc.cu` | NVRTC compiled source can use inline PTX, but no portable primitives; no sm_90+ machine locally | NOT IMPLEMENTED | P1 / G5/G8 | Provide M08/T02 mechanisms; validate when sm_90+/sm_100 hardware is available |
-| OPT-B02 | CUDA `cp.async` multi-stage SMEM pipeline + XOR swizzle | Strata `dense_q6k_cpasync.cuh` (325 `cp.async` hits) | Enabling primitives M05 (`k_swizzle_xor`/`k_lds_pad`) and M08 (`ACE_ASYNC_COPY*`) now implemented; no multi-stage double-buffer pipeline kernel/test yet | PARTIAL | P0 / G5/G7 | Add `test_pipeline` (2–3 stage SMEM pipeline using M08 + M05) and verify on sm_80+ hardware |
+| OPT-B02 | CUDA `cp.async` multi-stage SMEM pipeline + XOR swizzle | Strata `dense_q6k_cpasync.cuh` (325 `cp.async` hits) | M05 (`k_swizzle_xor`/`k_lds_pad`) + M08 (`ACE_ASYNC_COPY*`) enable a portable double-buffered 4-tile SMEM pipeline (`tests/test_pipeline.c`); sm_80+ `cp.async` instruction-level overlap still unmeasured on this sm_50 machine | IMPLEMENTED | P0 / G5/G7 | `test_pipeline` PASS on 5 local devices (FLOAT32/16/BF16 × sizes × unaligned offsets); sm_80+ hardware cp.async overlap measurement remains future work |
 | OPT-B03 | CUDA `HIP_FORCE_DEV_KERNARG`-equivalent kernel-arg optimization | Vol I §5.3, §5.4 | No kernarg pooling option (O07); CUDA sync uses `cuStreamSynchronize` (O08) | PARTIAL | P0 | O07 acceptance |
 | OPT-B04 | HIP wave64-aware codegen (`k_wave_size`, `k_lane_id`, shuffle trees) | Strata wave64 swizzle/reduce12; gfx906 correctness rule | `src/hip/hip_type_utils.c`: `k_wave_size()`=`warpSize`; `k_reduce_*` handles `_acegws >= 64` with an explicit 32-lane shuffle step; `k_lane_id()` returns `[0,32)` within the 32-lane subgroup, matching `__shfl_*` default width and the documented contract in `docs/API.md` | IMPLEMENTED | - / G2 | Intentional 32-lane subgroup contract (not a bug); cross-backend `test_portability.c`; HIP wave64 hardware validation pending locally |
 | OPT-B05 | HIP `hipFuncSetAttribute` dynamic shared memory opt-in | Strata 155 `cudaFuncSetAttribute` hits | Automatically invoked on CUDA/HIP for `shared_mem > 48 KB` | IMPLEMENTED | - / G3 | O01 acceptance for carveout extension |
@@ -298,7 +298,7 @@ items are excluded. Detailed acceptance criteria live in §3.
 - **G1 + G2**: OPT-C01, C03, C04, C07, Q05
 - **G3 + G4**: OPT-C09, O01, O02, O03, O04
 - **G7 + G10**: OPT-M05, M06, M07, Q03, Q04
-- **G5 + G6**: OPT-P01, B02
+- **G5 + G6**: OPT-P01
 - **Launch floor**: OPT-O06, O07, B03, B07
 
 ### P1 — Compute, numeric contracts and tuning
@@ -343,7 +343,7 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-30 | OPT-O10 (new) | `NOT IMPLEMENTED` → `IMPLEMENTED` | Internal `ace_device_auto_launch_1d` + cached `ace_kernel_needs_block`; `test_launch_geometry` + `bench_launch_geometry` A/B (CPU 1.41×, CUDA/OpenCL small gain) on CPU/CUDA/OpenCL/Vulkan | `8776862` |
 | 2026-12-30 | OPT-B16 | `NOT IMPLEMENTED` → `PARTIAL` | Auto block convergence `[32,64]` for CPU software-SIMT block kernels via OPT-O10; generic end-of-block barrier still present | `8776862` |
 | 2026-12-30 | OPT-M08 | `NOT IMPLEMENTED` → `IMPLEMENTED` | `ACE_ASYNC_COPY_BEGIN/COPY/COMMIT/WAIT` five-backend primitive; `test_async_copy` 12 cases PASS on CPU/CUDA/OpenCL/Vulkan ×2 (5 devices); sm_80+ `cp.async` and HIP code-level aligned only | `1f1de65` |
-| 2026-12-30 | OPT-B02 | `PARTIAL` (counterpart updated) | Enabling primitives M05 + M08 now present; multi-stage `test_pipeline` still outstanding | `1f1de65` |
+| 2026-12-30 | OPT-B02 | `PARTIAL` → `IMPLEMENTED` | Portable double-buffered 4-tile SMEM pipeline `tests/test_pipeline.c` built on M05 + M08; `Pipeline_Test` PASS on CPU/CUDA/OpenCL/Vulkan ×2 (5 devices); sm_80+ hardware overlap still unmeasured | `1f1de65`, `66ae1f6` |
 
 ---
 

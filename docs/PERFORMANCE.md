@@ -162,6 +162,9 @@ CUDA sm_50~75 / HIP / CPU / Vulkan documented work-group-distributed scalar copy
 OpenCL `async_work_group_copy` + `wait_group_events`. `test_async_copy` covers FLOAT32/FLOAT16/BFLOAT16
 × {64,65,129,193} × unaligned source offsets, passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices);
 the CUDA sm_80+ `cp.async` path and HIP path are code-level aligned only on this machine.
+`tests/test_pipeline.c` (OPT-B02) further exercises M08 in a portable 4-tile double-buffered
+global→shared pipeline (prefetch next tile while computing current tile), passing on all 5 devices;
+instruction-level `cp.async` overlap on sm_80+ hardware remains unmeasured locally.
 
 ---
 
@@ -214,4 +217,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 - `Profile_Test`: passing on CPU / CUDA / OpenCL / Vulkan (immediate host-side records, async launch record count and monotonically increasing sequence, zero callbacks when disabled).
 - Issues found and fixed during regression are described in §2.2 (`cl_mem` handle caching), §2.3 (3D NDRange), and §2.6 (CPU block-level reduction semantics).
 - Linux re-baseline (2026-12-30): full `ctest` 22/22 passing on CPU / CUDA / OpenCL / HIP / Vulkan (8 devices), including the new `Arch_Guards_Test` (8/8), `Perf_Primitives_Test` (24/24), `Cpu_Isa_Test` and `Cpu_Isa_Force_Base_Test` (3/3 each). `bench_launch_floor` results in §3.1.
-- Windows re-baseline (2026-12-30): full `ctest` **23/23** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test` and `Async_Copy_Test`; results in §3.2. HIP/ROCm and Metal are not testable on this machine.
+- Windows re-baseline (2026-12-30): full `ctest` **24/24** passing on CPU / CUDA / OpenCL / Vulkan ×2 (5 devices), adding `Launch_Geometry_Test`, `Async_Copy_Test` and `Pipeline_Test`; results in §3.2. HIP/ROCm and Metal are not testable on this machine.

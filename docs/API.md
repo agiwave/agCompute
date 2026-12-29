@@ -276,6 +276,11 @@ The runtime extension API (`ace_runtime.h`) follows one uniform contract across 
   Graph capture (`ace_graph_*`) is provided only on CUDA/HIP; other backends return `ACE_ERROR_NOT_SUPPORTED`.
 - **Async kernel invocation**: `ace_kernel_invoke_async` / `ace_kernel_launch_async` are available on all backends;
   backends without a native async entry (such as CPU) degrade to a synchronous launch, after which `ace_stream_sync` still succeeds.
+  **Recommended launch-floor pattern (device-agnostic)**: submit a batch of kernels asynchronously on one
+  stream and call `ace_stream_sync` once at the end of the batch, instead of synchronizing after every launch;
+  `bench_launch_floor` measured batch-32 async at 1.61 µs/call on CUDA and 1.69 µs/call on OpenCL, versus
+  5.75 / 6.04 µs/call for per-launch sync. CUDA/HIP graph replay only pays off at decode-window scale
+  (hundreds of nodes), not a 32-node batch.
 - **Buffer wrapping**: objects created by `ace_buffer_wrap_native` do not own the native memory, and
   `ace_buffer_free` only frees the wrapper itself; if a backend does not support native wrapping it returns
   `ACE_ERROR_NOT_SUPPORTED` rather than producing a corrupted buffer.
