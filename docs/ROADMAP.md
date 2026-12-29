@@ -25,7 +25,7 @@ Goal: let LLM inference projects (e.g. Qwen-series MoE models) develop with one 
 
 - **CPU complex primitives exposed as API**: `k_f16_to_f32/k_f32_to_f16/k_bf16_to_f32/k_f32_to_bf16`, `k_dot4_i8`, `k_fma`, and 13 CPU atomic primitives (`ace_cpu_atomic_*`) are all implemented in `src/core/engine_primitives.c` and exported with `ACE_API` via `ace_core`; `include/ace.h` keeps only declarations + one-line thin forwarding, removing `<intrin.h>` and `__atomic`/`Interlocked` platform branches.
 - **New mixed-precision and general primitives**: `k_fma`, `k_ldg`, `k_syncwarp`, `k_warp_reduce_sum/max/min`, and 16-bit half/bf16 bit-pattern conversions (allowing multiple dtypes in one kernel).
-- **Multi-function source support**: CUDA/HIP/OpenCL translators split helpers + entry function with `ace_split_functions`; helpers are compiled as `__device__ inline` / `inline` while the entry stays a kernel (Vulkan pending).
+- **Multi-function source support**: CUDA/HIP/OpenCL translators split helpers + entry function with `ace_split_functions`; helpers are compiled as `__device__ inline` / `inline` while the entry stays a kernel. The Vulkan translator also splits and translates helpers (`src/vulkan/vulkan_type_utils.c`); conformance tests for full `ACE_DEVICE_LIB` parity remain to be added.
 - **Qwen4-35B-A3B-style kernel suite and end-to-end inference benchmarks**: `include/ace_qwen4_kernels.h` (RMSNorm, RoPE, SwiGLU, Q8_PACKED GEMV, GQA+int8 KV attention, mixed-precision conversion, warp reduction, int8 quantization, residual add, KV offset append); `tests/test_qwen4_kernels.c` and `tests/bench_qwen4.c` cover FLOAT32/FLOAT16/BFLOAT16 × CPU/OpenCL, with end-to-end single decode layer compared token-by-token against host reference.
 - **CPU block-level scheduling optimization**: persistent OpenMP team replaces per-block fork/join; benchmarks select reduction block size per backend, CPU reaches thousands of tok/s.
 
@@ -68,7 +68,7 @@ Goal: let LLM inference projects (e.g. Qwen-series MoE models) develop with one 
 4. **Kernel-to-kernel calls and multi-function sources**
    - `ACE_KERNEL_MIXED` + dtype2 cache key (v1.2.5) and global device function library `ACE_DEVICE_LIB` (v1.2.6) are complete; next, consider semantic types `ace_half` / `ace_bf16`.
    - Device-side dynamic kernel launch is not portable across backends and is out of scope for now; public helper reuse is covered by `ACE_DEVICE_LIB`.
-   - Vulkan multi-function source splitting support.
+   - Vulkan multi-function source conformance tests (splitting is implemented; verify `ACE_DEVICE_LIB` parity).
 5. **Higher-performance kernel mechanisms**
    - Dynamic shared memory, Tensor Core / WMMA primitives.
    - Disk/AOT caching and autotune to further close the gap between custom kernels and hand-tuned libraries.
