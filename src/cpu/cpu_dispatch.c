@@ -30,6 +30,10 @@
 #define ACE_THREAD_LOCAL __thread
 #endif
 
+/* 自适应自旋预算：纯自旋足够快（4 线程约 0.34 us/次 vs 立即 yield 约 4.5 us/次），
+ * 超过预算后让出 CPU，避免在超订阅或外部负载下饿死同 team 的线程。 */
+#define ACE_CPU_BARRIER_SPIN_BUDGET 4096
+
 static ACE_THREAD_LOCAL int g_blocked_mode = 0;
 static ACE_THREAD_LOCAL cpu_block_barrier_t* g_tls_barrier = NULL;
 
@@ -61,8 +65,12 @@ void cpu_block_barrier_wait(cpu_block_barrier_t* b) {
         ace_cpu_atomic_add_i32(&b->generation, 1);
         return;
     }
+    int spins = 0;
     while (cpu_barrier_generation_load(b) == gen) {
-        cpu_barrier_yield();
+        if (++spins >= ACE_CPU_BARRIER_SPIN_BUDGET) {
+            cpu_barrier_yield();
+            spins = 0;
+        }
     }
 }
 
