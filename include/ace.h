@@ -585,12 +585,7 @@ ACE_API void ace_cpu_block_reduce(const void* val, void* work, int lid, int bsiz
                                   size_t elem_size, ace_cpu_combine_fn combine);
 ACE_API void ace_cpu_block_scan(const void* val, void* work, int lid, int bsize,
                                 size_t elem_size, ace_cpu_combine_fn combine);
-ACE_API float ace_cpu_f16_to_f32(unsigned short h);
-ACE_API unsigned short ace_cpu_f32_to_f16(float f);
-ACE_API float ace_cpu_bf16_to_f32(unsigned short h);
-ACE_API unsigned short ace_cpu_f32_to_bf16(float f);
 ACE_API int ace_cpu_dot4_i8(int a, int b, int c);
-ACE_API float ace_cpu_fma(float a, float b, float c);
 ACE_API void ace_cpu_threadfence(void);
 ACE_API unsigned long long ace_cpu_clock_ns(void);
 ACE_API void ace_cpu_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,
@@ -697,8 +692,8 @@ inline int k_vdot4_i8(unsigned int a0, unsigned int a1, unsigned int a2, unsigne
            ace_cpu_dot4_i8((int)a1, (int)b1,
            ace_cpu_dot4_i8((int)a2, (int)b2, ace_cpu_dot4_i8((int)a3, (int)b3, 0)))); }
 inline void k_f16x2_to_f32(unsigned int h2, float& a, float& b) {
-    a = ace_cpu_f16_to_f32((unsigned short)(h2 & 0xFFFFu));
-    b = ace_cpu_f16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
+    a = ace_detail_f16_to_f32((unsigned short)(h2 & 0xFFFFu));
+    b = ace_detail_f16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
 inline float k_f16x2_dot(unsigned int h2a, unsigned int h2b, float c) {
     float a0, a1, b0, b1;
     k_f16x2_to_f32(h2a, a0, a1);
@@ -708,13 +703,13 @@ inline void k_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,
                                const unsigned int* b, int ldb) {
     ace_cpu_mma_f16_16x32x16(d, a, lda, b, ldb); }
 inline void k_bf16x2_to_f32(unsigned int h2, float& a, float& b) {
-    a = ace_cpu_bf16_to_f32((unsigned short)(h2 & 0xFFFFu));
-    b = ace_cpu_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
+    a = ace_detail_bf16_to_f32((unsigned short)(h2 & 0xFFFFu));
+    b = ace_detail_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
 inline int k_dot4_i8(int a, int b, int c) { return ace_cpu_dot4_i8(a, b, c); }
-inline float k_f16_to_f32(unsigned short h) { return ace_cpu_f16_to_f32(h); }
-inline unsigned short k_f32_to_f16(float f) { return ace_cpu_f32_to_f16(f); }
-inline float k_bf16_to_f32(unsigned short h) { return ace_cpu_bf16_to_f32(h); }
-inline unsigned short k_f32_to_bf16(float f) { return ace_cpu_f32_to_bf16(f); }
+inline float k_f16_to_f32(unsigned short h) { return ace_detail_f16_to_f32(h); }
+inline unsigned short k_f32_to_f16(float f) { return ace_detail_f32_to_f16(f); }
+inline float k_bf16_to_f32(unsigned short h) { return ace_detail_bf16_to_f32(h); }
+inline unsigned short k_f32_to_bf16(float f) { return ace_detail_f32_to_bf16(f); }
 /* FP32 <-> u32 纯位重解释：保留 NaN payload / sNaN / ±0 / 次正规数，不做任何规范化。
  * 刻意以 C++20 std::bit_cast 内联实现而非走 engine_primitives.c + ACE_API：
  * 一是 std::bit_cast 无运行时开销、不引入 ace_core 链接依赖；
@@ -723,7 +718,7 @@ inline unsigned short k_f32_to_bf16(float f) { return ace_cpu_f32_to_bf16(f); }
 static_assert(sizeof(float) == sizeof(unsigned int), "k_f32_to_u32_bits requires 32-bit float/uint");
 inline unsigned int k_f32_to_u32_bits(float f) { return std::bit_cast<unsigned int>(f); }
 inline float k_u32_to_f32_bits(unsigned int u) { return std::bit_cast<float>(u); }
-inline float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); }
+inline float k_fma(float a, float b, float c) { return std::fma(a, b, c); }
 template<typename X> inline X k_ldg(const X* p, int i) { return p[i]; }
 /* OPT-M04/M05 CPU 静态路径：与 GPU JIT 前奏同名原语语义一致。
  * CPU 无缓存策略加载提示与预取指令，按文档退化为普通访问 / no-op；
@@ -872,8 +867,8 @@ extern "C" {
                ace_cpu_dot4_i8((int)a1, (int)b1, \
                ace_cpu_dot4_i8((int)a2, (int)b2, ace_cpu_dot4_i8((int)a3, (int)b3, 0)))); } \
     static void k_f16x2_to_f32(unsigned int h2, float& a, float& b) { \
-        a = ace_cpu_f16_to_f32((unsigned short)(h2 & 0xFFFFu)); \
-        b = ace_cpu_f16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); } \
+        a = ace_detail_f16_to_f32((unsigned short)(h2 & 0xFFFFu)); \
+        b = ace_detail_f16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); } \
     static float k_f16x2_dot(unsigned int h2a, unsigned int h2b, float c) { \
         float a0, a1, b0, b1; \
         k_f16x2_to_f32(h2a, a0, a1); \
@@ -883,20 +878,20 @@ extern "C" {
                                    const unsigned int* b, int ldb) { \
         ace_cpu_mma_f16_16x32x16(d, a, lda, b, ldb); } \
     static void k_bf16x2_to_f32(unsigned int h2, float& a, float& b) { \
-        a = ace_cpu_bf16_to_f32((unsigned short)(h2 & 0xFFFFu)); \
-        b = ace_cpu_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); } \
-    /* ---- int8x4 点积累加 / 混合精度转换（后端 API 薄转发，实现见 engine_primitives.c） ---- \
+        a = ace_detail_bf16_to_f32((unsigned short)(h2 & 0xFFFFu)); \
+        b = ace_detail_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); } \
+    /* ---- int8x4 点积累加 / 混合精度转换（转换内联，点积经 ISA 分派表） ---- \
      * 与 GPU 后端 JIT 注入的同名原语语义一致；16 位以 unsigned short 位模式存取。 */ \
     static int k_dot4_i8(int a, int b, int c) { return ace_cpu_dot4_i8(a, b, c); } \
-    static float k_f16_to_f32(unsigned short h) { return ace_cpu_f16_to_f32(h); } \
-    static unsigned short k_f32_to_f16(float f) { return ace_cpu_f32_to_f16(f); } \
-    static float k_bf16_to_f32(unsigned short h) { return ace_cpu_bf16_to_f32(h); } \
-    static unsigned short k_f32_to_bf16(float f) { return ace_cpu_f32_to_bf16(f); } \
+    static float k_f16_to_f32(unsigned short h) { return ace_detail_f16_to_f32(h); } \
+    static unsigned short k_f32_to_f16(float f) { return ace_detail_f32_to_f16(f); } \
+    static float k_bf16_to_f32(unsigned short h) { return ace_detail_bf16_to_f32(h); } \
+    static unsigned short k_f32_to_bf16(float f) { return ace_detail_f32_to_bf16(f); } \
     /* FP32 <-> u32 位重解释：薄转发至头文件内联实现（避免重复实现与 ace_core 链接依赖） */ \
     static unsigned int k_f32_to_u32_bits(float f) { return ace::cpu::k_f32_to_u32_bits(f); } \
     static float k_u32_to_f32_bits(unsigned int u) { return ace::cpu::k_u32_to_f32_bits(u); } \
     /* ---- 融合乘加 / 只读缓存加载 / warp 级归约 / warp 同步 ---- */ \
-    static float k_fma(float a, float b, float c) { return ace_cpu_fma(a, b, c); } \
+    static float k_fma(float a, float b, float c) { return std::fma(a, b, c); } \
     template<typename X> static X k_ldg(const X* p, int i) { return p[i]; } \
     /* ---- OPT-M04/M05：非临时加载/预取（CPU 无对应指令，文档化退化）
      * 与 bank 冲突消解索引助手（纯算术，与 GPU JIT 前奏逐位一致） ---- \
@@ -1390,13 +1385,9 @@ ACE_API ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
 /* ----------------------------------------------------------------------------
  * CPU 复杂原语（由 ace_core 后端内置实现，头文件仅薄转发）
  * 与 GPU 后端 JIT 注入的同名 k_* 原语语义一致，保证一份源码五端统一。
+ * 16 位浮点转换 / FMA 已改为头文件内联（ace_detail_* / std::fma），不再导出。
  * ---------------------------------------------------------------------------- */
-ACE_API float ace_cpu_f16_to_f32(unsigned short h);
-ACE_API unsigned short ace_cpu_f32_to_f16(float f);
-ACE_API float ace_cpu_bf16_to_f32(unsigned short h);
-ACE_API unsigned short ace_cpu_f32_to_bf16(float f);
 ACE_API int ace_cpu_dot4_i8(int a, int b, int c);
-ACE_API float ace_cpu_fma(float a, float b, float c);
 ACE_API void ace_cpu_threadfence(void);
 ACE_API unsigned long long ace_cpu_clock_ns(void);
 ACE_API void ace_cpu_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,

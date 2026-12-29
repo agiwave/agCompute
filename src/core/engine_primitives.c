@@ -175,56 +175,30 @@
 int ace_cpu_atomic_inc_i32(int* p) { return ace_cpu_atomic_add_i32(p, 1); }
 int ace_cpu_atomic_dec_i32(int* p) { return ace_cpu_atomic_add_i32(p, -1); }
 
-/* ---------- FP16 (IEEE 754 binary16, little-endian 位模式) <-> FP32 ---------- */
-
-/* 算法实现收敛到 include/ace.h 的 static inline（ace_detail_*），与 CPU 内核
- * 内联转换共用单一事实源；此处仅保留导出符号的薄转发。 */
-float ace_cpu_f16_to_f32(unsigned short h) {
-    return ace_detail_f16_to_f32((uint16_t)h);
-}
-
-unsigned short ace_cpu_f32_to_f16(float f) {
-    return (unsigned short)ace_detail_f32_to_f16(f);
-}
-
-/* ---------- BF16 (截断高位, round-to-nearest-even) <-> FP32 ---------- */
-
-float ace_cpu_bf16_to_f32(unsigned short h) {
-    return ace_detail_bf16_to_f32((uint16_t)h);
-}
-
-unsigned short ace_cpu_f32_to_bf16(float f) {
-    return (unsigned short)ace_detail_f32_to_bf16(f);
-}
-
 /* ---------- 主机侧 16 位浮点转换公共 API（导出符号，语义同设备侧原语） ---------- */
 
 ace_float16_t ace_float_to_float16(float f) {
-    return (ace_float16_t)ace_cpu_f32_to_f16(f);
+    return (ace_float16_t)ace_detail_f32_to_f16(f);
 }
 
 float ace_float16_to_float(ace_float16_t h) {
-    return ace_cpu_f16_to_f32((unsigned short)h);
+    return ace_detail_f16_to_f32((uint16_t)h);
 }
 
 ace_bfloat16_t ace_float_to_bfloat16(float f) {
-    return (ace_bfloat16_t)ace_cpu_f32_to_bf16(f);
+    return (ace_bfloat16_t)ace_detail_f32_to_bf16(f);
 }
 
 float ace_bfloat16_to_float(ace_bfloat16_t h) {
-    return ace_cpu_bf16_to_f32((unsigned short)h);
+    return ace_detail_bf16_to_f32((uint16_t)h);
 }
 
-/* ---------- int8x4 点积累加 / 融合乘加 ---------- */
+/* ---------- int8x4 点积累加 ---------- */
 
 /* OPT-T09：经 ISA 分派表调用——AVX2 可用时走 AVX2 特化实现，
  * 否则走可移植标量基线。两条路径整型语义逐位一致，调用者无感。 */
 int ace_cpu_dot4_i8(int a, int b, int c) {
     return ace_cpu_isa_fns()->dot4_i8(a, b, c);
-}
-
-float ace_cpu_fma(float a, float b, float c) {
-    return fmaf(a, b, c);
 }
 
 /* 内存写可见性屏障：与 GPU 后端 JIT 注入的 k_threadfence /
@@ -275,14 +249,14 @@ void ace_cpu_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,
             const unsigned int av0 = ar0[p], av1 = ar1[p];
             const unsigned int bv0 = bc0[p], bv1 = bc1[p];
             float a00, a01, a10, a11, b00, b01, b10, b11;
-            a00 = ace_cpu_f16_to_f32((unsigned short)(av0 & 0xFFFFu));
-            a01 = ace_cpu_f16_to_f32((unsigned short)(av0 >> 16));
-            a10 = ace_cpu_f16_to_f32((unsigned short)(av1 & 0xFFFFu));
-            a11 = ace_cpu_f16_to_f32((unsigned short)(av1 >> 16));
-            b00 = ace_cpu_f16_to_f32((unsigned short)(bv0 & 0xFFFFu));
-            b01 = ace_cpu_f16_to_f32((unsigned short)(bv0 >> 16));
-            b10 = ace_cpu_f16_to_f32((unsigned short)(bv1 & 0xFFFFu));
-            b11 = ace_cpu_f16_to_f32((unsigned short)(bv1 >> 16));
+            a00 = ace_detail_f16_to_f32((unsigned short)(av0 & 0xFFFFu));
+            a01 = ace_detail_f16_to_f32((unsigned short)(av0 >> 16));
+            a10 = ace_detail_f16_to_f32((unsigned short)(av1 & 0xFFFFu));
+            a11 = ace_detail_f16_to_f32((unsigned short)(av1 >> 16));
+            b00 = ace_detail_f16_to_f32((unsigned short)(bv0 & 0xFFFFu));
+            b01 = ace_detail_f16_to_f32((unsigned short)(bv0 >> 16));
+            b10 = ace_detail_f16_to_f32((unsigned short)(bv1 & 0xFFFFu));
+            b11 = ace_detail_f16_to_f32((unsigned short)(bv1 >> 16));
             d0 = (d0 + a00 * b00) + a01 * b01;
             d1 = (d1 + a00 * b10) + a01 * b11;
             d2 = (d2 + a10 * b00) + a11 * b01;

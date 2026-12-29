@@ -293,8 +293,15 @@ operators used by CPU kernels both call them. Previously every element of an FP1
 crossed the shared-library boundary (`ace_core`) for each conversion. Bit semantics are unchanged
 (same code, RNE rounding, subnormals, NaN quieting). M1 full `ctest`: **25/25**, wall time
 149.0 → **117.5 s**; `Qwen4_Kernel_Test` 48.5 → **29.2 s**, `Data_Type_Test` 6.9 → 5.8 s,
-`Mixed_Dtype_Test` 6.9 → 6.0 s. Native FP16/BF16 arithmetic and explicit SIMD loop vectorization
-remain future work.
+`Mixed_Dtype_Test` 6.9 → 6.0 s.
+
+The same simplification was then applied to CPU `k_fma` (`std::fma`) and all `k_f16_to_f32` /
+`k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` / packed half/bf16 helpers; the now-unused
+`ace_cpu_fma` and `ace_cpu_f16_to_f32` / `ace_cpu_f32_to_f16` / `ace_cpu_bf16_to_f32` /
+`ace_cpu_f32_to_bf16` exported symbols were removed (public host-side `ace_float*_to_*` API is
+kept and delegates to the same inline helpers). M1 `bench_backends CPU` `fma_peak_est`
+3.89 → **5.32 GFLOPS**, `vec_add` 7.50 → **8.13 GB/s**; full `ctest` **25/25**. Native
+FP16/BF16 arithmetic and explicit SIMD loop vectorization remain future work.
 
 ### 3.9 Vulkan Device-Local Memory with Transparent Staging (OPT-M13, M1)
 
