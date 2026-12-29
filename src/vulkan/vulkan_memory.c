@@ -173,10 +173,53 @@ static void vk_stage_release(vk_device_t* d, VkBuffer buf, VkDeviceMemory mem,
     }
 }
 
-/* 分配一次性命令缓冲并开始记录 */
-static ace_error_t vk_cmd_begin(vk_device_t* d, VkCommandPool* pool, VkCommandBuffer* cmd) {
+/* 同步传输命令缓冲：优先复用设备级缓存（原子忙标志，忙时退化为一次性池）。 */
+static ace_error_t vk_cmd_begin(vk_device_t* d, VkCommandPool* pool,
+                                VkCommandBuffer* cmd, int* pooled) {
     *pool = VK_NULL_HANDLE;
     *cmd = VK_NULL_HANDLE;
+    *pooled = 0;
+    VkCommandBufferBeginInfo bi = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+    };
+    if (vk_atomic_try_lock(&d->cmd_busy)) {
+        if (!d->mem_cmd_pool) {
+            VkCommandPoolCreateInfo pi = {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                .queueFamilyIndex = d->queue_family,
+                .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT |
+                         VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+            };
+            if (vkCreateCommandPool(d->device, &pi, NULL, &d->mem_cmd_pool) != VK_SUCCESS) {
+                vk_atomic_unlock(&d->cmd_busy);
+                return ACE_ERROR_DEVICE;
+            }
+            VkCommandBufferAllocateInfo ai = {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                .commandPool = d->mem_cmd_pool,
+                .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                .commandBufferCount = 1
+            };
+            if (vkAllocateCommandBuffers(d->device, &ai, &d->mem_cmd) != VK_SUCCESS) {
+                vkDestroyCommandPool(d->device, d->mem_cmd_pool, NULL);
+                d->mem_cmd_pool = VK_NULL_HANDLE;
+                d->mem_cmd = VK_NULL_HANDLE;
+                vk_atomic_unlock(&d->cmd_busy);
+                return ACE_ERROR_DEVICE;
+            }
+        }
+        if (vkResetCommandBuffer(d->mem_cmd, 0) == VK_SUCCESS &&
+            vkBeginCommandBuffer(d->mem_cmd, &bi) == VK_SUCCESS) {
+            *pool = d->mem_cmd_pool;
+            *cmd = d->mem_cmd;
+            *pooled = 1;
+            return ACE_OK;
+        }
+        vk_atomic_unlock(&d->cmd_busy);
+        return ACE_ERROR_LAUNCH;
+    }
+
     VkCommandPoolCreateInfo pi = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .queueFamilyIndex = d->queue_family,
@@ -195,10 +238,6 @@ static ace_error_t vk_cmd_begin(vk_device_t* d, VkCommandPool* pool, VkCommandBu
         *pool = VK_NULL_HANDLE;
         return ACE_ERROR_DEVICE;
     }
-    VkCommandBufferBeginInfo bi = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
-    };
     if (vkBeginCommandBuffer(*cmd, &bi) != VK_SUCCESS) {
         vkFreeCommandBuffers(d->device, *pool, 1, cmd);
         vkDestroyCommandPool(d->device, *pool, NULL);
@@ -210,7 +249,7 @@ static ace_error_t vk_cmd_begin(vk_device_t* d, VkCommandPool* pool, VkCommandBu
 }
 
 static ace_error_t vk_cmd_end_submit(vk_device_t* d, VkCommandPool pool,
-                                     VkCommandBuffer cmd) {
+                                     VkCommandBuffer cmd, int pooled) {
     ace_error_t err = ACE_OK;
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
         err = ACE_ERROR_LAUNCH;
@@ -224,8 +263,12 @@ static ace_error_t vk_cmd_end_submit(vk_device_t* d, VkCommandPool pool,
         if (r == VK_SUCCESS) r = vkQueueWaitIdle(d->queue);
         if (r != VK_SUCCESS) err = ACE_ERROR_LAUNCH;
     }
-    vkFreeCommandBuffers(d->device, pool, 1, &cmd);
-    vkDestroyCommandPool(d->device, pool, NULL);
+    if (pooled) {
+        vk_atomic_unlock(&d->cmd_busy);
+    } else {
+        vkFreeCommandBuffers(d->device, pool, 1, &cmd);
+        vkDestroyCommandPool(d->device, pool, NULL);
+    }
     return err;
 }
 
@@ -234,20 +277,22 @@ static ace_error_t vk_copy_regions_sync(vk_device_t* d, VkBuffer src, VkBuffer d
     if (count == 0) return ACE_OK;
     VkCommandPool pool;
     VkCommandBuffer cmd;
-    ace_error_t err = vk_cmd_begin(d, &pool, &cmd);
+    int pooled = 0;
+    ace_error_t err = vk_cmd_begin(d, &pool, &cmd, &pooled);
     if (err != ACE_OK) return err;
     vkCmdCopyBuffer(cmd, src, dst, count, regions);
-    return vk_cmd_end_submit(d, pool, cmd);
+    return vk_cmd_end_submit(d, pool, cmd, pooled);
 }
 
 static ace_error_t vk_fill_sync(vk_device_t* d, VkBuffer dst, size_t offset, size_t size,
                                 uint32_t pattern) {
     VkCommandPool pool;
     VkCommandBuffer cmd;
-    ace_error_t err = vk_cmd_begin(d, &pool, &cmd);
+    int pooled = 0;
+    ace_error_t err = vk_cmd_begin(d, &pool, &cmd, &pooled);
     if (err != ACE_OK) return err;
     vkCmdFillBuffer(cmd, dst, (VkDeviceSize)offset, (VkDeviceSize)size, pattern);
-    return vk_cmd_end_submit(d, pool, cmd);
+    return vk_cmd_end_submit(d, pool, cmd, pooled);
 }
 
 /* 主机缓冲 -> 设备缓冲（支持偏移） */

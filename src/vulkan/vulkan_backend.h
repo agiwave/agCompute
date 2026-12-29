@@ -54,6 +54,10 @@ typedef struct {
     void* stage_map;
     size_t stage_cap;
     volatile int stage_busy;
+    /* Reusable one-shot command buffer for synchronous staging copies. */
+    VkCommandPool mem_cmd_pool;
+    VkCommandBuffer mem_cmd;
+    volatile int cmd_busy;
 } vk_device_t;
 
 /* Unified device-buffer representation.

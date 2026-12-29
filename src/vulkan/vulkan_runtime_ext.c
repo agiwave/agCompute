@@ -442,69 +442,15 @@ static ace_error_t vk_read_async(void* dev, void* dst, const void* src,
     return ACE_OK;
 }
 
-/* D2D copy: transient command buffer + vkCmdCopyBuffer, submitted without a
- * fence. The compute queue executes in order, so a later dispatch on the
- * default queue sees the copy. */
+/* D2D async copy: delegate to vk_mem_copy (reusable pooled command buffer for
+ * device-local buffers; direct memcpy when both sides are cached/mapped). The
+ * existing implementation waits for queue completion before returning, so this
+ * preserves the same completion semantics while removing duplicated pooling. */
 static ace_error_t vk_copy_async(void* dev, void* dst, const void* src,
                                  size_t dst_offset, size_t src_offset,
                                  size_t size, void* stream) {
-    (void)dev; (void)stream;
-    vk_buffer_t* dbuf = (vk_buffer_t*)dst;
-    vk_buffer_t* sbuf = (vk_buffer_t*)src;
-    if (!dbuf || !dbuf->dev || !sbuf || !sbuf->dev) return ACE_ERROR_DEVICE;
-    if (dbuf->dev != sbuf->dev) return ACE_ERROR_NOT_SUPPORTED;
-
-    vk_device_t* vdev = dbuf->dev;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkCommandPoolCreateInfo pi = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .queueFamilyIndex = vdev->queue_family,
-        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT
-    };
-    if (vkCreateCommandPool(vdev->device, &pi, NULL, &pool) != VK_SUCCESS)
-        return ACE_ERROR_DEVICE;
-    VkCommandBufferAllocateInfo ai = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = pool,
-        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = 1
-    };
-    if (vkAllocateCommandBuffers(vdev->device, &ai, &cmd) != VK_SUCCESS) {
-        vkDestroyCommandPool(vdev->device, pool, NULL);
-        return ACE_ERROR_DEVICE;
-    }
-    VkCommandBufferBeginInfo bi = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
-    };
-    if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
-        vkFreeCommandBuffers(vdev->device, pool, 1, &cmd);
-        vkDestroyCommandPool(vdev->device, pool, NULL);
-        return ACE_ERROR_LAUNCH;
-    }
-    VkBufferCopy region = {
-        .srcOffset = src_offset,
-        .dstOffset = dst_offset,
-        .size = size
-    };
-    vkCmdCopyBuffer(cmd, sbuf->buffer, dbuf->buffer, 1, &region);
-    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
-        vkFreeCommandBuffers(vdev->device, pool, 1, &cmd);
-        vkDestroyCommandPool(vdev->device, pool, NULL);
-        return ACE_ERROR_LAUNCH;
-    }
-    VkSubmitInfo si = {
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .commandBufferCount = 1,
-        .pCommandBuffers = &cmd
-    };
-    VkResult r = vkQueueSubmit(vk_default_queue(vdev), 1, &si, VK_NULL_HANDLE);
-    /* 提交后立即等待队列完成：本实现不使用流跟踪，必须保证后续主机读取可见 */
-    if (r == VK_SUCCESS) r = vkQueueWaitIdle(vk_default_queue(vdev));
-    vkFreeCommandBuffers(vdev->device, pool, 1, &cmd);
-    vkDestroyCommandPool(vdev->device, pool, NULL);
-    return (r == VK_SUCCESS) ? ACE_OK : ACE_ERROR_LAUNCH;
+    (void)stream;
+    return vk_mem_copy(dev, dst, src, dst_offset, src_offset, size);
 }
 
 /* ============================================================================

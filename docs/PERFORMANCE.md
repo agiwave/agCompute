@@ -312,8 +312,9 @@ Internal to the Vulkan backend; no API or kernel-source change. `vk_mem_alloc` n
 memory, and host transfers go through a reusable per-device staging buffer + `vkCmdCopyBuffer`
 (`vkCmdFillBuffer` for 4-byte-aligned memsets). CPU reads of write-combined mapped memory are
 also routed through the cached staging path, and same-device D2D copies use `vkCmdCopyBuffer`
-directly. The device-level staging buffer is guarded by an atomic busy flag (one-shot allocation
-fallback when busy) and released with the device.
+directly. The device-level staging buffer and one-shot command buffer are guarded by atomic busy
+flags (one-shot fallback when busy) and released with the device; `vk_copy_async` now delegates to
+the same `vk_mem_copy` path instead of maintaining a duplicated transient command pool.
 
 M1 `bench_backends VULKAN` (GTX 1050 Ti, discrete):
 
@@ -328,7 +329,7 @@ M1 `bench_backends VULKAN` (GTX 1050 Ti, discrete):
 
 Intel UHD 630 (integrated, already on mapped device-local memory): `vec_add` 16.46 → 17.20 GB/s,
 `gemm_fp32` 46.31 → 51.25 GFLOPS, `h2d/d2h` 9.72/9.24 GB/s, no regression. Full `ctest`
-**25/25** passing on 5 devices (CPU / CUDA / OpenCL / Vulkan ×2), wall time ~129 s (Vulkan
+**25/25** passing on 5 devices (CPU / CUDA / OpenCL / Vulkan ×2), wall time ~125 s (Vulkan
 small transfers in tests now pay per-call staging submit/wait overhead; benchmark kernels and
 D2D/host bandwidth on discrete Vulkan improved substantially).
 

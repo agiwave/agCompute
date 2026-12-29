@@ -355,6 +355,7 @@ void vk_device_release(void* dev) {
             vkFreeMemory(d->dev->device, d->dev->stage_mem, NULL);
         }
         if (d->dev->stage_buf) vkDestroyBuffer(d->dev->device, d->dev->stage_buf, NULL);
+        if (d->dev->mem_cmd_pool) vkDestroyCommandPool(d->dev->device, d->dev->mem_cmd_pool, NULL);
         if (d->dev->stream_pool) vkDestroyCommandPool(d->dev->device, d->dev->stream_pool, NULL);
         vkDestroyCommandPool(d->dev->device, d->dev->cmd_pool, NULL);
         vkDestroyDevice(d->dev->device, NULL);
