@@ -326,6 +326,23 @@ static inline uint16_t ace_detail_f32_to_bf16(float f) {
     return (uint16_t)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
 }
 
+/* 打包 int8 点积的所有格语义（C/C++ 通用，供 CPU 内核原语内联使用）。
+ * 以 unsigned 中间量累加并末尾重解释为 int：与 GPU dp4a 的 32 位回绕一致，
+ * 且与 engine_cpu_isa.c 的 dot4_i8_portable 逐位相同。CPU 内核逐元素调用
+ * 不再跨越 ace_core DLL 边界；导出 API ace_cpu_dot4_i8 仍保留供 ISA 分派验证。 */
+static inline int ace_detail_dot4_i8(int a, int b, int c) {
+    unsigned int s = (unsigned int)c;
+    s += (unsigned int)(int)(signed char)(a & 255) *
+         (unsigned int)(int)(signed char)(b & 255);
+    s += (unsigned int)(int)(signed char)((a >> 8) & 255) *
+         (unsigned int)(int)(signed char)((b >> 8) & 255);
+    s += (unsigned int)(int)(signed char)((a >> 16) & 255) *
+         (unsigned int)(int)(signed char)((b >> 16) & 255);
+    s += (unsigned int)(int)(signed char)((a >> 24) & 255) *
+         (unsigned int)(int)(signed char)((b >> 24) & 255);
+    return (int)s;
+}
+
 /* ============================================================================
  * 设备属性
  * ============================================================================ */
@@ -688,9 +705,9 @@ template<typename X> inline void k_vstore4u_a(X* p, int i, unsigned int a, unsig
     k_vstore4u(p, i, a, b, c, d); }
 inline int k_vdot4_i8(unsigned int a0, unsigned int a1, unsigned int a2, unsigned int a3,
                       unsigned int b0, unsigned int b1, unsigned int b2, unsigned int b3) {
-    return ace_cpu_dot4_i8((int)a0, (int)b0,
-           ace_cpu_dot4_i8((int)a1, (int)b1,
-           ace_cpu_dot4_i8((int)a2, (int)b2, ace_cpu_dot4_i8((int)a3, (int)b3, 0)))); }
+    return ace_detail_dot4_i8((int)a0, (int)b0,
+           ace_detail_dot4_i8((int)a1, (int)b1,
+           ace_detail_dot4_i8((int)a2, (int)b2, ace_detail_dot4_i8((int)a3, (int)b3, 0)))); }
 inline void k_f16x2_to_f32(unsigned int h2, float& a, float& b) {
     a = ace_detail_f16_to_f32((unsigned short)(h2 & 0xFFFFu));
     b = ace_detail_f16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
@@ -705,7 +722,7 @@ inline void k_mma_f16_16x32x16(float* d, const unsigned int* a, int lda,
 inline void k_bf16x2_to_f32(unsigned int h2, float& a, float& b) {
     a = ace_detail_bf16_to_f32((unsigned short)(h2 & 0xFFFFu));
     b = ace_detail_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); }
-inline int k_dot4_i8(int a, int b, int c) { return ace_cpu_dot4_i8(a, b, c); }
+inline int k_dot4_i8(int a, int b, int c) { return ace_detail_dot4_i8(a, b, c); }
 inline float k_f16_to_f32(unsigned short h) { return ace_detail_f16_to_f32(h); }
 inline unsigned short k_f32_to_f16(float f) { return ace_detail_f32_to_f16(f); }
 inline float k_bf16_to_f32(unsigned short h) { return ace_detail_bf16_to_f32(h); }
@@ -863,9 +880,9 @@ extern "C" {
         k_vstore4u(p, i, a, b, c, d); } \
     static int k_vdot4_i8(unsigned int a0, unsigned int a1, unsigned int a2, unsigned int a3, \
                           unsigned int b0, unsigned int b1, unsigned int b2, unsigned int b3) { \
-        return ace_cpu_dot4_i8((int)a0, (int)b0, \
-               ace_cpu_dot4_i8((int)a1, (int)b1, \
-               ace_cpu_dot4_i8((int)a2, (int)b2, ace_cpu_dot4_i8((int)a3, (int)b3, 0)))); } \
+        return ace_detail_dot4_i8((int)a0, (int)b0, \
+               ace_detail_dot4_i8((int)a1, (int)b1, \
+               ace_detail_dot4_i8((int)a2, (int)b2, ace_detail_dot4_i8((int)a3, (int)b3, 0)))); } \
     static void k_f16x2_to_f32(unsigned int h2, float& a, float& b) { \
         a = ace_detail_f16_to_f32((unsigned short)(h2 & 0xFFFFu)); \
         b = ace_detail_f16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); } \
@@ -880,9 +897,9 @@ extern "C" {
     static void k_bf16x2_to_f32(unsigned int h2, float& a, float& b) { \
         a = ace_detail_bf16_to_f32((unsigned short)(h2 & 0xFFFFu)); \
         b = ace_detail_bf16_to_f32((unsigned short)((h2 >> 16) & 0xFFFFu)); } \
-    /* ---- int8x4 点积累加 / 混合精度转换（转换内联，点积经 ISA 分派表） ---- \
+    /* ---- int8x4 点积累加 / 混合精度转换（均为头文件内联，无跨 DLL 调用） ---- \
      * 与 GPU 后端 JIT 注入的同名原语语义一致；16 位以 unsigned short 位模式存取。 */ \
-    static int k_dot4_i8(int a, int b, int c) { return ace_cpu_dot4_i8(a, b, c); } \
+    static int k_dot4_i8(int a, int b, int c) { return ace_detail_dot4_i8(a, b, c); } \
     static float k_f16_to_f32(unsigned short h) { return ace_detail_f16_to_f32(h); } \
     static unsigned short k_f32_to_f16(float f) { return ace_detail_f32_to_f16(f); } \
     static float k_bf16_to_f32(unsigned short h) { return ace_detail_bf16_to_f32(h); } \

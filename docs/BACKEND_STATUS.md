@@ -32,7 +32,7 @@
 |-----------|------|-----|--------|--------|-----|
 | `k_wave_size` / `k_shuffle*` / `k_ballot` | Native warp | Native wavefront | Native with subgroups, otherwise single-lane fallback | Native subgroup (measured 32/64/8) | Single lane |
 | `k_reduce_sum/max/min`, `k_prefix_scan` | Shuffle fast path (`wave>=32` and divisible) | Same as CUDA | Native subgroup fast path; tree fallback | Tree | Tree |
-| `k_dot4_i8(a,b,c)` | `__dp4a` (sm_61+), scalar on older architectures | `sdot4` on selected gfx architectures, scalar otherwise | Scalar expansion | GLSL scalar expansion | Scalar (`ace_core` API) |
+| `k_dot4_i8(a,b,c)` / `k_vdot4_i8(...)` | `__dp4a` (sm_61+), scalar on older architectures | `sdot4` on selected gfx architectures, scalar otherwise | Scalar expansion | GLSL scalar expansion | Header-inline bit-exact dot4 (`ace_detail_dot4_i8`, no cross-DLL call) |
 | `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` bit conversion | Same as CUDA | `ushort`/`as_float`/`as_uint` | GLSL bit operations | Header-inline bit conversion (`ace_detail_*`, shared with exported API) |
 | `k_f32_to_u32_bits` / `k_u32_to_f32_bits` | `__float_as_uint` / `__uint_as_float` | Same as CUDA | `as_uint` / `as_float` | `floatBitsToUint` / `uintBitsToFloat` | Header inline (`std::bit_cast`) |
 | `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | `std::fma` (header inline) / direct load / no-op |
@@ -206,11 +206,13 @@ Each backend contains:
   without a native `kernel_launch_async`, the core layer degrades to a synchronous launch, so `ace_kernel_invoke_async` still works;
   graph capture (`ace_graph_*`) returns `ACE_ERROR_NOT_SUPPORTED`
 - **ISA-tiered dispatch (OPT-T09)**: `src/core/engine_cpu_isa.c` probes CPU ISA capabilities
-  (SSE2/AVX/AVX2/AVX512F/VNNI/NEON) once at runtime (`ace_cpu_isa_caps()`), dispatches primitive
-  implementations through a function table (`ace_cpu_isa_fns()`), and reports the cross-backend
-  `ACE_DEVICE_CAP_VNNI` capability bit from the same source. `ACE_FORCE_CPU_ISA`
+  (SSE2/AVX/AVX2/AVX512F/VNNI/NEON) once at runtime (`ace_cpu_isa_caps()`), keeps a primitive
+  dispatch table (`ace_cpu_isa_fns()`) and reports the cross-backend `ACE_DEVICE_CAP_VNNI`
+  capability bit from the same source. `ACE_FORCE_CPU_ISA`
   (`base`/`avx`/`avx2`/`avx512`/`vnni`/`all`) deterministically downgrades (never fabricates)
-  for regression testing; covered by `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`.
+  for regression testing; covered by `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`. Kernel hot-path
+  `k_dot4_i8` / `k_vdot4_i8` use header-inline `ace_detail_dot4_i8` instead of cross-DLL dispatch;
+  the single-call AVX2 `dot4_i8` variant was removed after A/B measured a 1.39× regression.
 
 ## Test Status and Verification
 

@@ -367,14 +367,34 @@ or backends:
 | `buffer_pool` | `ACE_BUFFER_POOL=0` | `ACE_BUFFER_POOL=1` | 1.1807 / 1.1362 ms | 1.039× | PASS (bit-identical) |
 | `cpu_isa` | `ACE_FORCE_CPU_ISA=base` | `ACE_FORCE_CPU_ISA=all` | 0.5766 / 0.8002 ms | 0.721× | PASS (bit-identical) |
 
-**Negative result logged**: on M1 (i5-8300H, 65536 consecutive single-value `ace_cpu_dot4_i8`
-calls), the AVX2 single-call dispatch is ~1.39× slower than the portable scalar path
-(0.8002 vs 0.5766 ms) while remaining bit-identical. The AVX2 implementation expands four SIMD
-lanes for one scalar call, so its setup cost dominates when calls are not amortized by the 4-lane
-`k_vdot4_i8` path. Left as-is (correctness intact); a future optimization should dispatch AVX2
-only for multi-lane packed inputs or use a cheaper scalar path for single scalar calls.
-The `buffer_pool` 1.039× result is within run-to-run noise; it is reported as inconclusive, not
-as a proven gain.
+**Negative result logged (and resolved in §3.12)**: on M1 (i5-8300H, 65536 consecutive
+single-value `ace_cpu_dot4_i8` calls), the AVX2 single-call dispatch was ~1.39× slower than the
+portable scalar path (0.8002 vs 0.5766 ms) while remaining bit-identical: its four-lane SIMD
+expansion does not amortize over one scalar call. The A/B harness also showed that the real kernel
+hot path (`k_dot4_i8` / `k_vdot4_i8`) paid 4 cross-DLL calls per packed dot product. §3.12 fixes
+both. The `buffer_pool` 1.039× result is within run-to-run noise; it is reported as inconclusive,
+not as a proven gain.
+
+### 3.12 Inline CPU Dot4 / Packed Dot4 Primitives (OPT-T10 continuation)
+
+`ace_detail_dot4_i8` (`include/ace.h`, `static inline`, C/C++ common) now provides the single
+bit-exact definition of the unsigned-wrap int8×4 dot product (identical to GPU `dp4a` wrap
+semantics). `k_dot4_i8` and `k_vdot4_i8` in both `ace::cpu` and the `ACE_KERNEL` class macro call
+it directly; `engine_cpu_isa.c:dot4_i8_portable` forwards to the same helper, and the slower
+single-call AVX2 `dot4_i8` dispatch is removed. The exported `ace_cpu_dot4_i8` remains as the ISA
+dispatch/parity verification entry point (OPT-T09), no longer on the kernel hot path. No public
+API was added, and caller kernel source is unchanged.
+
+Microbenchmark (2,000,000 packed `k_vdot4_i8` calls, volatile inputs, clang 17 `-O3`, M1):
+
+| Path | Time | Speedup | Bit-exact |
+|---|---:|---:|---|
+| Before, `ACE_FORCE_CPU_ISA=all` (4× DLL + AVX2 single-call) | 76.171 ms | 1.00× | reference |
+| Before, `ACE_FORCE_CPU_ISA=base` (4× DLL, scalar) | 51.713 ms | 1.47× | identical |
+| After, inline `ace_detail_dot4_i8` | 19.125 ms | **3.98×** | identical |
+
+Single-value `ace_cpu_dot4_i8` (DLL) vs inline `ace_detail_dot4_i8` (4,000,000 calls):
+40.932 → 8.054 ms (5.08×, `ISA=all`) and 21.609 → 8.072 ms (2.68×, `ISA=base`), bit-identical.
 
 ---
 
@@ -432,3 +452,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 - CPU range-execution callback (M1, 2026-12-29, §3.6): full `ctest` **25/25** on the same 5 devices, wall time 126.0 s; `bench_backends CPU` vec_add 6.77 GB/s, gemm_fp32 0.48 GFLOPS; `bench_launch_geometry CPU` auto 0.435 ms/launch vs fixed-256 14.3 ms/launch (33×).
 - Vulkan device-local memory (M1, 2026-12-29, §3.9): full `ctest` **25/25** on 5 devices, wall time ~129 s; `bench_backends VULKAN` GTX 1050 Ti vec_add 80.82 GB/s, gemm_fp32 870.7 GFLOPS, d2d 41.0 GB/s; UHD 630 unchanged.
 - CUDA JIT resource reporting + reproducible A/B harness (M1, 2026-12-29, §3.10–§3.11): full `ctest` **26/26** on 5 devices, wall time 133.20 s; `AB_Harness_Test` 3.86 s (4 restarted arms, all output-equality gates PASS).
+- Inline CPU dot4 / packed dot4 (M1, 2026-12-29, §3.12): full `ctest` **26/26** on 5 devices, wall time 130.09 s; `Cpu_Isa_Test`, `Cpu_Isa_Force_Base_Test`, `Portability_Test`, `Qwen4_Kernel_Test` and `AB_Harness_Test` all PASS; 2M packed calls 76.171→19.125 ms (3.98×, bit-identical).
