@@ -137,9 +137,13 @@ ace_error_t vk_device_get(int idx, void** dev) {
     int ext_count = 0;
     if (d->dev->has_bda)            ext_names[ext_count++] = VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME;
     if (d->dev->has_external_memory) ext_names[ext_count++] = VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME;
+    /* POSIX fd 外部句柄扩展为 Unix 专属；Windows 上启用会导致 vkCreateDevice 失败。
+     * Windows 的跨进程句柄导出尚未实现，此时 has_external_memory 会在解析阶段降级为 0。 */
+#ifndef _WIN32
     if (d->dev->has_external_memory) ext_names[ext_count++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
     if (d->dev->has_external_memory) ext_names[ext_count++] = VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME;
     if (d->dev->has_external_memory) ext_names[ext_count++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+#endif
 
     /* Optional feature structs chained into VkDeviceCreateInfo. */
     VkPhysicalDeviceBufferDeviceAddressFeatures bda_feat = {
@@ -156,11 +160,12 @@ ace_error_t vk_device_get(int idx, void** dev) {
     };
     void* next = NULL;
     if (d->dev->api_version_12) {
-        /* Request bufferDeviceAddress through the 1.2 chain. */
+        /* Request bufferDeviceAddress through the 1.2 chain (do not chain
+         * bda_feat here: requesting the same feature twice is invalid). */
         feat12.bufferDeviceAddress = d->dev->has_bda ? VK_TRUE : VK_FALSE;
-        feat12.pNext = &bda_feat;
         next = &feat12;
     } else if (d->dev->has_bda) {
+        bda_feat.bufferDeviceAddress = VK_TRUE;
         next = &bda_feat;
     }
     if (d->dev->has_timeline_semaphore) {

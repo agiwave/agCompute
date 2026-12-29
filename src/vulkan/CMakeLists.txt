@@ -33,12 +33,16 @@ if(Vulkan_FOUND)
     find_library(SHADERC_LIB
         NAMES shaderc_shared shaderc
         HINTS
+            $ENV{VULKAN_SDK}/Lib
+            $ENV{VULKAN_SDK}/lib
             /usr/lib
             /usr/local/lib
             "C:/VulkanSDK/*/Lib"
     )
     find_path(SHADERC_INCLUDE_DIR shaderc/shaderc.h
         HINTS
+            $ENV{VULKAN_SDK}/Include
+            $ENV{VULKAN_SDK}/include
             /usr/include
             /usr/local/include
             "C:/VulkanSDK/*/Include"
@@ -48,6 +52,20 @@ if(Vulkan_FOUND)
         target_compile_definitions(ace_be_vulkan PRIVATE SHADERC_AVAILABLE=1)
         target_include_directories(ace_be_vulkan PRIVATE ${SHADERC_INCLUDE_DIR})
         target_link_libraries(ace_be_vulkan PRIVATE ${SHADERC_LIB})
+        # Windows 下 shaderc_shared.dll 不在系统 PATH 时，随后端 DLL 一起部署
+        if(WIN32)
+            get_filename_component(_shaderc_lib_dir "${SHADERC_LIB}" DIRECTORY)
+            foreach(_shaderc_bin "${_shaderc_lib_dir}/../Bin/shaderc_shared.dll"
+                                 "${_shaderc_lib_dir}/../bin/shaderc_shared.dll")
+                if(EXISTS "${_shaderc_bin}")
+                    add_custom_command(TARGET ace_be_vulkan POST_BUILD
+                        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                            "${_shaderc_bin}" "$<TARGET_FILE_DIR:ace_be_vulkan>"
+                    )
+                    break()
+                endif()
+            endforeach()
+        endif()
         message(STATUS "shaderc found (${SHADERC_LIB}) - Vulkan backend will support SPIR-V compilation")
     elseif(SHADERC_LIB)
         message(STATUS "shaderc library found but shaderc/shaderc.h missing - SPIR-V compilation disabled")
