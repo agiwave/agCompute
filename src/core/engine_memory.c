@@ -5,6 +5,7 @@
 #include "engine_internal.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #if defined(_MSC_VER)
 #define ACE_STG_THREAD_LOCAL __declspec(thread)
@@ -15,6 +16,111 @@
 
 static ACE_STG_THREAD_LOCAL unsigned char* g_host_staging = NULL;
 static ACE_STG_THREAD_LOCAL size_t g_host_staging_cap = 0;
+
+/* OPT-M09：内部设备缓冲复用池。
+ * CUDA/Vulkan 的原生显存分配+释放约 0.5~0.6 ms/次，而推理/测试中大量
+ * 临时缓冲反复按相同尺寸分配释放。核心层按 (device, size) 缓存常规
+ * ace_buffer_alloc 的原生缓冲，best-fit 复用并在设备释放 / ace_cleanup
+ * 时统一归还后端。上限与 ace_host_staging 一致（每设备 64 MB / 128 项），
+ * 避免无界占用显存；Managed/Async/Wrap 路径不进入本池，语义不变。 */
+#define ACE_BUF_POOL_MAX_ENTRIES     128
+#define ACE_BUF_POOL_MAX_ENTRY_BYTES (16u * 1024u * 1024u)
+#define ACE_BUF_POOL_MAX_DEV_BYTES   (64u * 1024u * 1024u)
+
+typedef struct {
+    ace_device_t dev;
+    void* ptr;
+    size_t size;
+} ace_buf_pool_entry_t;
+
+static ace_buf_pool_entry_t g_buf_pool[ACE_BUF_POOL_MAX_ENTRIES];
+static int g_buf_pool_count = 0;
+
+/* 仅用于 A/B 回归诊断的内部开关：ACE_BUFFER_POOL=0 关闭复用池。 */
+static int ace_buf_pool_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char* e = getenv("ACE_BUFFER_POOL");
+        cached = (!e || strcmp(e, "0") != 0) ? 1 : 0;
+    }
+    return cached;
+}
+
+static void* ace_buf_pool_take(ace_device_t dev, size_t size) {
+    if (!ace_buf_pool_enabled()) return NULL;
+    int best = -1;
+    engine_lock();
+    for (int i = 0; i < g_buf_pool_count; i++) {
+        if (g_buf_pool[i].dev == dev && g_buf_pool[i].size >= size &&
+            (best < 0 || g_buf_pool[i].size < g_buf_pool[best].size)) {
+            best = i;
+        }
+    }
+    void* ptr = NULL;
+    if (best >= 0) {
+        ptr = g_buf_pool[best].ptr;
+        if (best != g_buf_pool_count - 1)
+            g_buf_pool[best] = g_buf_pool[g_buf_pool_count - 1];
+        g_buf_pool_count--;
+    }
+    engine_unlock();
+    return ptr;
+}
+
+static int ace_buf_pool_put(ace_device_t dev, void* ptr, size_t size) {
+    if (!ace_buf_pool_enabled()) return 0;
+    if (!ptr || size == 0 || size > ACE_BUF_POOL_MAX_ENTRY_BYTES) return 0;
+    engine_lock();
+    size_t used = 0;
+    for (int i = 0; i < g_buf_pool_count; i++) {
+        if (g_buf_pool[i].dev == dev) used += g_buf_pool[i].size;
+    }
+    int ok = (g_buf_pool_count < ACE_BUF_POOL_MAX_ENTRIES &&
+              used <= ACE_BUF_POOL_MAX_DEV_BYTES - size);
+    if (ok) {
+        g_buf_pool[g_buf_pool_count].dev = dev;
+        g_buf_pool[g_buf_pool_count].ptr = ptr;
+        g_buf_pool[g_buf_pool_count].size = size;
+        g_buf_pool_count++;
+    }
+    engine_unlock();
+    return ok;
+}
+
+void ace_buffer_pool_flush(ace_device_t dev) {
+    if (!dev) return;
+    for (;;) {
+        engine_lock();
+        int idx = -1;
+        for (int i = 0; i < g_buf_pool_count; i++) {
+            if (g_buf_pool[i].dev == dev) { idx = i; break; }
+        }
+        ace_buf_pool_entry_t e = {0};
+        if (idx >= 0) {
+            e = g_buf_pool[idx];
+            if (idx != g_buf_pool_count - 1)
+                g_buf_pool[idx] = g_buf_pool[g_buf_pool_count - 1];
+            g_buf_pool_count--;
+        }
+        engine_unlock();
+        if (idx < 0) break;
+        if (e.dev->backend && e.dev->backend->ops.mem_free)
+            e.dev->backend->ops.mem_free(e.dev->handle, e.ptr);
+    }
+}
+
+void ace_buffer_pool_flush_all(void) {
+    ace_buf_pool_entry_t entries[ACE_BUF_POOL_MAX_ENTRIES];
+    engine_lock();
+    int n = g_buf_pool_count;
+    if (n > 0) memcpy(entries, g_buf_pool, (size_t)n * sizeof(entries[0]));
+    g_buf_pool_count = 0;
+    engine_unlock();
+    for (int i = 0; i < n; i++) {
+        if (entries[i].dev->backend && entries[i].dev->backend->ops.mem_free)
+            entries[i].dev->backend->ops.mem_free(entries[i].dev->handle, entries[i].ptr);
+    }
+}
 
 unsigned char* ace_host_staging(size_t bytes) {
     if (bytes == 0) bytes = 1;
@@ -46,12 +152,17 @@ ace_error_t ace_buffer_alloc(ace_device_t dev, size_t size, ace_buffer_t* buf) {
     b->dev = dev;
     b->size = size;
     b->owned = 1;
+    b->pool_eligible = 1;
 
     if (dev->backend && dev->backend->ops.mem_alloc) {
-        ace_error_t err = dev->backend->ops.mem_alloc(dev->handle, size, &b->ptr);
-        if (err != ACE_OK) {
-            free(b);
-            return err;
+        /* 优先从内部复用池取同设备、尺寸 >= 请求的缓冲（best-fit） */
+        b->ptr = ace_buf_pool_take(dev, size);
+        if (!b->ptr) {
+            ace_error_t err = dev->backend->ops.mem_alloc(dev->handle, size, &b->ptr);
+            if (err != ACE_OK) {
+                free(b);
+                return err;
+            }
         }
     }
 
@@ -61,9 +172,13 @@ ace_error_t ace_buffer_alloc(ace_device_t dev, size_t size, ace_buffer_t* buf) {
 
 void ace_buffer_free(ace_buffer_t buf) {
     if (!buf) return;
-    /* 仅释放自己分配的设备内存；包装的外部原生缓冲区只释放包装对象 */
+    /* 仅释放自己分配的设备内存；包装的外部原生缓冲区只释放包装对象。
+     * 常规分配优先归还内部复用池（OPT-M09），池满/超限时直接归还后端。 */
     if (buf->owned && buf->dev && buf->dev->backend && buf->dev->backend->ops.mem_free) {
-        buf->dev->backend->ops.mem_free(buf->dev->handle, buf->ptr);
+        if (!(buf->pool_eligible &&
+              ace_buf_pool_put(buf->dev, buf->ptr, buf->size))) {
+            buf->dev->backend->ops.mem_free(buf->dev->handle, buf->ptr);
+        }
     }
     free(buf);
 }

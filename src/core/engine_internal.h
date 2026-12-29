@@ -54,6 +54,7 @@ struct ace_buffer_ {
     size_t size;
     int owned;   /* 1 = 由 ace_buffer_alloc 分配，free 时需调用后端 mem_free；
                     0 = 包装的外部原生指针（ace_buffer_wrap_native），只释放包装对象 */
+    int pool_eligible; /* 1 = 常规 ace_buffer_alloc 分配的缓冲，free 时可入内部复用池（OPT-M09） */
 };
 
 struct backend_entry_s {
@@ -152,6 +153,8 @@ const ace_cpu_isa_fns_t* ace_cpu_isa_fns(void);
  * ============================================================================ */
 
 void engine_ensure_mutex(void);
+void engine_lock(void);
+void engine_unlock(void);
 
 /* 经主机暂存拷贝任意区间（支持偏移；跨设备/无 P2P 时的通用回退）。
  * 定义在 engine_runtime.c，供 engine_memory.c 的跨设备 2D 拷贝复用。 */
@@ -179,6 +182,11 @@ ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t ker
 /* ============================================================================
  * Memory management (engine_memory.c)
  * ============================================================================ */
+
+/* 内部缓冲复用池（OPT-M09）：按设备与尺寸缓存常规分配的原生缓冲，
+ * 释放设备或引擎清理时统一归还后端，调用方无需感知。 */
+void ace_buffer_pool_flush(ace_device_t dev);
+void ace_buffer_pool_flush_all(void);
 
 /* ============================================================================
  * Kernel management (engine_kernel.c)

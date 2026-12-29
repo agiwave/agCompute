@@ -252,6 +252,19 @@ endif()
 add_test(NAME Pipeline_Test COMMAND test_pipeline)
 set_tests_properties(Pipeline_Test PROPERTIES LABELS "Core;Kernel;Portability" TIMEOUT 180)
 
+# OPT-M09: core-internal device buffer reuse pool (correctness + A/B benchmark).
+add_executable(test_buffer_pool test_buffer_pool.c)
+if(WIN32)
+    target_link_libraries(test_buffer_pool PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_buffer_pool PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Buffer_Pool_Test COMMAND test_buffer_pool)
+set_tests_properties(Buffer_Pool_Test PROPERTIES LABELS "Core;Memory" TIMEOUT 180)
+
+add_executable(bench_buffer_pool bench_buffer_pool.c)
+target_link_libraries(bench_buffer_pool PRIVATE ace_core)
+
 # OPT-T09: CPU ISA layered dispatch — capability-bit sanity, dot4_i8 parity
 # against the portable reference (native AND base-downgraded paths).
 # Registered twice: default env and with ACE_FORCE_CPU_ISA=base override.
@@ -366,6 +379,8 @@ add_custom_target(test-benchmark
     COMMAND bench_backends
     COMMAND bench_launch_floor
     COMMAND bench_launch_geometry CPU
-    DEPENDS benchmark bench_gemm bench_gemv_quant bench_qwen4 bench_vec_gemv bench_attention bench_backends bench_launch_floor bench_launch_geometry
+    COMMAND bench_buffer_pool CPU on
+    COMMAND bench_buffer_pool CPU off
+    DEPENDS benchmark bench_gemm bench_gemv_quant bench_qwen4 bench_vec_gemv bench_attention bench_backends bench_launch_floor bench_launch_geometry bench_buffer_pool
     COMMENT "Running benchmarks..."
 )

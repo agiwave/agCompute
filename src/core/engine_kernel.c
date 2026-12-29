@@ -201,6 +201,7 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
 }
 
 void ace_cleanup(void) {
+    ace_buffer_pool_flush_all();
     ace_host_staging_release();
     /* 释放所有内核模板内存 */
     for (int i = 0; i < g_template_count; i++) {

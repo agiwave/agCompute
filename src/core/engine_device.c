@@ -80,6 +80,9 @@ ace_error_t ace_device_get(ace_device_type_t type, int idx, ace_device_t* dev) {
 
 void ace_device_release(ace_device_t dev) {
     if (!dev) return;
+    /* 归还该设备在内部缓冲复用池中的原生内存（OPT-M09），
+     * 避免设备指针释放后残留失效条目。 */
+    ace_buffer_pool_flush(dev);
     if (dev->backend && dev->backend->ops.device_release) {
         dev->backend->ops.device_release(dev->handle);
     }

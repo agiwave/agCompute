@@ -26,6 +26,15 @@ void engine_ensure_mutex(void) {
     }
 }
 
+void engine_lock(void) {
+    engine_ensure_mutex();
+    ACE_MUTEX_LOCK(g_engine.mutex);
+}
+
+void engine_unlock(void) {
+    ACE_MUTEX_UNLOCK(g_engine.mutex);
+}
+
 void engine_load_backend(const char* path) {
     engine_ensure_mutex();
     ACE_MUTEX_LOCK(g_engine.mutex);
