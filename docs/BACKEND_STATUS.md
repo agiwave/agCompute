@@ -175,6 +175,8 @@ Each backend contains:
   - Stream extensions: `sync` / `query` (non-blocking fence query) / `wait_event`
   - Events are implemented as "submit an empty batch": the batch is ordered after already-enqueued stream work, so its completion implies that all stream work before `record` has completed. The event carries its own fence as the host-side observation point: `sync` waits on the fence and `query` checks its status; `wait_event` attaches `pWaitSemaphores` to the next `vkQueueSubmit` (timeline events also carry a `VkTimelineSemaphoreSubmitInfo` target value), so the queue waits on the GPU side without blocking the host
   - **Note**: `pWaitDstStageMask` is optional in the Vulkan spec, but Intel ANV and Mesa crash inside `vkQueueSubmit` when it is `NULL`, so it is explicitly set to `TOP_OF_PIPE`
+  - Software FP16/BF16 conversion (`f16_to_f32` / `f32_to_f16` / `bf16_to_f32` / `f32_to_bf16`) is bit-exact with the host helpers in `src/core/engine_primitives.c` (round-to-nearest-even, subnormals, underflow, Inf/NaN)
+  - Native handle reach: `ace_device_native_handle` returns `VkDevice`, `ace_buffer_native_ptr` returns `VkBuffer`; `ace_buffer_wrap_native` returns `ACE_ERROR_NOT_SUPPORTED` (Vulkan buffers are opaque handles, not host-mappable pointers)
 - **Extension requirements**:
   - FLOAT16: `GL_EXT_shader_explicit_arithmetic_types_float16`
   - INT64: `GL_EXT_shader_explicit_arithmetic_types_int64`
@@ -220,13 +222,14 @@ Current optimizations include CUDA/HIP stream-level synchronization, disabling p
 reusing host staging buffers, removing `getenv` and repeated scans from the gateway/CPU hot paths, gating Vulkan debug output,
 and the optional kernel profiling callback `ace_kernel_profile_set`.
 
-> The Vulkan backend has been built and verified in the current environment: 9/9 tests pass (using locally installed `libvulkan-dev` + `libshaderc-dev`; the official apt packages work as well).
+> The Vulkan backend has been built and verified with LunarG Vulkan SDK 1.4.370.0 (Windows, Intel UHD Graphics 630 + NVIDIA GeForce GTX 1050 Ti) and with `libvulkan-dev` + `libshaderc-dev` (Linux); full `ctest` passes 17/17.
 
 ### Backend Test Coverage
 - CPU: pass (single-threaded static template execution)
 - CUDA: pass (system `/usr/local/cuda-13.1`)
 - HIP: pass
 - OpenCL: pass
+- Vulkan: pass (SDK + shaderc; `test_portability` skips the driver-divergent `subgroup_shuffle_down` boundary case on Intel ANV, documented above)
 
 ### Data Type Tests (`test_dtype`)
 - **Coverage**: FLOAT32/FLOAT64/INT32/INT64/FLOAT16/BFLOAT16/INT8/UINT8/INT16
