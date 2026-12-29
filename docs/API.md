@@ -74,7 +74,7 @@ ace_kernel_invoke(dev, _ace_get_vec_add(), ACE_DTYPE_FLOAT32, N, args, sizes, 4)
 ace_device_sync(dev);
 ```
 
-> **Important**: scalar arguments of the `ACE_INVOKE` macro must be **lvalues (variables)**, not literals or expressions.
+> **Important (C only)**: scalar arguments of the `ACE_INVOKE` macro must be **lvalues (variables)**, not literals or expressions. In C++, arguments are collected by value, so literals and expressions are allowed.
 > - Correct: `int n = 100; ACE_INVOKE(..., n, ...);`
 > - Wrong: `ACE_INVOKE(..., 100, ...);`
 > - Wrong: `ACE_INVOKE(..., N + 1, ...);`
@@ -481,9 +481,9 @@ ACE_INVOKE(dev, kernel_name, dtype, n, arg1, arg2, ...);
 - `ace_buffer_t` -> detected as a buffer (pointer is passed)
 - other types -> detected as scalar values (address is passed)
 
-**Important limitation:**
+**Important limitation (C only):**
 
-Scalar arguments must be **lvalues (variables)**, not literals or expressions.
+In C, scalar arguments must be **lvalues (variables)**, not literals or expressions. In C++, arguments are collected by value, so literals and expressions are allowed.
 
 | Usage | Example | Status |
 |-------|---------|--------|
@@ -634,7 +634,7 @@ The following primitives can be called directly inside `ACE_KERNEL` source witho
 
 Complex CPU-side primitives (mixed-precision conversion, `k_dot4_i8`, `k_fma`, `ace_cpu_clock_ns`, `ace_cpu_mma_f16_16x32x16`, atomics, block reduce/scan `ace_cpu_block_reduce/scan`, shared memory allocation `ace_cpu_shared_begin/alloc`) are built into `ace_core` via `ACE_API` (see `src/core/engine_primitives.c` and `src/core/engine_cpu.c`); `ace.h` only keeps declarations and a one-line thin forward, not exposing compiler/runtime details such as `<intrin.h>`, `__atomic` / `Interlocked`, barrier loops, or `thread_local` shared memory allocation. Block reduce/scan combines elements through a `combine` callback that reuses the operators provided by `X`, matching the prefix semantics injected by GPU backends at JIT time.
 
-A single `ACE_KERNEL` source may contain multiple functions: helpers are compiled as `__device__ inline` on CUDA/HIP and `inline` on OpenCL, while the entry function with the same name as `kernel_name` is the kernel (currently supported on CUDA/HIP/OpenCL; Vulkan is still pending).
+A single `ACE_KERNEL` source may contain multiple functions: helpers are compiled as `__device__ inline` on CUDA/HIP and `inline` on OpenCL, while the entry function with the same name as `kernel_name` is the kernel (supported on CUDA/HIP/OpenCL, and on Vulkan via `ace_split_functions` in `src/vulkan/vulkan_type_utils.c`).
 
 > Compile configuration (JIT knobs such as `max_threads` / `max_regs` / `opt_level`) is currently internal and not exposed through `ace.h`.
 

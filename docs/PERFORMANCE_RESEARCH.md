@@ -334,7 +334,7 @@ callback `ace_kernel_profile_set` (host_us only, zero sync in launch path).
   push constants with alignment handling, `sync`/`query`/`wait_event` stream extensions, empty-batch
   event implementation, `pWaitDstStageMask=TOP_OF_PIPE` workaround for Intel ANV/Mesa, debug output
   gated by `ACE_DEBUG_KERNEL`. Known gaps: Vulkan shader driver shuffle behavior can diverge from
-  `gl_SubgroupSize` (Intel ARL) → prefer `k_reduce_sum`; Vulkan multi-function source splitting pending.
+  `gl_SubgroupSize` (Intel ARL) → prefer `k_reduce_sum`; Vulkan multi-function source splitting is implemented (`src/vulkan/vulkan_type_utils.c`), conformance tests remain.
 - **Priorities**:
   1. **Cooperative matrix (`VK_KHR_cooperative_matrix` / `VK_NV_cooperative_matrix`)**: expose an
      optional tensor-core path with capability detection and portable fallback; this is the single
