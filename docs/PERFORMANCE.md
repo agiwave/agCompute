@@ -343,6 +343,39 @@ memory, e.g. `[CUDA] JIT 'bb_gemm_tile' regs=64 local_bytes=0 shared_bytes=8192`
 do not expose equivalent register/spill counters, so this hook is CUDA-only (no silent divergence
 in public semantics). Full `ctest` **25/25** passing.
 
+### 3.11 Reproducible A/B Harness (OPT-A06)
+
+`tests/lib/ace_ab.h` (test-only; no public API change) provides three guarantees that ad-hoc
+`bench_*.c` comparisons lack:
+
+- **Restart-per-arm**: every arm runs in a fresh child process (`--ace-ab-child <arm>`).
+  Framework-internal switches (`ACE_BUFFER_POOL`, `ACE_FORCE_CPU_ISA`, `ACE_OCL_SUBGROUPS`, ...)
+  are read once at first init, and JIT/back-end caches live for the process lifetime; comparing
+  arms inside one process leaks state and invalidates the result.
+- **Median of N**: warm-up iterations followed by N measured trials, reporting the median trial
+  time (robust against host noise and turbo transients).
+- **Output-equality gate**: FNV-1a 64-bit digest over the computed outputs; a speedup is accepted
+  only when all arms are bit-identical, otherwise the gate fails and the comparison is rejected.
+
+`AB_Harness_Test` (`tests/test_ab_harness.c`) checks the harness primitives (including an
+intentional mismatch that the gate must reject) and runs two real A/B pairs on the same
+`ACE_KERNEL(ab_vec_add)` source with internal switches only — callers never branch on devices
+or backends:
+
+| Pair | Arm A | Arm B | Median A / B | Speedup | Gate |
+|---|---|---|---:|---:|---|
+| `buffer_pool` | `ACE_BUFFER_POOL=0` | `ACE_BUFFER_POOL=1` | 1.1807 / 1.1362 ms | 1.039× | PASS (bit-identical) |
+| `cpu_isa` | `ACE_FORCE_CPU_ISA=base` | `ACE_FORCE_CPU_ISA=all` | 0.5766 / 0.8002 ms | 0.721× | PASS (bit-identical) |
+
+**Negative result logged**: on M1 (i5-8300H, 65536 consecutive single-value `ace_cpu_dot4_i8`
+calls), the AVX2 single-call dispatch is ~1.39× slower than the portable scalar path
+(0.8002 vs 0.5766 ms) while remaining bit-identical. The AVX2 implementation expands four SIMD
+lanes for one scalar call, so its setup cost dominates when calls are not amortized by the 4-lane
+`k_vdot4_i8` path. Left as-is (correctness intact); a future optimization should dispatch AVX2
+only for multi-lane packed inputs or use a cheaper scalar path for single scalar calls.
+The `buffer_pool` 1.039× result is within run-to-run noise; it is reported as inconclusive, not
+as a proven gain.
+
 ---
 
 ## 4. Real-Time Kernel Launch Overhead Callback (Deep Tuning)
@@ -398,3 +431,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 - Current host re-validation (M1, 2026-12-29, commits `0a2db50`, `b2d1670`, `81f2dac`): CUDA 12 graph-instantiate compatibility restored; full `ctest` **25/25** on 5 devices (CPU / CUDA GTX 1050 Ti / OpenCL UHD 630 / Vulkan ×2), wall time 121.9 s; CPU improvements in §3.5. Device list and capabilities: [`DEVICES.md`](DEVICES.md).
 - CPU range-execution callback (M1, 2026-12-29, §3.6): full `ctest` **25/25** on the same 5 devices, wall time 126.0 s; `bench_backends CPU` vec_add 6.77 GB/s, gemm_fp32 0.48 GFLOPS; `bench_launch_geometry CPU` auto 0.435 ms/launch vs fixed-256 14.3 ms/launch (33×).
 - Vulkan device-local memory (M1, 2026-12-29, §3.9): full `ctest` **25/25** on 5 devices, wall time ~129 s; `bench_backends VULKAN` GTX 1050 Ti vec_add 80.82 GB/s, gemm_fp32 870.7 GFLOPS, d2d 41.0 GB/s; UHD 630 unchanged.
+- CUDA JIT resource reporting + reproducible A/B harness (M1, 2026-12-29, §3.10–§3.11): full `ctest` **26/26** on 5 devices, wall time 133.20 s; `AB_Harness_Test` 3.86 s (4 restarted arms, all output-equality gates PASS).

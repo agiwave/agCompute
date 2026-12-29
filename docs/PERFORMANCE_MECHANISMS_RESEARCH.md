@@ -59,8 +59,8 @@ protocol in §6.
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 47 | 41.6% |
-| `PARTIAL` | 19 | 16.8% |
+| `IMPLEMENTED` | 48 | 42.5% |
+| `PARTIAL` | 18 | 15.9% |
 | `NOT IMPLEMENTED` | 18 | 15.9% |
 | `DEFERRED` | 2 | 1.8% |
 | `OUT OF SCOPE` | 25 | 22.1% |
@@ -100,6 +100,9 @@ protocol in §6.
 > 2026-12-29 OPT-C10 (new): CUDA opt-in JIT resource reporting (`ACE_JIT_REPORT=1`) via
 > `cuFuncGetAttribute` (regs / local spills / static shared), cached in `cuda_kernel_t` for CI gates;
 > off by default, no API change; `ctest` 25/25.
+> 2026-12-29 OPT-A06: reproducible A/B harness (`tests/lib/ace_ab.h`) with restart-per-arm,
+> median of N, and bit-exact output-equality gate; `AB_Harness_Test` runs two internal-switch
+> pairs and logs a negative result for single-call AVX2 `dot4_i8`; see §3.11 of `PERFORMANCE.md`.
 
 ### 2.2 Distribution by layer
 
@@ -112,19 +115,19 @@ protocol in §6.
 | T | Tensor cores, ISA tiers & compute | 12 | 4 | 2 | 4 | 1 | 1 | 0 |
 | Q | Quantization & numeric contract | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | S | Runtime scheduling, residency & multi-device | 10 | 5 | 2 | 1 | 0 | 2 | 0 |
-| A | Calibration, profiling & A/B methodology | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
+| A | Calibration, profiling & A/B methodology | 8 | 3 | 0 | 3 | 0 | 2 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
 | B | Backend infrastructure & runtime knobs | 18 | 10 | 4 | 3 | 1 | 0 | 0 |
-| **Total** | | **113** | **47** | **19** | **18** | **2** | **25** | **1** |
+| **Total** | | **113** | **48** | **18** | **18** | **2** | **25** | **1** |
 
 ### 2.3 Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
 | Priority | Open items (`NOT IMPLEMENTED` + `PARTIAL` + `VALIDATION PENDING`) |
 |---|---:|
 | P0 | 16 |
-| P1 | 19 |
+| P1 | 18 |
 | P2 | 5 |
-| **Total open** | **40** |
+| **Total open** | **39** |
 
 ---
 
@@ -244,7 +247,7 @@ protocol in §6.
 | OPT-A03 | Version-guarded BLAS solution table `(arch, lib_version, shape/stride/workspace)` | Strata `tuning/rocblas/`: default rocBLAS up to 6× slower than best solution; `getAlgoName()` V2 IDs | Gateway has no shape/version keyed solution registry | NOT IMPLEMENTED | P1 / G11 | `ace_gateway_register_solution()` + guarded fallback on arch/lib mismatch |
 | OPT-A04 | Calibration tool (`tune_rocblas` analogue) | Strata `tune_rocblas` built for gfx906 | None | NOT IMPLEMENTED | P1 / G11 | Shape-sweep calibration utility producing version-guarded solution tables |
 | OPT-A05 | Opt-in phase-level GPU timing via stream events | Strata `KERNEL_TIMING_BREAKDOWN.md`: 26 prefill phases + decode window breakdown | Host-only `ace_kernel_profile_set`; `ace_event_*` can be composed by users, no phase API | NOT IMPLEMENTED | P1 / G12 | `ace_phase_profile_set()` with opt-in stream events, never implicit in launch path |
-| OPT-A06 | Reproducible A/B harness (restart-per-arm, median of N, output-equality gate) | Strata `bench/prefill_ab.py`, `decode_ab.py`, `run_ab.sh`; 70 tuning configs; positive & negative results logged | `tests/bench_*.c`, `ctest` 17/17 on CPU; no restart-per-arm or token-equality gate | PARTIAL | P1 | Integrate A/B harness + numerical-equivalence gate into `tests/`; log negative results |
+| OPT-A06 | Reproducible A/B harness (restart-per-arm, median of N, output-equality gate) | Strata `bench/prefill_ab.py`, `decode_ab.py`, `run_ab.sh`; 70 tuning configs; positive & negative results logged | `tests/lib/ace_ab.h` + `tests/test_ab_harness.c`: fresh child process per arm, median of N trials, FNV-1a 64-bit output-equality gate; `AB_Harness_Test` runs `ACE_BUFFER_POOL` and `ACE_FORCE_CPU_ISA` A/B pairs | IMPLEMENTED | - | `AB_Harness_Test` PASS (gate accepts bit-identical arms, rejects intentional mismatch); negative single-call AVX2 `dot4_i8` result logged in `PERFORMANCE.md` §3.11 |
 | OPT-A07 | Architecture default switch tables (`arch_defaults.cpp` 623 lines, 20 gfx906 switches) | Strata per-arch defaults with user-env override | No default switch table in ACE; compile config is internal and zero-defaulted | OUT OF SCOPE | - / G1/G2 | Engine-layer policy; ACE's replacement mechanism is C01/G1 + C04/G2 specialization |
 | OPT-A08 | Phase attribution & negative-result reporting practice | Strata negative results: online softmax −7.6%, `I8_BLK_UNROLL=2` slower, `GDN_PP=2` slower | Vol I §6.4 records them; no automated reporting in ACE | OUT OF SCOPE | - | Methodology inherited via A05/A06, not a runtime API |
 
@@ -333,7 +336,7 @@ items are excluded. Detailed acceptance criteria live in §3.
 ### P1 — Compute, numeric contracts and tuning
 - **G8 + G9**: OPT-T02, T04, T05, T09, T10, B16, B17
 - **G10 + G7**: OPT-Q06, T12, M04
-- **G11 + G12**: OPT-A03, A04, A05, A06, S06, S07, B06 (M09 landed)
+- **G11 + G12**: OPT-A03, A04, A05, S06, S07, B06 (M09, A06 landed)
 - **Codegen stability**: OPT-O09, P05 (C10 landed)
 
 ### P2 — Ecosystem and heterogeneous orchestration
@@ -389,7 +392,8 @@ items are excluded. Detailed acceptance criteria live in §3.
 | 2026-12-29 | OPT-T10 | refined (`PARTIAL`) | CPU `k_fma` → header-inline `std::fma`, all `k_*` half/bf16 conversions → `ace_detail_*`; removed unused `ace_cpu_fma` and 4 `ace_cpu_*` conversion exports; `fma_peak_est` 3.89→5.32 GFLOPS, `vec_add` 7.50→8.13 GB/s; `ctest` 25/25, wall 137.3 s | `894e9f9` |
 | 2026-12-29 | OPT-M13 | refined (`IMPLEMENTED`) | Pooled one-shot command buffer for staging copies (`cmd_busy` atomic), `vk_copy_async` delegates to `vk_mem_copy` removing duplicated transient pool; `ctest` 25/25, wall 137.3→125.4 s | this commit |
 | 2026-12-29 | docs | dedup + device inventory | Added `docs/DEVICES.md` (single source for supported/verified devices); deduplicated README/BACKEND_STATUS/API/PERFORMANCE/ROADMAP/RESEARCH sections to reference it and the tracker | this commit |
-| 2026-12-29 | OPT-C10 | `NOT IMPLEMENTED` → `IMPLEMENTED` | CUDA opt-in `ACE_JIT_REPORT=1` reports per-kernel registers, local spills and static shared via `cuFuncGetAttribute`; cached in `cuda_kernel_t`; `ACE_JIT_REPORT=1 bench_backends CUDA` (`bb_gemm_tile` regs=64 local=0 shared=8192), `ctest` 25/25, wall 136.20 s | this commit |
+| 2026-12-29 | OPT-C10 | `NOT IMPLEMENTED` → `IMPLEMENTED` | CUDA opt-in `ACE_JIT_REPORT=1` reports per-kernel registers, local spills and static shared via `cuFuncGetAttribute`; cached in `cuda_kernel_t`; `ACE_JIT_REPORT=1 bench_backends CUDA` (`bb_gemm_tile` regs=64 local=0 shared=8192), `ctest` 25/25, wall 136.20 s | `77fe50e` |
+| 2026-12-29 | OPT-A06 | `PARTIAL` → `IMPLEMENTED` | `tests/lib/ace_ab.h` + `tests/test_ab_harness.c`: restart-per-arm child processes, median of 5 trials, bit-exact output-equality gate; `AB_Harness_Test` PASS on two internal-switch pairs (`ACE_BUFFER_POOL`, `ACE_FORCE_CPU_ISA`), negative result for single-call AVX2 `dot4_i8` logged in `PERFORMANCE.md` §3.11; full `ctest` 26/26, wall 133.20 s | this commit |
 
 ---
 

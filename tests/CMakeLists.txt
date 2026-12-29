@@ -47,6 +47,7 @@ set_source_files_properties(
     bench_qwen4.c
     bench_vec_gemv.c
     bench_backends.c
+    test_ab_harness.c
     PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}"
 )
 
@@ -290,6 +291,17 @@ else()
 endif()
 add_test(NAME Profile_Test COMMAND test_profile)
 set_tests_properties(Profile_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+
+# OPT-A06: reproducible A/B harness — restart-per-arm, median of N, output-equality gate.
+add_executable(test_ab_harness test_ab_harness.c)
+target_include_directories(test_ab_harness PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/lib)
+if(WIN32)
+    target_link_libraries(test_ab_harness PRIVATE ace_core)
+else()
+    target_link_libraries(test_ab_harness PRIVATE ace_core m)
+endif()
+add_test(NAME AB_Harness_Test COMMAND test_ab_harness)
+set_tests_properties(AB_Harness_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 180)
 
 # Native interop test (HIP): verify external stream/pointer wrapping and async custom launch.
 find_path(_TEST_HIP_INCLUDE hip/hip_runtime.h HINTS /opt/rocm /usr/local /usr PATH_SUFFIXES include)
