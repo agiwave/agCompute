@@ -396,6 +396,22 @@ Microbenchmark (2,000,000 packed `k_vdot4_i8` calls, volatile inputs, clang 17 `
 Single-value `ace_cpu_dot4_i8` (DLL) vs inline `ace_detail_dot4_i8` (4,000,000 calls):
 40.932 → 8.054 ms (5.08×, `ISA=all`) and 21.609 → 8.072 ms (2.68×, `ISA=base`), bit-identical.
 
+### 3.13 Runtime FMA3 Dispatch for CPU `k_fma` (OPT-T10 continuation)
+
+With default x86-64 compiler flags, `std::fma` lowers to a libm `fmaf` call (verified in generated
+assembly), so every `k_fma` in a CPU kernel paid a CRT call. `include/ace.h:ace_detail_fma` now
+queries the existing runtime ISA capability bit `ACE_CPU_ISA_FMA` once per translation unit
+(benign static cache, no magic-static guard / no libc++ dependency) and calls a
+`__attribute__((target("fma")))` inline helper that emits `vfmadd213ss` on FMA3 hardware; other
+architectures and `ACE_FORCE_CPU_ISA=base` fall back to `std::fma`. Both paths are IEEE-754
+single-rounding and bit-exact on finite/subnormal/Inf inputs (NaN payload canonicalization differs
+between hardware and libm, so NaN inputs are excluded from the parity check). No API change.
+
+Microbenchmark (10,000,000 dependent FMAs, clang 17 `-O3`, M1): `std::fma` 31.429 ms → FMA3
+dispatch 20.617 ms (**1.52×**), bit-identical. `AB_Harness_Test` gates bit-exactness of `k_fma`
+across `ACE_FORCE_CPU_ISA=base` vs `all` child processes, plus 100,000 random + edge samples in
+`Harness_Unit`.
+
 ---
 
 ## 4. Real-Time Kernel Launch Overhead Callback (Deep Tuning)
@@ -453,3 +469,4 @@ ace_kernel_profile_set(NULL, 0, NULL);
 - Vulkan device-local memory (M1, 2026-12-29, §3.9): full `ctest` **25/25** on 5 devices, wall time ~129 s; `bench_backends VULKAN` GTX 1050 Ti vec_add 80.82 GB/s, gemm_fp32 870.7 GFLOPS, d2d 41.0 GB/s; UHD 630 unchanged.
 - CUDA JIT resource reporting + reproducible A/B harness (M1, 2026-12-29, §3.10–§3.11): full `ctest` **26/26** on 5 devices, wall time 133.20 s; `AB_Harness_Test` 3.86 s (4 restarted arms, all output-equality gates PASS).
 - Inline CPU dot4 / packed dot4 (M1, 2026-12-29, §3.12): full `ctest` **26/26** on 5 devices, wall time 130.09 s; `Cpu_Isa_Test`, `Cpu_Isa_Force_Base_Test`, `Portability_Test`, `Qwen4_Kernel_Test` and `AB_Harness_Test` all PASS; 2M packed calls 76.171→19.125 ms (3.98×, bit-identical).
+- Runtime FMA3 dispatch (M1, 2026-12-29, §3.13): full `ctest` **26/26**, wall time 140.57 s; `vfmadd213ss` verified in generated binary, `AB_Harness_Test` and `Cpu_Isa_Test` parity PASS.

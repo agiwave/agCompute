@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <cmath>
 #include "ace.h"
 #include "lib/ace_bench.h"
 #include "lib/ace_ab.h"
@@ -79,7 +80,40 @@ static int unit_checks(void) {
         printf("unit_checks: gate rejected identical outputs\n");
         return 0;
     }
-    printf("Harness_Unit: PASS (median, digest, parse, gate pass+reject)\n");
+    /* OPT-T10/G9: inline FMA3 dispatch must stay bit-exact vs std::fma
+     * over finite, subnormal and Inf inputs (NaN payloads are excluded:
+     * hardware FMA and libm may canonicalize them differently). */
+    {
+        static const float edge[] = {
+            0.0f, -0.0f, 1.0f, -1.0f, 1.401298464324817e-45f,
+            -1.401298464324817e-45f, 3.4028234663852886e38f,
+            -3.4028234663852886e38f, 1.0e30f, -1.0e30f
+        };
+        uint64_t x = 0x9E3779B97F4A7C15ull;
+        for (int i = 0; i < 100000; i++) {
+            float fa, fb, fc, got, want;
+            if (i < 100) {
+                int e = i % 10;
+                fa = edge[e];
+                fb = edge[(i / 2 + 3) % 10];
+                fc = edge[(i / 5 + 7) % 10];
+            } else {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                fa = (float)((int)(x & 0x7FFFFFFFu) % 100000) * 1e-5f - 0.5f;
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                fb = (float)((int)(x & 0x7FFFFFFFu) % 100000) * 1e-5f - 0.5f;
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                fc = (float)((int)(x & 0x7FFFFFFFu) % 100000) * 1e-5f - 0.5f;
+            }
+            got = ace::cpu::k_fma(fa, fb, fc);
+            want = std::fma(fa, fb, fc);
+            if (memcmp(&got, &want, sizeof(float)) != 0) {
+                printf("unit_checks: k_fma mismatch i=%d got=%a want=%a\n", i, got, want);
+                return 0;
+            }
+        }
+    }
+    printf("Harness_Unit: PASS (median, digest, parse, gate pass+reject, fma parity)\n");
     return 1;
 }
 
@@ -150,12 +184,18 @@ static int run_child(const char* arm_name) {
                               (size_t)n, args, sizes, 4) != ACE_OK) return 2;
         memset(out, 0, sizeof(float) * (size_t)n);
         if (ace_buffer_read(bc, out, sizeof(float) * (size_t)n) != ACE_OK) return 2;
-        /* Numeric path sensitive only to CPU ISA dispatch, identical across arms. */
+        /* Numeric paths sensitive only to CPU ISA dispatch, identical across arms. */
         {
             int acc = 0;
-            for (i = 0; i < AB_DOT4_ROUNDS; i++)
+            float fma_acc = 0.0f;
+            for (i = 0; i < AB_DOT4_ROUNDS; i++) {
                 acc = ace_cpu_dot4_i8((int)(i * 7 + 1), (int)(i * 13 + 3), acc);
+                fma_acc = ace::cpu::k_fma((float)((i % 97) * 0.001) - 0.05f,
+                                          1.0f + (float)(i % 7) * 0.01f,
+                                          fma_acc * 0.5f);
+            }
             digest = ace_ab_digest_bytes(digest, &acc, sizeof(acc));
+            digest = ace_ab_digest_bytes(digest, &fma_acc, sizeof(fma_acc));
         }
         digest = ace_ab_digest_bytes(digest, out, sizeof(float) * (size_t)n);
         if (t >= 0) samples[t] = ace_bench_ms() - t0;

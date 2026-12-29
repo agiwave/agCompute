@@ -35,7 +35,7 @@
 | `k_dot4_i8(a,b,c)` / `k_vdot4_i8(...)` | `__dp4a` (sm_61+), scalar on older architectures | `sdot4` on selected gfx architectures, scalar otherwise | Scalar expansion | GLSL scalar expansion | Header-inline bit-exact dot4 (`ace_detail_dot4_i8`, no cross-DLL call) |
 | `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` bit conversion | Same as CUDA | `ushort`/`as_float`/`as_uint` | GLSL bit operations | Header-inline bit conversion (`ace_detail_*`, shared with exported API) |
 | `k_f32_to_u32_bits` / `k_u32_to_f32_bits` | `__float_as_uint` / `__uint_as_float` | Same as CUDA | `as_uint` / `as_float` | `floatBitsToUint` / `uintBitsToFloat` | Header inline (`std::bit_cast`) |
-| `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | `std::fma` (header inline) / direct load / no-op |
+| `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | Header-inline FMA3 dispatch on supported x86 (`ACE_CPU_ISA_FMA`), `std::fma` fallback / direct load / no-op |
 | `k_threadfence` / `k_threadfence_system` | `__threadfence` / `__threadfence_system` | Same as CUDA | `mem_fence(CLK_GLOBAL_MEM_FENCE)` (both levels identical) | `memoryBarrier()` (both levels identical) | `ace_core` API (sequentially consistent barrier, both levels identical) |
 | `ACE_ASYNC_COPY_BEGIN/COPY/COMMIT/WAIT` (OPT-M08) | `cp.async.cg/ca.shared.global` + `commit_group`/`wait_group 0` on sm_80+; scalar + `__syncthreads()` on sm_50~75 | Scalar + `__syncthreads()` | `async_work_group_copy` + `wait_group_events` | Work-group-distributed scalar copy + `barrier()` | Work-group-distributed scalar copy + `ace_cpu_barrier()` |
 | `k_warp_reduce_sum/max/min` | Shuffle fast path | Same as CUDA | Native subgroup or identity fallback | GLSL subgroup | Identity (single lane) |
@@ -206,7 +206,7 @@ Each backend contains:
   without a native `kernel_launch_async`, the core layer degrades to a synchronous launch, so `ace_kernel_invoke_async` still works;
   graph capture (`ace_graph_*`) returns `ACE_ERROR_NOT_SUPPORTED`
 - **ISA-tiered dispatch (OPT-T09)**: `src/core/engine_cpu_isa.c` probes CPU ISA capabilities
-  (SSE2/AVX/AVX2/AVX512F/VNNI/NEON) once at runtime (`ace_cpu_isa_caps()`), keeps a primitive
+  (SSE2/AVX/FMA/AVX2/AVX512F/VNNI/NEON) once at runtime (`ace_cpu_isa_caps()`), keeps a primitive
   dispatch table (`ace_cpu_isa_fns()`) and reports the cross-backend `ACE_DEVICE_CAP_VNNI`
   capability bit from the same source. `ACE_FORCE_CPU_ISA`
   (`base`/`avx`/`avx2`/`avx512`/`vnni`/`all`) deterministically downgrades (never fabricates)

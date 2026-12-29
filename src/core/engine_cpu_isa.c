@@ -32,6 +32,7 @@
 #define ISA_AVX512F ACE_CPU_ISA_AVX512F
 #define ISA_VNNI    ACE_CPU_ISA_VNNI
 #define ISA_NEON    ACE_CPU_ISA_NEON
+#define ISA_FMA     ACE_CPU_ISA_FMA
 
 /* ---------------------------------------------------------------------------
  * 原语实现：可移植基线 + ISA 特化变体（语义逐位一致，仅实现路径不同）
@@ -66,6 +67,7 @@ static uint64_t isa_detect(void) {
   #if defined(__GNUC__) || defined(__clang__)
     __builtin_cpu_init();
     if (__builtin_cpu_supports("avx"))     caps |= ISA_AVX;
+    if (__builtin_cpu_supports("fma"))     caps |= ISA_FMA;
     if (__builtin_cpu_supports("avx2"))    caps |= ISA_AVX2;
     if (__builtin_cpu_supports("avx512f")) caps |= ISA_AVX512F;
     if (__builtin_cpu_supports("avx512vnni")) caps |= ISA_VNNI;
@@ -75,7 +77,10 @@ static uint64_t isa_detect(void) {
     /* ECX bit 27 = OSXSAVE, bit 28 = AVX；XGETBV 确认 OS 使能 */
     if ((info[2] & (1 << 27)) && (info[2] & (1 << 28))) {
         unsigned long long xgetbv = _xgetbv(0);
-        if ((xgetbv & 0x6) == 0x6) caps |= ISA_AVX;
+        if ((xgetbv & 0x6) == 0x6) {
+            caps |= ISA_AVX;
+            if (info[2] & (1 << 12)) caps |= ISA_FMA;
+        }
     }
     __cpuidex(info, 7, 0);
     if ((info[1] & (1 << 5)) && (caps & ISA_AVX)) caps |= ISA_AVX2;
@@ -100,10 +105,10 @@ static uint64_t isa_apply_override(uint64_t caps) {
     if (!f || !*f) return caps;
     uint64_t mask;
     if (strcmp(f, "base") == 0)        mask = ISA_SSE2 | ISA_NEON;
-    else if (strcmp(f, "avx") == 0)    mask = ISA_SSE2 | ISA_NEON | ISA_AVX;
-    else if (strcmp(f, "avx2") == 0)   mask = ISA_SSE2 | ISA_NEON | ISA_AVX | ISA_AVX2;
-    else if (strcmp(f, "avx512") == 0) mask = ISA_SSE2 | ISA_NEON | ISA_AVX | ISA_AVX2 | ISA_AVX512F;
-    else if (strcmp(f, "vnni") == 0)   mask = ISA_SSE2 | ISA_NEON | ISA_AVX | ISA_AVX2 | ISA_AVX512F | ISA_VNNI;
+    else if (strcmp(f, "avx") == 0)    mask = ISA_SSE2 | ISA_NEON | ISA_AVX | ISA_FMA;
+    else if (strcmp(f, "avx2") == 0)   mask = ISA_SSE2 | ISA_NEON | ISA_AVX | ISA_FMA | ISA_AVX2;
+    else if (strcmp(f, "avx512") == 0) mask = ISA_SSE2 | ISA_NEON | ISA_AVX | ISA_FMA | ISA_AVX2 | ISA_AVX512F;
+    else if (strcmp(f, "vnni") == 0)   mask = ISA_SSE2 | ISA_NEON | ISA_AVX | ISA_FMA | ISA_AVX2 | ISA_AVX512F | ISA_VNNI;
     else return caps;              /* 未知值：不限（确定性：行为同未设置） */
     return caps & mask;            /* 只降级，不伪造 */
 }

@@ -34,7 +34,8 @@ static int dot4_ref(int a, int b, int c) {
  * 1. 能力位自洽性
  * ------------------------------------------------------------------------- */
 #define ISA_KNOWN_BITS (ACE_CPU_ISA_SSE2 | ACE_CPU_ISA_AVX | ACE_CPU_ISA_AVX2 | \
-                        ACE_CPU_ISA_AVX512F | ACE_CPU_ISA_VNNI | ACE_CPU_ISA_NEON)
+                        ACE_CPU_ISA_AVX512F | ACE_CPU_ISA_VNNI | ACE_CPU_ISA_NEON | \
+                        ACE_CPU_ISA_FMA)
 
 static int test_caps_sane(ace_device_t dev, void* user_data) {
     (void)dev; (void)user_data;
@@ -48,6 +49,8 @@ static int test_caps_sane(ace_device_t dev, void* user_data) {
     /* x86-64 基线即含 SSE2 */
     ACE_TEST_CHECK_MSG((caps & ACE_CPU_ISA_SSE2) != 0, "SSE2 baseline missing on x86-64");
     /* 位序单调：高层能力蕴含低层能力 */
+    ACE_TEST_CHECK_MSG(!(caps & ACE_CPU_ISA_FMA) || (caps & ACE_CPU_ISA_AVX),
+                       "FMA without AVX");
     ACE_TEST_CHECK_MSG(!(caps & ACE_CPU_ISA_AVX2) || (caps & ACE_CPU_ISA_AVX),
                        "AVX2 without AVX");
     ACE_TEST_CHECK_MSG(!(caps & ACE_CPU_ISA_AVX) || (caps & ACE_CPU_ISA_SSE2),
@@ -124,6 +127,7 @@ static int test_force_base(ace_device_t dev, void* user_data) {
     /* 降级不得伪造硬件不具备的能力 */
 #if defined(__x86_64__) || defined(__i386__)
     ACE_TEST_CHECK_MSG((caps & ACE_CPU_ISA_AVX) == 0, "base override kept AVX bit");
+    ACE_TEST_CHECK_MSG((caps & ACE_CPU_ISA_FMA) == 0, "base override kept FMA bit");
     ACE_TEST_CHECK_MSG((caps & ACE_CPU_ISA_AVX2) == 0, "base override kept AVX2 bit");
 #endif
     return ACE_TEST_PASS;

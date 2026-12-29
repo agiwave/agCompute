@@ -401,6 +401,7 @@ typedef struct {
 #define ACE_CPU_ISA_AVX512F (1ull << 3)  /* AVX-512F 基础集 */
 #define ACE_CPU_ISA_VNNI    (1ull << 4)  /* AVX-512 VNNI（int8 点积累加） */
 #define ACE_CPU_ISA_NEON    (1ull << 5)  /* ARM NEON（ARMv8 基线必含） */
+#define ACE_CPU_ISA_FMA     (1ull << 6)  /* x86 FMA3（融合乘加，需要 AVX） */
 
 /* ============================================================================
  * 不透明句柄
@@ -623,6 +624,28 @@ ACE_API int ace_cpu_atomic_xor_i32(int* p, int v);
 /* CPU ISA 运行期能力探测（OPT-T09/G9）：框架内部消费（分派表/能力上报），
  * 调用者无需感知 CPU 指令集差异。ACE_FORCE_CPU_ISA 可确定性降级。 */
 ACE_API uint64_t ace_cpu_isa_caps(void);
+
+/* 融合乘加：支持 FMA3 的 x86 走硬件指令，其余平台或 ACE_FORCE_CPU_ISA 降级到 std::fma。
+ * 两者均为 IEEE-754 单次舍入，有限/次正规/Inf 输入逐位一致；硬件能力只查询一次
+ * 并缓存在本 TU 静态变量中，不增加内核循环里的跨 DLL 调用。 */
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+__attribute__((target("fma")))
+inline float ace_detail_fma_hw(float x, float y, float z) { return std::fma(x, y, z); }
+#endif
+inline float ace_detail_fma(float a, float b, float c) {
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+    /* 平凡零初始化的静态缓存：避免 magic static 引入 libc++ 线程守卫依赖；
+     * 多线程同时写入的值恒相同，故 benign race 无害。 */
+    static int hw_ok = -1;
+    int use_hw = __atomic_load_n(&hw_ok, __ATOMIC_RELAXED);
+    if (use_hw < 0) {
+        use_hw = (ace_cpu_isa_caps() & ACE_CPU_ISA_FMA) != 0;
+        __atomic_store_n(&hw_ok, use_hw, __ATOMIC_RELAXED);
+    }
+    if (use_hw) return ace_detail_fma_hw(a, b, c);
+#endif
+    return std::fma(a, b, c);
+}
 }
 namespace ace { namespace cpu {
 inline thread_local int GID = 0, GID_X = 0, GID_Y = 0, GID_Z = 0;
@@ -735,7 +758,7 @@ inline unsigned short k_f32_to_bf16(float f) { return ace_detail_f32_to_bf16(f);
 static_assert(sizeof(float) == sizeof(unsigned int), "k_f32_to_u32_bits requires 32-bit float/uint");
 inline unsigned int k_f32_to_u32_bits(float f) { return std::bit_cast<unsigned int>(f); }
 inline float k_u32_to_f32_bits(unsigned int u) { return std::bit_cast<float>(u); }
-inline float k_fma(float a, float b, float c) { return std::fma(a, b, c); }
+inline float k_fma(float a, float b, float c) { return ace_detail_fma(a, b, c); }
 template<typename X> inline X k_ldg(const X* p, int i) { return p[i]; }
 /* OPT-M04/M05 CPU 静态路径：与 GPU JIT 前奏同名原语语义一致。
  * CPU 无缓存策略加载提示与预取指令，按文档退化为普通访问 / no-op；
