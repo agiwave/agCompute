@@ -263,6 +263,12 @@ Internal to the CPU backend; kernel sources, `ACE_KERNEL` usage and caller code 
   launch geometry auto **0.435 ms/launch** vs fixed `block=256` **14.3 ms/launch** (~33×).
 - **Verification**: full `ctest` **25/25** passing on 5 devices (CPU / CUDA GTX 1050 Ti /
   OpenCL UHD 630 / Vulkan ×2), wall time 126.0 s.
+- **Argument preload** (`include/ace.h`): the range entry loads kernel arguments once into a
+  local tuple before the loop (`cpu_load_member_args` / `cpu_call_member_loaded`, reference
+  parameters keep reference semantics) instead of re-reading the `args` array per element; the
+  compiler can then keep argument values loop-invariant and treat output stores as non-aliasing.
+  M1 host measurements are noisy: `vec_add` 6.7–8.7 GB/s and `fma_peak_est` 3.7–4.2 GFLOPS
+  (before: 6.8–7.1 GB/s / 3.4 GFLOPS), no regression; `ctest` 25/25.
 - **Not changed**: 2D/3D grids and block-level (`ACE_SHARED` / `BARRIER`) kernels still use the
   existing thread callback path; range fast path applies only when `is_1d` and a range entry exists.
 

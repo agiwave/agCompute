@@ -48,6 +48,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -962,6 +963,7 @@ extern "C" {
     int _ace_gid = first->gid, _ace_lid = first->lid, _ace_bid = first->bid; \
     const int _ace_bx = first->bsize_x; \
     ace_cpu_shared_begin(first->shared_mem, first->shared_mem_size); \
+    auto _ace_loaded = ace::cpu_load_member_args(&_AceKernel_##name<__VA_ARGS__>::name, args); \
     for (size_t _ace_i = 0; _ace_i < count; _ace_i++) { \
         ace::cpu::GID = _ace_gid; ace::cpu::GID_X = _ace_gid; \
         ace::cpu::LID = _ace_lid; ace::cpu::LID_X = _ace_lid; \
@@ -969,7 +971,7 @@ extern "C" {
         obj->GID = _ace_gid; obj->GID_X = _ace_gid; \
         obj->LID = _ace_lid; obj->LID_X = _ace_lid; \
         obj->BID = _ace_bid; obj->BID_X = _ace_bid; \
-        ace::cpu_call_member(obj, &_AceKernel_##name<__VA_ARGS__>::name, args); \
+        ace::cpu_call_member_loaded(obj, &_AceKernel_##name<__VA_ARGS__>::name, _ace_loaded); \
         _ace_gid++; \
         if (++_ace_lid == _ace_bx) { _ace_lid = 0; _ace_bid++; } \
     }
@@ -1462,6 +1464,35 @@ inline void cpu_call_member(C* obj, R (C::*fn)(Args...), void** args, std::index
 template <typename C, typename R, typename... Args>
 inline void cpu_call_member(C* obj, R (C::*fn)(Args...), void** args) {
     cpu_call_member(obj, fn, args, std::index_sequence_for<Args...>{});
+}
+
+/* 参数预加载：区间执行时在循环外把各参数值读入局部 tuple，循环内直接以
+ * 值/引用调用成员函数，避免编译器因输出指针可能别名 args 数组而逐元素
+ * 重新解引用参数（也便于循环向量化）。引用形参保持引用语义。 */
+template <typename P>
+using cpu_arg_storage_t = std::conditional_t<std::is_reference<P>::value, P, std::decay_t<P>>;
+
+template <typename C, typename R, typename... Args, size_t... Is>
+inline auto cpu_load_member_args_impl(R (C::*)(Args...), void** args, std::index_sequence<Is...>) {
+    return std::tuple<cpu_arg_storage_t<Args>...>(cpu_arg_getter<Args>::get(args[Is])...);
+}
+
+template <typename C, typename R, typename... Args>
+inline auto cpu_load_member_args(R (C::*fn)(Args...), void** args) {
+    return cpu_load_member_args_impl(fn, args, std::index_sequence_for<Args...>{});
+}
+
+template <typename C, typename R, typename... Args, size_t... Is>
+inline void cpu_call_member_loaded_impl(C* obj, R (C::*fn)(Args...),
+                                        const std::tuple<cpu_arg_storage_t<Args>...>& t,
+                                        std::index_sequence<Is...>) {
+    (obj->*fn)(std::get<Is>(t)...);
+}
+
+template <typename C, typename R, typename... Args>
+inline void cpu_call_member_loaded(C* obj, R (C::*fn)(Args...),
+                                   const std::tuple<cpu_arg_storage_t<Args>...>& t) {
+    cpu_call_member_loaded_impl(obj, fn, t, std::index_sequence_for<Args...>{});
 }
 
 namespace detail {
