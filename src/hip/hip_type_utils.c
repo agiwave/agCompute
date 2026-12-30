@@ -209,7 +209,8 @@ char* hip_translate_code(const hip_device_t* dev, const char* name, const char* 
                        strlen(HIP_ATOMIC_PREFIX) + strlen(HIP_WAVE_PREFIX) +
                        strlen(ACE_GPU_MIXED_PREFIX) + strlen(ACE_GPU_WARP_REDUCE) +
                        strlen(ACE_GPU_SUBGROUP_PREFIX) + strlen(ACE_GPU_VECTOR_PREFIX) +
-                       strlen(ACE_GPU_ASYNC_COPY_PREFIX) + strlen(HIP_DOT4_PREFIX) + 64;
+                       strlen(ACE_GPU_ASYNC_COPY_PREFIX) + strlen(HIP_DOT4_PREFIX) +
+                       strlen(ACE_SHARED_POLICY_PREFIX) + 64;
     char* out = (char*)malloc(total_len);
 
     char conv_macros[1024];
@@ -279,7 +280,7 @@ char* hip_translate_code(const hip_device_t* dev, const char* name, const char* 
         "#define kmin(a, b) fminf((a), (b))\n"
         "#define BARRIER() __syncthreads()\n"
         "#define ACE_SHARED(type, name, count) __shared__ __align__(16) type name[count]\n"
-        "%s%s%s%s%s%s%s%s"
+        "%s%s%s%s%s%s%s%s%s"
         "/*ACE_OPS*/\n"
         "%s"
         "extern \"C\" __global__ void%s %s%.*s\n",
@@ -298,6 +299,7 @@ char* hip_translate_code(const hip_device_t* dev, const char* name, const char* 
         ACE_GPU_VECTOR_PREFIX,
         ACE_GPU_ASYNC_COPY_PREFIX,
         HIP_DOT4_PREFIX,
+        ACE_SHARED_POLICY_PREFIX,
         helpers,
         lb_attr,
         name, (int)entry_len, entry_sig

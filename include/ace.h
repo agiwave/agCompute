@@ -488,6 +488,51 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 #define ACE_DEVICE_WARP_SIZE 1
 #endif
 
+/* ---- 共享内存容量自适应策略（宿主与内核同源的单一公式） ----
+ * 不同设备的每工作组共享内存上限不同，内核不应写死 ACE_SHARED 元素数。
+ * ACE_SHARED_ELEMS(bytes_per_item, max_items) 是纯整型常量表达式，按当前
+ * 设备能力派生 tile 元素数（恒 >= 1，不产生编译期超限失败）：
+ *   budget = (per_cu > max_shared) ? min(max_shared, per_cu / blocks_per_cu)
+ *                                  : max_shared
+ *   tile   = min(budget / bytes_per_item, max_items)   // max_items==0 表示不限
+ * bytes_per_item 是该 tile 内所有 ACE_SHARED 数组的每元素总字节数；
+ * max_items 是算法自身上界（如寄存器/循环变量约束），不是设备上限。
+ * 该公式同时用于 CPU/宿主与五端 JIT 前缀，与 ace_shared_plan_1d 恒等。
+ * 可在编译时通过 -DACE_SHARED_POLICY_BLOCKS_PER_CU=1 调整目标驻留块数
+ * （必须 >= 1；值越小单块可用共享越多、驻留块越少）。 */
+#ifndef ACE_SHARED_POLICY_BLOCKS_PER_CU
+#define ACE_SHARED_POLICY_BLOCKS_PER_CU 2
+#endif
+#ifndef ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU
+#define ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU ACE_DEVICE_MAX_SHARED_MEMORY
+#endif
+#define ACE_SHARED_POLICY_BUDGET(max_shared, per_cu, bpcu) \
+    (((per_cu) > (max_shared)) \
+        ? (((max_shared) < ((per_cu) / (bpcu))) ? (max_shared) : ((per_cu) / (bpcu))) \
+        : (max_shared))
+#define ACE_SHARED_POLICY_ELEMS(budget, bytes_per_item, max_items) \
+    (((max_items) > 0 && ((budget) / (bytes_per_item)) > (max_items)) \
+        ? (max_items) \
+        : ((((budget) / (bytes_per_item)) > 0) ? ((budget) / (bytes_per_item)) : 1))
+#define ACE_SHARED_ELEMS(bytes_per_item, max_items) \
+    ACE_SHARED_POLICY_ELEMS( \
+        ACE_SHARED_POLICY_BUDGET(ACE_DEVICE_MAX_SHARED_MEMORY, \
+                                 ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU, \
+                                 ACE_SHARED_POLICY_BLOCKS_PER_CU), \
+        (bytes_per_item), (max_items))
+
+/* 宿主侧共享内存规划：tile_elems 与内核 ACE_SHARED_ELEMS(bytes_per_item,
+ * max_items) 在当前设备上恒等；cfg 可直接传给 ace_kernel_launch/invoke。
+ * 若 bytes_per_item 本身超过设备预算（单个元素都无法驻留）返回
+ * ACE_ERROR_NOT_SUPPORTED 并打印诊断，区别于可自适应钳制的正常情形。 */
+typedef struct {
+    size_t tile_elems;      /* 与 ACE_SHARED_ELEMS 恒等的 tile 元素数 */
+    size_t budget_bytes;    /* 当前设备按策略可用的每块共享字节数 */
+    size_t block;           /* 建议工作组线程数 */
+    size_t grid;            /* 建议网格（grid-stride 友好，>=1） */
+    ace_launch_config_t cfg;/* 可直接用于启动的配置 */
+} ace_shared_plan_t;
+
 /* ============================================================================
  * 设备无关架构守卫（OPT-C04：JIT 期架构特化）
  * ============================================================================
@@ -598,6 +643,8 @@ extern "C" {
 ACE_API void ace_cpu_barrier(void);
 ACE_API void ace_cpu_shared_begin(void* base, size_t capacity);
 ACE_API void* ace_cpu_shared_alloc(size_t bytes);
+ACE_API void ace_cpu_shared_reset_overflow(void);
+ACE_API int ace_cpu_shared_overflow(void);
 typedef void (*ace_cpu_combine_fn)(void* dst, const void* src);
 ACE_API void ace_cpu_block_reduce(const void* val, void* work, int lid, int bsize,
                                   size_t elem_size, ace_cpu_combine_fn combine);
@@ -1317,6 +1364,14 @@ ACE_API ace_error_t ace_device_memory_info(ace_device_t dev, size_t* free_bytes,
  * ace_launch_1d(n, block) 的向上取整语义。 */
 ACE_API size_t ace_device_suggest_grid(ace_device_t dev, size_t block_threads);
 
+/* 共享内存自适应规划：用与内核 ACE_SHARED_ELEMS 相同的预算公式计算 tile，
+ * 并按设备启动几何策略填充 cfg（grid=ceil(n/block)，兼容 grid-stride 循环）。
+ * 参数与 ACE_SHARED_ELEMS 一致：bytes_per_item 为每 tile 元素的总共享字节，
+ * max_items 为算法上界（0=不限）；kernel 可为 NULL（按默认 256 线程块）。 */
+ACE_API ace_error_t ace_shared_plan_1d(ace_device_t dev, ace_kernel_t kernel,
+                                       size_t n, size_t bytes_per_item,
+                                       size_t max_items, ace_shared_plan_t* plan);
+
 /* ----------------------------------------------------------------------------
  * 内存管理（框架自动池化）
  * ---------------------------------------------------------------------------- */
@@ -1401,6 +1456,8 @@ ACE_API void ace_cpu_barrier(void);
  * ACE_SHARED 宏通过 ace_cpu_shared_alloc 分配，屏障后由后端重置偏移）。 */
 ACE_API void ace_cpu_shared_begin(void* base, size_t capacity);
 ACE_API void* ace_cpu_shared_alloc(size_t bytes);
+ACE_API void ace_cpu_shared_reset_overflow(void);
+ACE_API int ace_cpu_shared_overflow(void);
 
 /* CPU 块级集合原语（由 ace_core 内置实现，头文件仅薄转发；
  * 与 GPU 后端 JIT 注入的 k_reduce_xxx / k_prefix_scan 语义一致，五端统一。

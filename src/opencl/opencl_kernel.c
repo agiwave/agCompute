@@ -88,7 +88,9 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
         {
             size_t used = strlen(build_opts);
             snprintf(build_opts + used, sizeof(build_opts) - used,
-                     " -DACE_DEVICE_MAX_SHARED_MEMORY=%zu -DACE_DEVICE_MAX_THREADS=%d -DACE_DEVICE_COMPUTE_UNITS=%d -DACE_DEVICE_WARP_SIZE=%d",
+                     " -DACE_DEVICE_MAX_SHARED_MEMORY=%zu -DACE_DEVICE_MAX_SHARED_MEMORY_PER_CU=%zu"
+                     " -DACE_DEVICE_MAX_THREADS=%d -DACE_DEVICE_COMPUTE_UNITS=%d -DACE_DEVICE_WARP_SIZE=%d",
+                     d->max_shared_memory ? d->max_shared_memory : (size_t)32768,
                      d->max_shared_memory ? d->max_shared_memory : (size_t)32768,
                      d->max_threads > 0 ? d->max_threads : 256,
                      d->compute_units > 0 ? d->compute_units : 1,

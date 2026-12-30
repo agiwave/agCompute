@@ -78,9 +78,15 @@ static ace_error_t compile_and_cache_kernel(hip_device_t* d, ace_kernel_def_t* k
     opts[opt_count++] = include_opt;
     opts[opt_count++] = "-D__HIP_PLATFORM_AMD__=1";
     /* 设备能力编译宏：动态编译时注入实际设备资源上限，供内核按设备特化 */
-    char dev_shared_opt[96], dev_threads_opt[96], dev_cu_opt[64], dev_warp_opt[64];
+    char dev_shared_opt[96], dev_shared_per_cu_opt[96], dev_threads_opt[96];
+    char dev_cu_opt[64], dev_warp_opt[64];
     snprintf(dev_shared_opt, sizeof(dev_shared_opt), "-DACE_DEVICE_MAX_SHARED_MEMORY=%zu",
              d->props.sharedMemPerBlock > 0 ? (size_t)d->props.sharedMemPerBlock : (size_t)32768);
+    snprintf(dev_shared_per_cu_opt, sizeof(dev_shared_per_cu_opt),
+             "-DACE_DEVICE_MAX_SHARED_MEMORY_PER_CU=%zu",
+             d->props.sharedMemPerMultiprocessor > 0
+                 ? (size_t)d->props.sharedMemPerMultiprocessor
+                 : (size_t)(d->props.sharedMemPerBlock > 0 ? d->props.sharedMemPerBlock : 32768));
     snprintf(dev_threads_opt, sizeof(dev_threads_opt), "-DACE_DEVICE_MAX_THREADS=%d",
              d->max_threads > 0 ? d->max_threads : 256);
     snprintf(dev_cu_opt, sizeof(dev_cu_opt), "-DACE_DEVICE_COMPUTE_UNITS=%d",
@@ -88,6 +94,7 @@ static ace_error_t compile_and_cache_kernel(hip_device_t* d, ace_kernel_def_t* k
     snprintf(dev_warp_opt, sizeof(dev_warp_opt), "-DACE_DEVICE_WARP_SIZE=%d",
              d->props.warpSize > 0 ? d->props.warpSize : 64);
     opts[opt_count++] = dev_shared_opt;
+    opts[opt_count++] = dev_shared_per_cu_opt;
     opts[opt_count++] = dev_threads_opt;
     opts[opt_count++] = dev_cu_opt;
     opts[opt_count++] = dev_warp_opt;

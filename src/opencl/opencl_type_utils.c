@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <CL/cl.h>
 #include "ace.h"
+#include "core/ace_shared_policy.h"
 #include "opencl_backend.h"
 #include "opencl_kernel_ops_table.h"
 
@@ -443,7 +444,8 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
     size_t body_len = (size_t)(body_end - body_start);
     size_t total_len = strlen(name) + body_len + strlen(helpers) + 24576 +
                        strlen(type->extension) + strlen(type2->extension) + strlen(type->k_zero) +
-                       strlen(OCL_VECTOR_PREFIX) + strlen(OCL_SUBGROUP_REDUCE_NATIVE);
+                       strlen(OCL_VECTOR_PREFIX) + strlen(OCL_SUBGROUP_REDUCE_NATIVE) +
+                       strlen(ACE_SHARED_POLICY_PREFIX);
     char* out = (char*)malloc(total_len);
 
     char conv_macros[1024];
@@ -513,7 +515,7 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
         "#define kmin(a, b) fmin((float)(a), (float)(b))\n"
         "#define BARRIER() barrier(CLK_LOCAL_MEM_FENCE)\n"
         "#define ACE_SHARED(type, name, count) __local type name[count] __attribute__((aligned(16)))\n"
-        "%s%s%s%s%s%s"
+        "%s%s%s%s%s%s%s"
         "/*ACE_OPS*/\n"
         "%s",
         ext_all,
@@ -529,6 +531,7 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
         use_subgroups ? OCL_WARP_REDUCE_NATIVE : OCL_WARP_REDUCE_FALLBACK,
         sg_macros,
         OCL_VECTOR_PREFIX,
+        ACE_SHARED_POLICY_PREFIX,
         helpers
     );
     free(helpers);

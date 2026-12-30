@@ -93,9 +93,18 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     opts[2] = "--std=c++11";
     opts[3] = include_opt;
     /* 设备能力编译宏：动态编译时注入实际设备资源上限，供内核按设备特化 */
-    char dev_shared_opt[96], dev_threads_opt[96], dev_cu_opt[64], dev_warp_opt[64];
+    char dev_shared_opt[96], dev_shared_per_cu_opt[96], dev_threads_opt[96];
+    char dev_cu_opt[64], dev_warp_opt[64];
     snprintf(dev_shared_opt, sizeof(dev_shared_opt), "-DACE_DEVICE_MAX_SHARED_MEMORY=%zu",
              d->max_shared_memory ? d->max_shared_memory : (size_t)32768);
+    int per_cu_shared = 0;
+    if (cuDeviceGetAttribute(&per_cu_shared,
+                             CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR,
+                             d->device) != CUDA_SUCCESS || per_cu_shared <= 0) {
+        per_cu_shared = (int)(d->max_shared_memory ? d->max_shared_memory : 32768);
+    }
+    snprintf(dev_shared_per_cu_opt, sizeof(dev_shared_per_cu_opt),
+             "-DACE_DEVICE_MAX_SHARED_MEMORY_PER_CU=%zu", (size_t)per_cu_shared);
     snprintf(dev_threads_opt, sizeof(dev_threads_opt), "-DACE_DEVICE_MAX_THREADS=%d",
              d->max_threads > 0 ? d->max_threads : 256);
     snprintf(dev_cu_opt, sizeof(dev_cu_opt), "-DACE_DEVICE_COMPUTE_UNITS=%d",
@@ -103,6 +112,7 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     snprintf(dev_warp_opt, sizeof(dev_warp_opt), "-DACE_DEVICE_WARP_SIZE=%d",
              d->warp_size > 0 ? d->warp_size : 32);
     opts[opt_count++] = dev_shared_opt;
+    opts[opt_count++] = dev_shared_per_cu_opt;
     opts[opt_count++] = dev_threads_opt;
     opts[opt_count++] = dev_cu_opt;
     opts[opt_count++] = dev_warp_opt;

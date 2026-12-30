@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <vulkan/vulkan.h>
 #include "ace.h"
+#include "core/ace_shared_policy.h"
 #include "vulkan_backend.h"
 #include "vulkan_kernel_ops_table.h"
 #include "../ace_backend_api.h"
@@ -1603,9 +1604,11 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     char device_macros[2304];
     snprintf(device_macros, sizeof(device_macros),
              "#define ACE_DEVICE_MAX_SHARED_MEMORY %u\n"
+             "#define ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU %u\n"
              "#define ACE_DEVICE_MAX_THREADS %u\n"
              "#define ACE_DEVICE_COMPUTE_UNITS %u\n"
              "#define ACE_DEVICE_WARP_SIZE %u\n",
+             (unsigned)dev->dev->props.limits.maxComputeSharedMemorySize,
              (unsigned)dev->dev->props.limits.maxComputeSharedMemorySize,
              (unsigned)dev->dev->props.limits.maxComputeWorkGroupSize[0],
              (unsigned)(dev->dev->props.limits.maxComputeWorkGroupInvocations /
@@ -1642,7 +1645,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
              block[2] ? block[2] : 1u);
 
     /* 构建基础 GLSL 代码 */
-    size_t len = 16384 + strlen(local_size_decl) + strlen(device_macros) + strlen(buffers) + strlen(push_constants) + strlen(pc_access) +
+    size_t len = 16384 + strlen(local_size_decl) + strlen(device_macros) + strlen(ACE_SHARED_POLICY_PREFIX) + strlen(buffers) + strlen(push_constants) + strlen(pc_access) +
                  strlen(ext_all) + strlen(typedef_all) + strlen(shared_decls) +
                  strlen(conversion_macros) + strlen(body) + strlen(af_funcs) + strlen(atomic_ext) +
                  strlen(type->name) + strlen(type2->name) + strlen(devlib) + strlen(helpers_glsl) +
@@ -1652,6 +1655,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     snprintf(out, len,
         "#version 450\n"
         "%s" /* device_macros */
+        "%s" /* ACE_SHARED_POLICY_PREFIX */
         "%s" /* ext_all (ACE_T + ACE_T2 扩展声明) */
         "%s" /* atomic_ext */
         "%s" /* atomic_prefix */
@@ -1724,6 +1728,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
         "%s" /* body */
         "}\n",
         device_macros,
+        ACE_SHARED_POLICY_PREFIX,
         ext_all,
         atomic_ext,
         atomic_prefix,

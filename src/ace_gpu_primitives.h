@@ -16,6 +16,8 @@
 #ifndef ACE_GPU_PRIMITIVES_H
 #define ACE_GPU_PRIMITIVES_H
 
+#include "core/ace_shared_policy.h"
+
 static const char* ACE_GPU_MIXED_PREFIX =
     "#define ACE_LOOP_PRAGMA(x) _Pragma(#x)\n"
     "#define ACE_LOOP_UNROLL ACE_LOOP_PRAGMA(unroll)\n"
