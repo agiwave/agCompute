@@ -296,6 +296,28 @@ DEF_SHARED_ROW_K(port_shared_16k, 4096)   /* 16KB */
 DEF_SHARED_ROW_K(port_shared_32k, 8192)   /* 32KB：与生产 ags_linear_quant 相同 */
 DEF_SHARED_ROW_K(port_shared_64k, 16384)  /* 64KB */
 
+/* 自适应共享内存探针（P1/P2）：内核不写死元素数，按当前设备预算由
+ * ACE_SHARED_ELEMS(bytes_per_item, max_items) 派生 tile 大小；宿主侧用
+ * ace_shared_plan_1d 以同一公式派生 tile_elems 与启动几何，内核把实际
+ * tile 写回 meta[0]，宿主据此校验「宿主规划 == 内核编译结果」恒等。
+ * bytes_per_item 固定为 4B（float），使宿主与内核对预算的解读不随 dtype
+ * 仿真类型大小漂移。 */
+#define DEF_SHARED_ADAPTIVE(name, max_items) \
+ACE_KERNEL(name, \
+    void name(const float* in, float* out, int* meta) { \
+        ACE_SHARED(float, cache, ACE_SHARED_ELEMS(4, max_items)); \
+        int tile = ACE_SHARED_ELEMS(4, max_items); \
+        int row = BID; \
+        for (int i = LID; i < tile; i += BSIZE) cache[i] = in[row * tile + i]; \
+        BARRIER(); \
+        for (int i = LID; i < tile; i += BSIZE) out[row * tile + i] = cache[i] + 1.0f; \
+        if (row == 0 && LID == 0) meta[0] = tile; \
+    } \
+)
+
+DEF_SHARED_ADAPTIVE(port_shared_adaptive, 0)
+DEF_SHARED_ADAPTIVE(port_shared_adaptive_cap, 128)
+
 /* 视图（ace_buffer_offset）探针：out[i] = in[i]*2，in 为某 buffer 的视图。
  * 校验内核只访问视图数据区（偏移由后端施加，五端一致）。 */
 ACE_KERNEL(port_view_scale,
@@ -1471,6 +1493,103 @@ static int test_shared_64k(ace_device_t dev, void* ud) {
     (void)ud; return run_shared_sweep_size(dev, _ace_get_port_shared_64k(), 16384, "64KB");
 }
 
+/* 自适应共享内存：宿主规划与内核 ACE_SHARED_ELEMS 同源恒等校验。 */
+static int run_shared_adaptive_case(ace_device_t dev, ace_kernel_t k,
+                                    size_t bytes_per_item, size_t max_items,
+                                    const char* label) {
+    ace_device_props_t props;
+    ACE_TEST_CHECK(ace_device_props(dev, &props) == ACE_OK);
+    size_t max_shared = props.max_shared_memory ? (size_t)props.max_shared_memory : 32768u;
+    size_t per_cu = props.max_shared_memory_per_cu ? (size_t)props.max_shared_memory_per_cu : max_shared;
+    size_t budget = ACE_SHARED_POLICY_BUDGET(max_shared, per_cu, ACE_SHARED_POLICY_BLOCKS_PER_CU);
+    ACE_TEST_CHECK_MSG(bytes_per_item <= budget, "%s: bytes_per_item > budget", label);
+
+    const size_t nrows = 8;
+    ace_shared_plan_t p0, plan;
+    ACE_TEST_CHECK_MSG(ace_shared_plan_1d(dev, k, nrows * 256, bytes_per_item, max_items,
+                                          &p0) == ACE_OK,
+                       "%s: initial plan failed", label);
+    ACE_TEST_CHECK_MSG(p0.budget_bytes == budget,
+                       "%s: budget mismatch host=%zu props=%zu", label, p0.budget_bytes, budget);
+    ACE_TEST_CHECK_MSG(ace_shared_plan_1d(dev, k, nrows * p0.block, bytes_per_item, max_items,
+                                          &plan) == ACE_OK,
+                       "%s: final plan failed", label);
+    ACE_TEST_CHECK_MSG(plan.grid == nrows && plan.block == p0.block,
+                       "%s: plan geometry mismatch grid=%zu block=%zu", label, plan.grid, plan.block);
+    ACE_TEST_CHECK_MSG(plan.tile_elems * bytes_per_item <= budget,
+                       "%s: tile exceeds budget: %zu*%zu > %zu",
+                       label, plan.tile_elems, bytes_per_item, budget);
+    if (max_items > 0) {
+        ACE_TEST_CHECK_MSG(plan.tile_elems <= max_items, "%s: tile exceeds max_items", label);
+    }
+
+    size_t total = nrows * plan.tile_elems;
+    float* in = (float*)malloc(total * sizeof(float));
+    float* out = (float*)malloc(total * sizeof(float));
+    ACE_TEST_CHECK_MSG(in && out, "%s: host memory insufficient", label);
+    for (size_t i = 0; i < total; i++) in[i] = (float)(i % 251);
+    memset(out, 0, total * sizeof(float));
+    int meta = -1;
+
+    ace_buffer_t bin = NULL, bout = NULL, bmeta = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, total * sizeof(float), &bin) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, total * sizeof(float), &bout) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, sizeof(int), &bmeta) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(bin, in, total * sizeof(float)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(bmeta, &meta, sizeof(int)) == ACE_OK);
+
+    void* args[] = {bin, bout, bmeta};
+    size_t sizes[] = {0, 0, 0};
+    ACE_TEST_CHECK_MSG(ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &plan.cfg, args,
+                                         sizes, 3) == ACE_OK,
+                       "%s: launch failed", label);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bout, out, total * sizeof(float)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bmeta, &meta, sizeof(int)) == ACE_OK);
+
+    ACE_TEST_CHECK_MSG(meta == (int)plan.tile_elems,
+                       "%s: kernel ACE_SHARED_ELEMS=%d != host plan=%zu",
+                       label, meta, plan.tile_elems);
+    for (size_t i = 0; i < total; i++) {
+        ACE_TEST_CHECK_MSG(fabsf(out[i] - (in[i] + 1.0f)) < 1e-5f,
+                           "%s: adaptive shared roundtrip error [%zu]: got=%g expected=%g",
+                           label, i, out[i], in[i] + 1.0f);
+    }
+
+    free(in); free(out);
+    ace_buffer_free(bin); ace_buffer_free(bout); ace_buffer_free(bmeta);
+    return ACE_TEST_PASS;
+}
+
+static int test_shared_adaptive(ace_device_t dev, void* ud) {
+    (void)ud;
+    return run_shared_adaptive_case(dev, _ace_get_port_shared_adaptive(), 4, 0, "adaptive");
+}
+static int test_shared_adaptive_cap(ace_device_t dev, void* ud) {
+    (void)ud;
+    return run_shared_adaptive_case(dev, _ace_get_port_shared_adaptive_cap(), 4, 128, "adaptive_cap");
+}
+
+/* 规划 API 的输入与预算边界诊断：单元素即超预算时明确拒绝，不崩溃、不静默钳制。 */
+static int test_shared_adaptive_limits(ace_device_t dev, void* ud) {
+    (void)ud;
+    ace_device_props_t props;
+    ACE_TEST_CHECK(ace_device_props(dev, &props) == ACE_OK);
+    size_t max_shared = props.max_shared_memory ? (size_t)props.max_shared_memory : 32768u;
+    size_t per_cu = props.max_shared_memory_per_cu ? (size_t)props.max_shared_memory_per_cu : max_shared;
+    size_t budget = ACE_SHARED_POLICY_BUDGET(max_shared, per_cu, ACE_SHARED_POLICY_BLOCKS_PER_CU);
+    ace_shared_plan_t plan;
+    ACE_TEST_CHECK(ace_shared_plan_1d(NULL, NULL, 256, 4, 0, &plan) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_shared_plan_1d(dev, NULL, 256, 0, 0, &plan) == ACE_ERROR_INVALID);
+    ACE_TEST_CHECK(ace_shared_plan_1d(dev, NULL, 256, budget + 4, 0, &plan)
+                   == ACE_ERROR_NOT_SUPPORTED);
+    ACE_TEST_CHECK(ace_shared_plan_1d(dev, NULL, 0, 4, 0, &plan) == ACE_OK);
+    ACE_TEST_CHECK_MSG(plan.grid >= 1 && plan.tile_elems >= 1,
+                       "n=0 plan geometry invalid: grid=%zu tile=%zu",
+                       plan.grid, plan.tile_elems);
+    return ACE_TEST_PASS;
+}
+
 /* 视图一致性：内核参数/同步读写/填充/拷贝/释放安全全部按视图数据区
  * 寻址；越界视图拒绝。盯住 ace_buffer_offset 的跨后端语义（Vulkan 经
  * descriptor 偏移、CPU/CUDA/HIP 经各自地址空间，调用方不区分设备）。 */
@@ -1663,6 +1782,9 @@ static ace_test_case_t cases[] = {
     {"shared_lds_16k",     test_shared_16k,         NULL},
     {"shared_lds_32k",     test_shared_32k,         NULL},
     {"shared_lds_64k",     test_shared_64k,         NULL},
+    {"shared_adaptive",            test_shared_adaptive,            NULL},
+    {"shared_adaptive_cap",        test_shared_adaptive_cap,        NULL},
+    {"shared_adaptive_limits",     test_shared_adaptive_limits,     NULL},
     {"buffer_offset_view", test_buffer_offset_view, NULL},
     {"buffer_offset_nested_view", test_buffer_offset_nested_view, NULL},
 };
