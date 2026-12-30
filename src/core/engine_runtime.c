@@ -3,8 +3,11 @@
  * @brief Runtime extension API (ace_runtime.h) - stream/event/graph/
  *        async memory/P2P/native kernel pass-through dispatch.
  *
- * All extension ops are optional per backend; missing ops return
- * ACE_ERROR_NOT_SUPPORTED so callers can fall back to the base API.
+ * 自适应契约：可移植能力（视图异步内核/读写、managed/流序分配等价回退、
+ * prefetch/graph_upload 提示、基础流序查询与回调）在核心层内部消化后端差异，
+ * 永不向调用方返回 ACE_ERROR_NOT_SUPPORTED；仅语义上不可模拟的原生互操作
+ * （IPC 句柄、原生二进制模块、原生句柄、P2P）保留该错误码，调用方可用
+ * ace_runtime_caps 在初始化期一次性查询，无需逐次试错。
  */
 #include "engine_internal.h"
 
@@ -125,34 +128,46 @@ ace_error_t ace_stream_sync(ace_stream_t stream) {
 
 ace_error_t ace_stream_wait_event(ace_stream_t stream, ace_event_t event, unsigned int flags) {
     if (!stream || !event) return ACE_ERROR_INVALID;
-    if (!stream->dev || !stream->dev->backend || !stream->dev->backend->ops.streams ||
-        !stream->dev->backend->ops.streams->wait_event)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return stream->dev->backend->ops.streams->wait_event(stream->handle, event->handle, flags);
+    const ace_stream_ops_t* ops = stream->dev && stream->dev->backend
+                                      ? stream->dev->backend->ops.streams : NULL;
+    if (ops && ops->wait_event)
+        return ops->wait_event(stream->handle, event->handle, flags);
+    /* 无异步事件等待：阻塞等待事件完成，流序语义等价（调用方无需分支）。 */
+    return ace_event_sync(event);
 }
 
 ace_error_t ace_stream_query(ace_stream_t stream) {
     if (!stream) return ACE_ERROR_INVALID;
-    if (!stream->dev || !stream->dev->backend || !stream->dev->backend->ops.streams ||
-        !stream->dev->backend->ops.streams->query)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return stream->dev->backend->ops.streams->query(stream->handle);
+    const ace_stream_ops_t* ops = stream->dev && stream->dev->backend
+                                      ? stream->dev->backend->ops.streams : NULL;
+    if (ops && ops->query)
+        return ops->query(stream->handle);
+    /* 无非阻塞查询：等待流完成后回报已完成，语义等价（仅失去非阻塞性）。 */
+    return ace_stream_sync(stream);
 }
 
 ace_error_t ace_stream_is_capturing(ace_stream_t stream, int* capturing) {
     if (!stream || !capturing) return ACE_ERROR_INVALID;
-    if (!stream->dev || !stream->dev->backend || !stream->dev->backend->ops.streams ||
-        !stream->dev->backend->ops.streams->is_capturing)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return stream->dev->backend->ops.streams->is_capturing(stream->handle, capturing);
+    const ace_stream_ops_t* ops = stream->dev && stream->dev->backend
+                                      ? stream->dev->backend->ops.streams : NULL;
+    if (ops && ops->is_capturing)
+        return ops->is_capturing(stream->handle, capturing);
+    /* 无图捕获能力的后端恒不处于捕获状态。 */
+    *capturing = 0;
+    return ACE_OK;
 }
 
 ace_error_t ace_stream_launch_host_func(ace_stream_t stream, void (*fn)(void*), void* user_data) {
     if (!stream || !fn) return ACE_ERROR_INVALID;
-    if (!stream->dev || !stream->dev->backend || !stream->dev->backend->ops.streams ||
-        !stream->dev->backend->ops.streams->launch_host_func)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return stream->dev->backend->ops.streams->launch_host_func(stream->handle, fn, user_data);
+    const ace_stream_ops_t* ops = stream->dev && stream->dev->backend
+                                      ? stream->dev->backend->ops.streams : NULL;
+    if (ops && ops->launch_host_func)
+        return ops->launch_host_func(stream->handle, fn, user_data);
+    /* 无流序宿主回调：先等待此前的流上工作，再于宿主执行 fn，语义等价。 */
+    ace_error_t err = ace_stream_sync(stream);
+    if (err != ACE_OK) return err;
+    fn(user_data);
+    return ACE_OK;
 }
 
 /* ============================================================================
@@ -184,18 +199,20 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
 
     void* processed_args[MAX_INVOKE_ARGS];
     size_t arg_sizes[MAX_INVOKE_ARGS];
+    size_t offs[MAX_INVOKE_ARGS];
+    int has_offs = 0;
 
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
-            /* 异步启动路径暂不支持视图参数（kernel_launch_async 无偏移通道）：
-             * 统一返回 NOT_SUPPORTED，绝不静默按底层 buffer 起始处执行。 */
-            if (buf && buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
+            offs[i] = buf ? buf->offset : 0;
+            if (offs[i]) has_offs = 1;
         } else {
             processed_args[i] = args[i];
             arg_sizes[i] = sizes[i];
+            offs[i] = 0;
         }
     }
 
@@ -214,7 +231,19 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
     ace_profile_ctx_t pc;
     ace_profile_begin(dev, kernel, NULL, dtype, &cfg, stream, &pc);
     ace_error_t err;
-    if (dev->backend->ops.kernel_launch_async) {
+    if (has_offs) {
+        /* 视图参数走带偏移启动入口（五端均实现 kernel_launch_ex）：先排空 stream
+         * 再同步启动，视图数据区与流序均正确，避免视图像素错位或 NOT_SUPPORTED。 */
+        if (!dev->backend->ops.kernel_launch_ex) {
+            ace_profile_end(&pc, ACE_ERROR_NOT_SUPPORTED);
+            return ACE_ERROR_NOT_SUPPORTED;
+        }
+        err = ace_stream_sync(stream);
+        if (err == ACE_OK) {
+            err = dev->backend->ops.kernel_launch_ex(dev->handle, &kernel_def, &cfg,
+                                                     processed_args, arg_sizes, nargs, offs);
+        }
+    } else if (dev->backend->ops.kernel_launch_async) {
         err = dev->backend->ops.kernel_launch_async(dev->handle, &kernel_def, &cfg,
                                                     processed_args, arg_sizes, nargs,
                                                     stream->handle);
@@ -248,17 +277,20 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
 
     void* processed_args[MAX_INVOKE_ARGS];
     size_t arg_sizes[MAX_INVOKE_ARGS];
+    size_t offs[MAX_INVOKE_ARGS];
+    int has_offs = 0;
 
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
-            /* 同 ace_kernel_invoke_async：异步启动不支持视图参数，显式报错 */
-            if (buf && buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
+            offs[i] = buf ? buf->offset : 0;
+            if (offs[i]) has_offs = 1;
         } else {
             processed_args[i] = args[i];
             arg_sizes[i] = sizes[i];
+            offs[i] = 0;
         }
     }
 
@@ -276,7 +308,19 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
     ace_profile_ctx_t pc;
     ace_profile_begin(dev, kernel, NULL, dtype, cfg, stream, &pc);
     ace_error_t err;
-    if (dev->backend->ops.kernel_launch_async) {
+    if (has_offs) {
+        /* 同 ace_kernel_invoke_async：视图参数走 kernel_launch_ex 偏移通道 */
+        if (!dev->backend->ops.kernel_launch_ex) {
+            ace_profile_end(&pc, ACE_ERROR_NOT_SUPPORTED);
+            return ACE_ERROR_NOT_SUPPORTED;
+        }
+        err = ace_stream_sync(stream);
+        if (err == ACE_OK) {
+            err = dev->backend->ops.kernel_launch_ex(dev->handle, &kernel_def,
+                                                     cfg, processed_args, arg_sizes,
+                                                     nargs, offs);
+        }
+    } else if (dev->backend->ops.kernel_launch_async) {
         err = dev->backend->ops.kernel_launch_async(dev->handle, &kernel_def,
                                                     cfg, processed_args, arg_sizes,
                                                     nargs, stream->handle);
@@ -725,10 +769,11 @@ ace_error_t ace_event_sync(ace_event_t event) {
 
 ace_error_t ace_event_query(ace_event_t event) {
     if (!event) return ACE_ERROR_INVALID;
-    if (!event->dev || !event->dev->backend || !event->dev->backend->ops.events ||
-        !event->dev->backend->ops.events->query)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return event->dev->backend->ops.events->query(event->handle);
+    if (event->dev && event->dev->backend && event->dev->backend->ops.events &&
+        event->dev->backend->ops.events->query)
+        return event->dev->backend->ops.events->query(event->handle);
+    /* 无非阻塞查询：等待事件完成后回报已完成，语义等价 */
+    return ace_event_sync(event);
 }
 
 /* ============================================================================
@@ -800,11 +845,12 @@ ace_error_t ace_graph_launch(ace_stream_t stream, void* exec) {
 
 ace_error_t ace_graph_upload(ace_stream_t stream, void* exec) {
     if (!stream || !exec) return ACE_ERROR_INVALID;
-    if (!stream->dev || !stream->dev->backend || !stream->dev->backend->ops.graphs ||
-        !stream->dev->backend->ops.graphs->upload)
-        return ACE_ERROR_NOT_SUPPORTED;
     ace_graph_exec_t gx = (ace_graph_exec_t)exec;
     if (gx->dev != stream->dev) return ACE_ERROR_INVALID;
+    /* 预上传是性能提示：无原生上传的后端直接 no-op，不改变图重放语义 */
+    if (!stream->dev || !stream->dev->backend || !stream->dev->backend->ops.graphs ||
+        !stream->dev->backend->ops.graphs->upload)
+        return ACE_OK;
     return stream->dev->backend->ops.graphs->upload(stream->handle, gx->handle);
 }
 
@@ -837,14 +883,17 @@ ace_error_t ace_buffer_write_async(ace_buffer_t buf, const void* data,
     if (!data && size > 0) return ACE_ERROR_INVALID;
     if (size > buf->size) return ACE_ERROR_INVALID;
     if (!stream || stream->dev != buf->dev) return ACE_ERROR_INVALID;
-    /* mem_ext->write_async 无偏移通道：视图统一 NOT_SUPPORTED（各后端一致），
-     * 绝不静默写到底层 buffer 起始处。视图写入请用同步 ace_buffer_write。 */
-    if (buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
-    if (!buf->dev->backend || !buf->dev->backend->ops.mem_ext ||
-        !buf->dev->backend->ops.mem_ext->write_async)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return buf->dev->backend->ops.mem_ext->write_async(buf->dev->handle, buf->ptr,
-                                                   data, size, stream->handle);
+    if (!buf->dev->backend) return ACE_ERROR_BACKEND;
+    const ace_backend_ops_t* ops = &buf->dev->backend->ops;
+    if (buf->offset == 0 && ops->mem_ext && ops->mem_ext->write_async)
+        return ops->mem_ext->write_async(buf->dev->handle, buf->ptr,
+                                         data, size, stream->handle);
+    /* mem_ext->write_async 无偏移通道：排空 stream 后走带偏移的同步写入。
+     * 流序与视图数据区语义均正确，调用方无需因视图而改用同步接口。 */
+    ace_error_t err = ace_stream_sync(stream);
+    if (err != ACE_OK) return err;
+    if (!ops->mem_write) return ACE_ERROR_BACKEND;
+    return ops->mem_write(buf->dev->handle, buf->ptr, data, buf->offset, size);
 }
 
 ace_error_t ace_buffer_read_async(ace_buffer_t buf, void* data,
@@ -853,13 +902,16 @@ ace_error_t ace_buffer_read_async(ace_buffer_t buf, void* data,
     if (!data && size > 0) return ACE_ERROR_INVALID;
     if (size > buf->size) return ACE_ERROR_INVALID;
     if (!stream || stream->dev != buf->dev) return ACE_ERROR_INVALID;
-    /* 同 write_async：视图读取请用同步 ace_buffer_read。 */
-    if (buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
-    if (!buf->dev->backend || !buf->dev->backend->ops.mem_ext ||
-        !buf->dev->backend->ops.mem_ext->read_async)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return buf->dev->backend->ops.mem_ext->read_async(buf->dev->handle, data,
-                                                  buf->ptr, size, stream->handle);
+    if (!buf->dev->backend) return ACE_ERROR_BACKEND;
+    const ace_backend_ops_t* ops = &buf->dev->backend->ops;
+    if (buf->offset == 0 && ops->mem_ext && ops->mem_ext->read_async)
+        return ops->mem_ext->read_async(buf->dev->handle, data,
+                                        buf->ptr, size, stream->handle);
+    /* 同 write_async：排空 stream 后走带偏移的同步读取。 */
+    ace_error_t err = ace_stream_sync(stream);
+    if (err != ACE_OK) return err;
+    if (!ops->mem_read) return ACE_ERROR_BACKEND;
+    return ops->mem_read(buf->dev->handle, data, buf->ptr, buf->offset, size);
 }
 
 /* 流上区间拷贝核心：同设备直拷、跨设备 peer 优先、最后主机暂存 */
@@ -900,15 +952,15 @@ static ace_error_t ace_copy_async_range(ace_buffer_t dst, size_t dst_offset,
                                             dst->offset + dst_offset,
                                             src->offset + src_offset, size, stream->handle);
         }
-        /* 无异步拷贝：同步拷贝后同步流，保证流序语义 */
+        /* 无异步拷贝：先排空流，再同步区间拷贝（支持视图偏移） */
+        ace_error_t err = ace_stream_sync(stream);
+        if (err != ACE_OK) return err;
         if (ops->mem_copy) {
-            ace_error_t err = ops->mem_copy(dst->dev->handle, dst->ptr, src->ptr,
-                                            dst->offset + dst_offset,
-                                            src->offset + src_offset, size);
-            if (err == ACE_OK) err = ace_stream_sync(stream);
-            return err;
+            return ops->mem_copy(dst->dev->handle, dst->ptr, src->ptr,
+                                 dst->offset + dst_offset,
+                                 src->offset + src_offset, size);
         }
-        return ACE_ERROR_NOT_SUPPORTED;
+        return ace_copy_range_staged(dst, dst_offset, src, src_offset, size);
     }
 
     /* 跨设备同后端：优先 P2P 拷贝（drain 到目标设备的流） */
@@ -947,14 +999,21 @@ ace_error_t ace_buffer_memset_async(ace_buffer_t buf, size_t offset, int value,
         return ops->mem_ext->memset_async(buf->dev->handle, buf->ptr, buf->offset + offset,
                                           value, size, stream->handle);
     }
-    /* 无异步填充：同步填充后同步流，保持流序语义 */
+    /* 无异步填充：排空流后同步填充，保持流序与视图语义 */
+    ace_error_t err = ace_stream_sync(stream);
+    if (err != ACE_OK) return err;
     if (ops->mem_memset) {
-        ace_error_t err = ops->mem_memset(buf->dev->handle, buf->ptr, buf->offset + offset,
-                                          value, size);
-        if (err == ACE_OK) err = ace_stream_sync(stream);
-        return err;
+        return ops->mem_memset(buf->dev->handle, buf->ptr, buf->offset + offset,
+                               value, size);
     }
-    return ACE_ERROR_NOT_SUPPORTED;
+    /* 后端无 memset：经主机暂存按字节填充后写入目标视图区间 */
+    unsigned char* tmp = ace_host_staging(size);
+    if (!tmp) return ACE_ERROR_MEM;
+    memset(tmp, value & 0xFF, size);
+    if (!ops->mem_write) return ACE_ERROR_BACKEND;
+    err = ops->mem_write(buf->dev->handle, buf->ptr, tmp, buf->offset + offset, size);
+    if (size > 64u * 1024u * 1024u) free(tmp);
+    return err;
 }
 
 ace_error_t ace_buffer_copy_2d_async(ace_buffer_t dst, size_t dst_offset,
@@ -1045,9 +1104,11 @@ ace_error_t ace_buffer_release_mapped_ptr(ace_device_t dev, void* ptr) {
 
 ace_error_t ace_buffer_alloc_managed(ace_device_t dev, size_t size, ace_buffer_t* buf) {
     if (!dev || !buf) return ACE_ERROR_INVALID;
+    /* 无统一内存后端的设备（CPU/OpenCL/Vulkan 等）自动退化为常规设备分配：
+     * 缓冲区语义等价（可读写、可参与内核），仅失去自动主机迁移优化。 */
     if (!dev->backend || !dev->backend->ops.mem_ext ||
         !dev->backend->ops.mem_ext->alloc_managed)
-        return ACE_ERROR_NOT_SUPPORTED;
+        return ace_buffer_alloc(dev, size, buf);
 
     ace_buffer_t b = (ace_buffer_t)calloc(1, sizeof(*b));
     if (!b) return ACE_ERROR_MEM;
@@ -1061,10 +1122,6 @@ ace_error_t ace_buffer_alloc_managed(ace_device_t dev, size_t size, ace_buffer_t
     b->size = size;
     b->owned = 1;
     *buf = b;
-
-    /* Mirror ace_buffer_alloc: if the core layer has no mem_free hook but
-     * the backend supports it, free will still work because mem_free takes
-     * the backend buffer object as its second argument. No extra action. */
     return ACE_OK;
 }
 
@@ -1072,9 +1129,11 @@ ace_error_t ace_buffer_alloc_async(ace_device_t dev, size_t size, ace_buffer_t* 
                                    ace_stream_t stream) {
     if (!dev || !buf || !stream) return ACE_ERROR_INVALID;
     if (stream->dev != dev) return ACE_ERROR_INVALID;
+    /* 无流序分配的后端退化为常规设备分配（常规路径已带缓冲复用池），
+     * 语义等价，调用方无需区分流序能力。 */
     if (!dev->backend || !dev->backend->ops.mem_ext ||
         !dev->backend->ops.mem_ext->alloc_async)
-        return ACE_ERROR_NOT_SUPPORTED;
+        return ace_buffer_alloc(dev, size, buf);
 
     ace_buffer_t b = (ace_buffer_t)calloc(1, sizeof(*b));
     if (!b) return ACE_ERROR_MEM;
@@ -1095,11 +1154,17 @@ ace_error_t ace_buffer_alloc_async(ace_device_t dev, size_t size, ace_buffer_t* 
 ace_error_t ace_buffer_free_async(ace_buffer_t buf, ace_stream_t stream) {
     if (!buf || !buf->dev) return ACE_ERROR_INVALID;
     if (!stream || stream->dev != buf->dev) return ACE_ERROR_INVALID;
-    if (!buf->dev->backend || !buf->dev->backend->ops.mem_ext ||
-        !buf->dev->backend->ops.mem_ext->free_async)
-        return ACE_ERROR_NOT_SUPPORTED;
-    buf->dev->backend->ops.mem_ext->free_async(buf->dev->handle, buf->ptr, stream->handle);
-    free(buf);
+    if (!buf->owned) { free(buf); return ACE_OK; }
+    if (buf->dev->backend && buf->dev->backend->ops.mem_ext &&
+        buf->dev->backend->ops.mem_ext->free_async) {
+        buf->dev->backend->ops.mem_ext->free_async(buf->dev->handle, buf->ptr, stream->handle);
+        free(buf);
+        return ACE_OK;
+    }
+    /* 无流序释放：先排空 stream 再归还常规分配，流序与所有权语义一致 */
+    ace_error_t err = ace_stream_sync(stream);
+    if (err != ACE_OK) return err;
+    ace_buffer_free(buf);
     return ACE_OK;
 }
 
@@ -1141,11 +1206,21 @@ ace_error_t ace_host_unregister(ace_device_t dev, void* host_ptr) {
 
 ace_error_t ace_buffer_prefetch(ace_buffer_t buf, ace_device_t target) {
     if (!buf || !buf->dev || !target) return ACE_ERROR_INVALID;
-    if (!buf->dev->backend || !buf->dev->backend->ops.mem_ext ||
-        !buf->dev->backend->ops.mem_ext->prefetch)
-        return ACE_ERROR_NOT_SUPPORTED;
-    return buf->dev->backend->ops.mem_ext->prefetch(buf->dev->handle, buf->ptr,
-                                                target->handle);
+    /* 预取是性能提示：即使后端无原生预取、或当前缓冲并非可迁移的统一内存，
+     * 也不向调用方报错（例如 cuMemPrefetchAsync 对常规显存返回 INVALID_VALUE）。 */
+    if (buf->dev->backend && buf->dev->backend->ops.mem_ext &&
+        buf->dev->backend->ops.mem_ext->prefetch)
+        (void)buf->dev->backend->ops.mem_ext->prefetch(buf->dev->handle, buf->ptr,
+                                                       target->handle);
+    return ACE_OK;
+}
+
+/* 一次性运行时原生能力查询：只标记不可跨后端模拟的互操作能力。
+ * 可移植能力（视图异步内核/读写、managed/流序分配等价回退、提示型 API、
+ * 基础流/事件/图查询与回调、memset）由核心层自适应保证，无需查询。 */
+uint64_t ace_runtime_caps(ace_device_t dev) {
+    if (!dev || !dev->backend) return 0;
+    return dev->backend->ops.runtime_caps;
 }
 
 /* ============================================================================

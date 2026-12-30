@@ -607,6 +607,10 @@ typedef struct {
     /* 后端标识（用于 ace_backend_native_info） */
     ace_device_type_t device_type;
     const char* backend_name;
+    /* 不可模拟的原生互操作能力位（ACE_RUNTIME_CAP_*）：由后端按实际实现自报，
+     * 不根据函数指针非空猜测（某些后端挂载 stub 但恒返回 NOT_SUPPORTED）。
+     * 可移植能力由核心层自适应保证，不在此字段中体现。 */
+    uint64_t runtime_caps;
 } ace_backend_ops_t;
 
 /* ============================================================================

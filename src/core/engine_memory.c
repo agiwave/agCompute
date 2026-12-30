@@ -263,11 +263,23 @@ ace_error_t ace_buffer_memset(ace_buffer_t buf, size_t offset, int value, size_t
     if (!buf || !buf->dev) return ACE_ERROR_INVALID;
     if (offset > buf->size || size > buf->size - offset) return ACE_ERROR_INVALID;
     if (size == 0) return ACE_OK;
-    if (!buf->dev->backend || !buf->dev->backend->ops.mem_memset)
-        return ACE_ERROR_NOT_SUPPORTED;
-    /* offset 是视图数据区内的相对偏移：叠加视图起始偏移后传给后端 */
-    return buf->dev->backend->ops.mem_memset(buf->dev->handle, buf->ptr,
-                                             buf->offset + offset, value, size);
+    if (!buf->dev->backend) return ACE_ERROR_BACKEND;
+    if (buf->dev->backend->ops.mem_memset) {
+        /* offset 是视图数据区内的相对偏移：叠加视图起始偏移后传给后端 */
+        return buf->dev->backend->ops.mem_memset(buf->dev->handle, buf->ptr,
+                                                 buf->offset + offset, value, size);
+    }
+    /* 无原生 memset：经主机暂存按字节填充后写入目标视图区间，语义等价 */
+    unsigned char* tmp = ace_host_staging(size);
+    if (!tmp) return ACE_ERROR_MEM;
+    memset(tmp, value & 0xFF, size);
+    ace_error_t err = ACE_ERROR_BACKEND;
+    if (buf->dev->backend->ops.mem_write) {
+        err = buf->dev->backend->ops.mem_write(buf->dev->handle, buf->ptr, tmp,
+                                               buf->offset + offset, size);
+    }
+    if (size > ACE_STG_MAX_KEEP) free(tmp);
+    return err;
 }
 
 ace_error_t ace_buffer_copy_2d(ace_buffer_t dst, size_t dst_offset, size_t dst_pitch,

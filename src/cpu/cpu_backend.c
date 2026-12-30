@@ -304,6 +304,28 @@ static ace_error_t cpu_stream_launch_host_func(void* stream, void (*fn)(void*), 
     if (fn) fn(user_data);
     return ACE_OK;
 }
+static ace_error_t cpu_stream_wait_value32(void* stream, const void* addr,
+                                            uint32_t value, unsigned int flags) {
+    (void)stream; (void)flags;
+    if (!addr) return ACE_ERROR_INVALID;
+    /* CPU 后端内核同步执行，addr 为主机可见地址；按原子语义等待目标值，
+     * 与 CUDA cuStreamWaitValue32 的 GEQ 语义一致。 */
+    const volatile uint32_t* p = (const volatile uint32_t*)addr;
+    for (;;) {
+#if defined(__GNUC__) || defined(__clang__)
+        uint32_t cur = __atomic_load_n((const uint32_t*)p, __ATOMIC_ACQUIRE);
+#else
+        uint32_t cur = *p;
+#endif
+        if (cur >= value) return ACE_OK;
+#ifdef _WIN32
+        SwitchToThread();
+#else
+        usleep(1);
+#endif
+    }
+}
+
 static ace_error_t cpu_stream_create_with_priority(void* dev, int priority, void** stream) {
     (void)priority;
     return cpu_stream_create(dev, stream);
@@ -318,6 +340,7 @@ static const ace_stream_ops_t cpu_stream_ops = {
     .is_capturing = cpu_stream_is_capturing,
     .launch_host_func = cpu_stream_launch_host_func,
     .create_with_priority = cpu_stream_create_with_priority,
+    .wait_value32 = cpu_stream_wait_value32,
 };
 
 /* ============================================================================
@@ -497,6 +520,9 @@ static ace_backend_ops_t cpu_ops = {
     .streams = &cpu_stream_ops,
     .events = &cpu_event_ops,
     .mem_ext = &cpu_mem_ext_ops,
+    .runtime_caps = ACE_RUNTIME_CAP_NATIVE_HANDLE |
+                    ACE_RUNTIME_CAP_PINNED_HOST |
+                    ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT,
 };
 
 ACE_DEFINE_BACKEND(ACE_BACKEND_DEVICE_CPU, "CPU", &cpu_ops)

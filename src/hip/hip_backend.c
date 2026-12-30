@@ -61,6 +61,12 @@ static void hip_ops_init(void) {
     hip_ops.kernel_launch_async = hip_kernel_launch_async;
     hip_ops.device_type = ACE_BACKEND_DEVICE_HIP;
     hip_ops.backend_name = "HIP";
+    hip_ops.runtime_caps = ACE_RUNTIME_CAP_NATIVE_MODULE |
+                           ACE_RUNTIME_CAP_NATIVE_HANDLE |
+                           ACE_RUNTIME_CAP_PINNED_HOST |
+                           ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT |
+                           ACE_RUNTIME_CAP_P2P |
+                           ACE_RUNTIME_CAP_GRAPH_CAPTURE;
     hip_register_ext_ops(&hip_ops);
 }
 

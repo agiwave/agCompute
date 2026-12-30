@@ -31,6 +31,8 @@ static void vk_ops_init(void) {
     vk_ops.kernel_launch_ex = vk_kernel_launch_ex;
     vk_ops.device_type = (ace_device_type_t)ACE_BACKEND_DEVICE_VULKAN;
     vk_ops.backend_name = "Vulkan";
+    vk_ops.runtime_caps = ACE_RUNTIME_CAP_NATIVE_MODULE |
+                          ACE_RUNTIME_CAP_NATIVE_HANDLE;
     vk_register_ext_ops(&vk_ops);
 }
 

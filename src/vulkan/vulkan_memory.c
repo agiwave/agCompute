@@ -458,7 +458,9 @@ void vk_mem_free(void* dev, void* ptr) {
     vk_buffer_t* buf = (vk_buffer_t*)ptr;
 
     if (buf->mapped) vkUnmapMemory(buf->dev->device, buf->memory);
-    if (buf->staging) vkDestroyBuffer(buf->dev->device, buf->staging, NULL);
+    /* managed 缓冲的 staging 与 buffer 别名同一 VkBuffer，避免重复销毁 */
+    if (buf->staging && buf->staging != buf->buffer)
+        vkDestroyBuffer(buf->dev->device, buf->staging, NULL);
     if (buf->buffer) vkDestroyBuffer(buf->dev->device, buf->buffer, NULL);
     if (buf->memory) vkFreeMemory(buf->dev->device, buf->memory, NULL);
     free(buf);

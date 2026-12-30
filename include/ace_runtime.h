@@ -10,9 +10,15 @@
  *      绕过 JIT，作为性能无损的生产路径（JIT 路径保留给通用/长尾设备）
  *   4. 后端原生扩展入口：后端未覆盖的能力可直接触达原生句柄
  *
- * 设计原则：
- *   - 所有新 API 均为可选能力：后端未实现时返回 ACE_ERROR_NOT_SUPPORTED，
- *     调用方应回退到 ace.h 中的同步基础 API。
+ * 设计原则（自适应契约）：
+ *   - 所有可移植能力由核心层内部消化后端差异，调用方无需判断支持与否：
+ *     视图异步内核启动/读写（自动排空流后走带偏移路径）、managed/流序分配
+ *     （自动退化为常规设备分配）、预取/图上传提示（no-op）、基础流/事件查询
+ *     与宿主回调、memset 均保证返回 ACE_OK（或具体执行错误），不返回
+ *     ACE_ERROR_NOT_SUPPORTED。
+ *   - 仅语义上不可模拟的原生互操作（IPC 句柄、预编译原生模块、原生句柄、
+ *     页锁定 MAPPED host、跨后端 P2P）保留 ACE_ERROR_NOT_SUPPORTED；调用方
+ *     可在初始化期用 ace_runtime_caps(dev) 一次性查询，无需逐次试错。
  *   - 不透明句柄（ace_stream_t / ace_event_t / ace_graph_t / ace_module_t）
  *     由核心层分配，内部携带后端句柄，跨后端行为一致。
  *   - 与现有 ace_kernel_t 体系兼容：预编译模块经 ace_native_kernel_launch 启动，
@@ -38,6 +44,20 @@ extern "C" {
 #define ACE_ERROR_NO_PEER       -11  /* 设备间不支持 P2P 访问 */
 #endif
 
+/* 一次性运行时能力查询（初始化期调用，不进入内核 JIT 宏）：
+ * 只标记不可跨后端模拟的原生互操作能力；位定义一旦发布不得复用。
+ * 未置位时相应 API 必然返回 ACE_ERROR_NOT_SUPPORTED，调用方走可移植路径即可；
+ * 置位仅表示该能力族存在，个别入口仍可能受设备/驱动条件限制而返回错误。 */
+#define ACE_RUNTIME_CAP_IPC_HANDLE         (1ull << 0) /* 跨进程共享句柄导出/导入 */
+#define ACE_RUNTIME_CAP_NATIVE_MODULE      (1ull << 1) /* 预编译二进制内核直通 */
+#define ACE_RUNTIME_CAP_NATIVE_HANDLE      (1ull << 2) /* 原生设备/缓冲句柄触达 */
+#define ACE_RUNTIME_CAP_PINNED_HOST        (1ull << 3) /* 页锁定且设备可见的主机内存 */
+#define ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT  (1ull << 4) /* 设备侧流序等待内存值 */
+#define ACE_RUNTIME_CAP_P2P                (1ull << 5) /* 同后端设备间 P2P 访问 */
+#define ACE_RUNTIME_CAP_GRAPH_CAPTURE      (1ull << 6) /* 原生图捕获与重放 */
+
+ACE_API uint64_t ace_runtime_caps(ace_device_t dev);
+
 /* ============================================================================
  * Stream - 异步执行队列
  * ============================================================================ */
@@ -55,7 +75,8 @@ ACE_API ace_error_t ace_stream_create_with_priority(ace_device_t dev, int priori
 
 /* 流序等待内存值（addr 为设备可见的映射主机地址或设备地址）：
  * ACE_STREAM_WAIT_VALUE_GEQ 表示等待 *addr >= value；不占用计算单元自旋，
- * 期间同一上下文的其它流仍可正常提交工作。不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
+ * 期间同一上下文的其它流仍可正常提交工作。无设备侧等待能力的后端返回
+ * ACE_ERROR_NOT_SUPPORTED；可用 ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT 查询。 */
 #define ACE_STREAM_WAIT_VALUE_GEQ 0x1u
 ACE_API ace_error_t ace_stream_wait_value32(ace_stream_t stream, const void* addr,
                                             uint32_t value, unsigned int flags);
@@ -79,7 +100,7 @@ ACE_API ace_error_t ace_stream_is_capturing(ace_stream_t stream, int* capturing)
 ACE_API ace_error_t ace_stream_launch_host_func(ace_stream_t stream, void (*fn)(void*), void* user_data);
 
 /* 在流上执行内核（异步；与 ace_kernel_invoke 相同的参数模型）。
- * 后端不支持时返回 ACE_ERROR_NOT_SUPPORTED。 */
+ * 视图参数自动走带偏移启动，无异步入口的后端退化为同步启动，调用方无需分支。 */
 ACE_API ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
                                             ace_dtype_t dtype, size_t n,
                                             void** args, const size_t* sizes, int nargs,
@@ -208,7 +229,8 @@ ACE_API ace_error_t ace_event_query(ace_event_t event);
 
 typedef struct ace_graph_* ace_graph_t;
 
-/* 在流上开始捕获（捕获期间该流上的 launch/copy 入队为图节点而非执行） */
+/* 在流上开始捕获（捕获期间该流上的 launch/copy 入队为图节点而非执行）。
+ * 仅 CUDA/HIP 提供；可用 ACE_RUNTIME_CAP_GRAPH_CAPTURE 一次性查询。 */
 ACE_API ace_error_t ace_graph_begin_capture(ace_stream_t stream);
 
 /* 结束捕获，生成可实例化的图 */
@@ -224,7 +246,7 @@ ACE_API ace_error_t ace_graph_instantiate(ace_graph_t graph, void** exec);
 ACE_API ace_error_t ace_graph_launch(ace_stream_t stream, void* exec);
 
 /* 预上传图到设备（性能提示；exec 由 ace_graph_instantiate 生成）。
- * 不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
+ * 无原生上传的后端自动 no-op 返回 ACE_OK。 */
 ACE_API ace_error_t ace_graph_upload(ace_stream_t stream, void* exec);
 
 /* 销毁实例 */
@@ -271,7 +293,7 @@ ACE_API ace_error_t ace_device_enable_peer(ace_device_t dev, ace_device_t peer);
 
 /* 导出 buffer 的跨进程共享内存句柄。handle_out 为 ACE 分配的进程内不透明
  * 句柄对象，使用完毕调用 ace_buffer_release_mem_handle 释放（不释放底层 buffer）。
- * 不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
+ * 不支持的后端返回 ACE_ERROR_NOT_SUPPORTED（查 ACE_RUNTIME_CAP_IPC_HANDLE）。 */
 ACE_API ace_error_t ace_buffer_export_mem_handle(ace_buffer_t buf, void** handle_out);
 
 /* 释放 ace_buffer_export_mem_handle 返回的句柄对象（不释放底层 buffer）。
@@ -290,13 +312,14 @@ ACE_API ace_error_t ace_buffer_import_mem_handle(ace_device_t dev, const void* h
  * dev 须与 import 时一致）。不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
 ACE_API ace_error_t ace_buffer_release_mapped_ptr(ace_device_t dev, void* ptr);
 
-/* 统一内存分配（CPU/GPU 共享指针；不支持的后端返回 NOT_SUPPORTED） */
+/* 统一内存分配（CPU/GPU 共享指针）；无统一内存的后端自动退化为常规设备分配，
+ * 语义等价，调用方无需区分。 */
 ACE_API ace_error_t ace_buffer_alloc_managed(ace_device_t dev, size_t size,
                                              ace_buffer_t* buf);
 
 /* 流序异步设备内存分配/释放：与指定 stream 上的工作保持顺序，不阻塞宿主线程，
  * 图已启动或图捕获期间也可安全调用。分配出的 buffer 应使用 ace_buffer_free_async 释放。
- * 不支持的后端返回 ACE_ERROR_NOT_SUPPORTED。 */
+ * 无流序分配的后端自动退化为常规同步分配/释放（先排空 stream）。 */
 ACE_API ace_error_t ace_buffer_alloc_async(ace_device_t dev, size_t size,
                                            ace_buffer_t* buf, ace_stream_t stream);
 ACE_API ace_error_t ace_buffer_free_async(ace_buffer_t buf, ace_stream_t stream);

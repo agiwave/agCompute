@@ -133,6 +133,7 @@ static void ocl_ops_init(void) {
     ocl_ops.kernel_launch_ex = ocl_kernel_launch_ex;
     ocl_ops.device_type = (ace_device_type_t)ACE_BACKEND_DEVICE_OPENCL;
     ocl_ops.backend_name = "OpenCL";
+    ocl_ops.runtime_caps = ACE_RUNTIME_CAP_NATIVE_HANDLE;
     ocl_register_ext_ops(&ocl_ops);
 }
 

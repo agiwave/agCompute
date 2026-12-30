@@ -731,36 +731,9 @@ static ace_error_t ocl_release_mapped_ptr(void* dev, void* ptr) {
 /* Managed memory: prefer fine-grain system SVM when the platform supports
  * it (CPU + GPU coherent); otherwise fall back to coarse-grain device SVM.
  * The wrapper lets ocl_mem_free / native launch recognize SVM objects. */
-static ace_error_t ocl_alloc_managed(void* dev, size_t size, void** ptr) {
-    ocl_device_t* d = (ocl_device_t*)dev;
-    if (!d || !ptr) return ACE_ERROR_DEVICE;
-
-    void* svm = NULL;
-
-    /* Try fine-grain system allocator first (ROCm supports it on integrated
-     * and, with xGMI, on discrete setups). */
-    svm = clSVMAlloc(d->context,
-                     CL_MEM_READ_WRITE | CL_MEM_SVM_FINE_GRAIN_BUFFER |
-                     CL_MEM_SVM_ATOMICS,
-                     size, 0);
-    if (!svm) {
-        /* Coarse-grain device memory fallback. */
-        svm = clSVMAlloc(d->context, CL_MEM_READ_WRITE, size, 0);
-    }
-    if (!svm) {
-        printf("[OpenCL] clSVMAlloc failed (%llu bytes)\n", (unsigned long long)size);
-        return ACE_ERROR_MEM;
-    }
-
-    ocl_svm_wrap_t* w = (ocl_svm_wrap_t*)calloc(1, sizeof(*w));
-    if (!w) { clSVMFree(d->context, svm); return ACE_ERROR_MEM; }
-    w->svm_ptr = svm;
-    w->size = size;
-    w->context = d->context;
-    w->is_svm = 1;
-    *ptr = (void*)w;
-    return ACE_OK;
-}
+/* OpenCL SVM 尚未接入内核参数编组（kernel_launch_ex 只读 ocl_buffer_t.mem），
+ * 因此不暴露 alloc_managed：核心层自动退化为常规设备分配，保证读写/拷贝/
+ * 填充/内核启动全路径完整可用，而不是返回一个无法参与内核的 SVM 包装对象。 */
 
 /* Prefetch: force page migration by enqueuing a blocking self-copy through
  * the target device's queue. For coarse-grain SVM this moves the allocation
@@ -813,7 +786,6 @@ static const ace_mem_ext_ops_t g_ocl_mem_ext_ops = {
     .export_mem_handle    = ocl_export_mem_handle,
     .import_mem_handle    = ocl_import_mem_handle,
     .release_mapped_ptr   = ocl_release_mapped_ptr,
-    .alloc_managed        = ocl_alloc_managed,
     .prefetch             = ocl_prefetch,
     .device_native_handle = ocl_device_native_handle,
     .buffer_native_ptr    = ocl_buffer_native_ptr,

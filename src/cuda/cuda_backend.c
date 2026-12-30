@@ -67,6 +67,13 @@ static void cuda_ops_init(void) {
     cuda_ops.kernel_launch_async = cuda_kernel_launch_async;
     cuda_ops.device_type = (ace_device_type_t)ACE_BACKEND_DEVICE_CUDA;
     cuda_ops.backend_name = "CUDA";
+    cuda_ops.runtime_caps = ACE_RUNTIME_CAP_IPC_HANDLE |
+                            ACE_RUNTIME_CAP_NATIVE_MODULE |
+                            ACE_RUNTIME_CAP_NATIVE_HANDLE |
+                            ACE_RUNTIME_CAP_PINNED_HOST |
+                            ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT |
+                            ACE_RUNTIME_CAP_P2P |
+                            ACE_RUNTIME_CAP_GRAPH_CAPTURE;
     cuda_register_ext_ops(&cuda_ops);
 }
 
