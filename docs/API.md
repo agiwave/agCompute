@@ -171,6 +171,10 @@ ace_error_t ace_buffer_alloc(ace_device_t dev, size_t size, ace_buffer_t* buf);
 /* Free device memory */
 void ace_buffer_free(ace_buffer_t buf);
 
+/* Create a non-owning view of [byte_offset, byte_offset + size) in buf */
+ace_error_t ace_buffer_offset(ace_buffer_t buf, size_t byte_offset, size_t size,
+                              ace_buffer_t* out);
+
 /* Write data to the device (asynchronous) */
 ace_error_t ace_buffer_write(ace_buffer_t buf, const void* data, size_t size);
 
@@ -193,6 +197,19 @@ Read, write, and copy all check `size <= buffer.size` and return `ACE_ERROR_INVA
 Async variants (`ace_buffer_memset_async` / `ace_buffer_copy_2d_async`), `ace_buffer_copy_async`
 (prefers P2P across devices), `ace_host_register` / `ace_host_unregister`, and `ace_graph_upload`
 are described in `ace_runtime.h`.
+
+**Buffer views (`ace_buffer_offset`)**: creates a non-owning view of `[byte_offset,
+byte_offset + size)` relative to `buf`'s data region (bounds violations return
+`ACE_ERROR_INVALID`; nested views accumulate offsets). A view behaves like an independent
+buffer on **all five backends** — the engine and backends apply the byte offset internally
+(descriptor offset on Vulkan, sub-buffer on OpenCL, base adjustment on CPU/CUDA/HIP), so
+callers do not need device-specific code. `ace_buffer_read` / `write` / `copy` / `memset` /
+`copy_2d`, their async range variants (`copy_async`, `memset_async`, `copy_2d_async`), and
+synchronous `ace_kernel_invoke` / `ace_kernel_launch` all honor the view offset.
+`ace_buffer_free(view)` frees only the view wrapper, leaving the underlying buffer intact.
+**Unsupported with views** (return `ACE_ERROR_NOT_SUPPORTED` rather than silently accessing
+the underlying buffer start): `ace_buffer_write_async` / `ace_buffer_read_async`,
+`ace_kernel_invoke_async` / `ace_kernel_launch_async`, and `ace_native_kernel_launch`.
 
 **Example:**
 ```c

@@ -11,6 +11,18 @@
 | CPU | Complete | Macro expansion to source string + C++ class templates, unified kernels execute directly |
 | Metal | Not implemented | Not implemented |
 
+## Cross-Backend View Semantics
+
+`ace_buffer_offset` creates a non-owning view of `[byte_offset, byte_offset + size)` in a
+buffer (nested views accumulate offsets). Offsets are applied internally per backend:
+Vulkan uses `VkDescriptorBufferInfo.offset`, OpenCL uses `clCreateSubBuffer(REGION)`,
+CPU uses data-pointer arithmetic, CUDA/HIP advance the device base pointer in `kernel_launch_ex`.
+`ace_buffer_read/write/copy/memset/copy_2d`, their async range variants, and synchronous
+kernel launches honor views consistently; async H2D/D2H transfers and async/native kernel
+launches reject view arguments with `ACE_ERROR_NOT_SUPPORTED` instead of silently reading
+the underlying buffer start. Covered by `buffer_offset_view` and
+`buffer_offset_nested_view` in `Portability_Test`.
+
 ## Data Type Support Matrix
 
 | Data type | Size | CUDA | HIP | OpenCL | Vulkan | CPU | Notes |
@@ -165,7 +177,10 @@ Each backend contains:
     subgroup width prefers `CL_DEVICE_SUB_GROUP_SIZES_INTEL`; the default fallback path has `warp_size=1`,
     and when native subgroups are enabled with `ACE_OCL_SUBGROUPS=1` it matches `ACE_DEVICE_WARP_SIZE`
   - Stream extensions: `wait_event` / `query` / `is_capturing` / `launch_host_func`;
-    events support `query` (command recording enqueues a lightweight marker; queue profiling stays off)
+    events support `query` (command recording enqueues a lightweight marker; queue profiling stays off).
+    `launch_host_func` uses a marker + `clSetEventCallback` trigger with ordered serial dispatch;
+    `ace_stream_sync` / `ace_stream_destroy` drain in-flight callbacks before returning, matching
+    `cuLaunchHostFunc` stream-order semantics
   - Memory extensions: `wrap_native` (wraps an external `cl_mem`, `owned=0`); graph capture has no native API and returns `ACE_ERROR_NOT_SUPPORTED`
 - **Notes**: some devices may lack `cl_khr_fp16`; `cl_khr_subgroups` built-ins are unusable on some drivers, so the workgroup fallback is used by default
 
@@ -185,6 +200,7 @@ Each backend contains:
   - Stream extensions: `sync` / `query` (non-blocking fence query) / `wait_event`
   - Events are implemented as "submit an empty batch": the batch is ordered after already-enqueued stream work, so its completion implies that all stream work before `record` has completed. The event carries its own fence as the host-side observation point: `sync` waits on the fence and `query` checks its status; `wait_event` attaches `pWaitSemaphores` to the next `vkQueueSubmit` (timeline events also carry a `VkTimelineSemaphoreSubmitInfo` target value), so the queue waits on the GPU side without blocking the host
   - **Note**: `pWaitDstStageMask` is optional in the Vulkan spec, but Intel ANV and Mesa crash inside `vkQueueSubmit` when it is `NULL`, so it is explicitly set to `TOP_OF_PIPE`
+  - **Note**: `vk_shutdown` destroys the device and all associated objects but intentionally skips `vkDestroyInstance`; on NVIDIA 595.x with OpenCL/CUDA ICDs co-loaded in the same process, explicit instance teardown unloads the shared `libnvidia-glcore` and crashes in `dlclose`. The instance is reclaimed at process exit
   - Software FP16/BF16 conversion (`f16_to_f32` / `f32_to_f16` / `bf16_to_f32` / `f32_to_bf16`) is bit-exact with the header-inline host helpers (`ace_detail_*` in `include/ace.h`) (round-to-nearest-even, subnormals, underflow, Inf/NaN)
   - **Memory allocation (internal)**: prefers `DEVICE_LOCAL` memory — `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` (ideally `HOST_CACHED`) when available, so integrated GPUs keep the direct mapped path; otherwise unmapped device-local memory on discrete GPUs with transparent host transfers through a reusable per-device staging buffer + `vkCmdCopyBuffer` (`vkCmdFillBuffer` for aligned memsets). CPU reads of write-combined mapped memory are routed through the cached staging path. The same-device D2D copy path uses `vkCmdCopyBuffer` directly.
 - **Extension requirements**:
@@ -221,7 +237,7 @@ baselines are maintained in [`DEVICES.md`](DEVICES.md). Performance measurements
 internal tuning mechanisms are in [`PERFORMANCE.md`](PERFORMANCE.md); per-technique status is in
 [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md).
 
-Current host (2026-12-29, CPU + CUDA GTX 1050 Ti + OpenCL UHD 630 + Vulkan ×2): full `ctest`
+Current host (2026-12-30, CPU + CUDA GTX 1050 Ti + OpenCL UHD 630 + Vulkan ×2): full `ctest`
 **26/26 passed** (including `AB_Harness_Test`). Linux 8-device baseline (M3): **22/22 passed**.
 
 ### Performance Alignment
