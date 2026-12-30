@@ -207,9 +207,13 @@ callers do not need device-specific code. `ace_buffer_read` / `write` / `copy` /
 `copy_2d`, their async range variants (`copy_async`, `memset_async`, `copy_2d_async`), and
 synchronous `ace_kernel_invoke` / `ace_kernel_launch` all honor the view offset.
 `ace_buffer_free(view)` frees only the view wrapper, leaving the underlying buffer intact.
-**Unsupported with views** (return `ACE_ERROR_NOT_SUPPORTED` rather than silently accessing
-the underlying buffer start): `ace_buffer_write_async` / `ace_buffer_read_async`,
-`ace_kernel_invoke_async` / `ace_kernel_launch_async`, and `ace_native_kernel_launch`.
+Async views (`ace_buffer_write_async` / `ace_buffer_read_async`,
+`ace_kernel_invoke_async` / `ace_kernel_launch_async`) also honor the view offset: when the
+backend has no offset-capable async entry, the engine drains the stream and takes the
+equivalent synchronous offset path internally, so callers need no view-specific branches.
+The only exception is `ace_native_kernel_launch` (raw precompiled kernels have no argument
+offset channel); view arguments there return `ACE_ERROR_NOT_SUPPORTED` instead of silently
+accessing the underlying buffer start.
 
 **Example:**
 ```c
@@ -275,8 +279,42 @@ ace_error_t ace_device_sync(ace_device_t dev);
 
 ### Cross-Backend Runtime Contract
 
-The runtime extension API (`ace_runtime.h`) follows one uniform contract across backends, so upper-layer code does not need to branch per device:
+The runtime extension API (`ace_runtime.h`) follows an **adaptive contract** across backends:
+portable capabilities are absorbed inside the core layer so upper-layer code does not need to
+probe or branch per device. Only semantically unemulable native interop returns
+`ACE_ERROR_NOT_SUPPORTED`; `ace_runtime_caps(dev)` reports those capabilities once at
+initialization time so callers never need per-call trial-and-error.
 
+- **Adaptive fallbacks (never return `ACE_ERROR_NOT_SUPPORTED`)**:
+  - View arguments on `ace_kernel_invoke_async` / `ace_kernel_launch_async` and
+    `ace_buffer_write_async` / `ace_buffer_read_async`: drain the stream and take the
+    offset-aware synchronous or `kernel_launch_ex` path.
+  - `ace_buffer_alloc_managed` / `ace_buffer_alloc_async`: fall back to a regular device
+    allocation; `ace_buffer_free_async` drains the stream and frees normally.
+  - `ace_buffer_prefetch` / `ace_graph_upload`: performance hints, no-op (`ACE_OK`).
+  - `ace_buffer_memset` / `ace_buffer_memset_async`: host-staging fill when the backend has
+    no native memset; `ace_copy_async_range` / `ace_buffer_copy_2d_async`: staged or
+    row-wise fallback.
+  - `ace_stream_wait_event` (blocking `ace_event_sync`), `ace_stream_query` /
+    `ace_event_query` (blocking wait then `ACE_OK` when no non-blocking query exists),
+    `ace_stream_is_capturing` (`*capturing = 0`), `ace_stream_launch_host_func`
+    (drain stream then invoke on host).
+  - `ace_kernel_invoke_async` / `ace_kernel_launch_async` on backends without a native
+    async entry (e.g. CPU) degrade to a synchronous launch; `ace_stream_sync` still succeeds.
+- **One-shot capability query (`ace_runtime_caps`)**: bitmask of native interop abilities.
+  An unset bit guarantees the corresponding API returns `ACE_ERROR_NOT_SUPPORTED` on that
+  device; a set bit means the capability family exists (individual entry points may still
+  depend on device/driver conditions). Callers who rely on these should guard once at
+  initialization, not per call:
+  `ACE_RUNTIME_CAP_IPC_HANDLE` (cross-process handle export/import),
+  `ACE_RUNTIME_CAP_NATIVE_MODULE` (precompiled binary kernels, CUDA/HIP/Vulkan),
+  `ACE_RUNTIME_CAP_NATIVE_HANDLE` (native device/buffer handle access),
+  `ACE_RUNTIME_CAP_PINNED_HOST` (pinned device-visible host memory),
+  `ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT` (`ace_stream_wait_value32`; CPU provides an equivalent
+  software wait), `ACE_RUNTIME_CAP_P2P` (same-backend peer access),
+  `ACE_RUNTIME_CAP_GRAPH_CAPTURE` (`ace_graph_*`, CUDA/HIP only).
+  Native kernel launches (`ace_native_kernel_launch`) additionally reject view arguments
+  because raw precompiled kernels have no parameter offset channel.
 - **Device properties** (`ace_device_props`): `name` / `vendor` / `arch` / `total_memory` /
   `max_threads` / `compute_units` / `max_shared_memory` are valid on all backends;
   `warp_size` gives a definite wave width (`1` for backends without cross-thread shuffles or on degraded paths, never `0`).
@@ -285,22 +323,20 @@ The runtime extension API (`ace_runtime.h`) follows one uniform contract across 
   `ACE_DEVICE_COMPUTE_UNITS` / `ACE_DEVICE_WARP_SIZE`): GPU backends inject actual device values,
   consistent with `ace_device_props`; the CPU is compiled statically, where `ACE_DEVICE_COMPUTE_UNITS` is a conservative lower bound (`1`).
 - **Streams and events**: `ace_stream_*` and `ace_event_*` (`create` / `record` / `sync` / `query`)
-  are available on all backends. An event's completion point means "all stream work enqueued before `record` has completed",
-  so `ace_event_sync` is a real GPU completion wait, and `ace_event_query` returns
-  `ACE_ERROR_NOT_READY` when incomplete. Events only express completion points and carry no device-side timestamps, so
-  device-side timing is uniformly unavailable across all five backends. `ace_stream_wait_event` requires
-  "does not block the host"; Vulkan implements it by attaching a wait edge to `vkQueueSubmit`, and it works on all five backends.
-  Graph capture (`ace_graph_*`) is provided only on CUDA/HIP; other backends return `ACE_ERROR_NOT_SUPPORTED`.
-- **Async kernel invocation**: `ace_kernel_invoke_async` / `ace_kernel_launch_async` are available on all backends;
-  backends without a native async entry (such as CPU) degrade to a synchronous launch, after which `ace_stream_sync` still succeeds.
-  **Recommended launch-floor pattern (device-agnostic)**: submit a batch of kernels asynchronously on one
+  work on all backends. An event's completion point means "all stream work enqueued before `record`
+  has completed", so `ace_event_sync` is a real GPU completion wait; `ace_event_query` returns
+  `ACE_ERROR_NOT_READY` when incomplete on backends with a non-blocking query (and blocks then
+  returns `ACE_OK` on the fallback path). Events only express completion points and carry no
+  device-side timestamps, so device-side timing is uniformly unavailable across all five backends.
+  `ace_stream_wait_event` avoids blocking the host on backends with native wait edges (Vulkan
+  attaches a wait edge to `vkQueueSubmit`) and works on all five backends.
+- **Recommended launch-floor pattern (device-agnostic)**: submit a batch of kernels asynchronously on one
   stream and call `ace_stream_sync` once at the end of the batch, instead of synchronizing after every launch;
   `bench_launch_floor` measured batch-32 async at 1.61 µs/call on CUDA and 1.69 µs/call on OpenCL, versus
   5.75 / 6.04 µs/call for per-launch sync. CUDA/HIP graph replay only pays off at decode-window scale
   (hundreds of nodes), not a 32-node batch.
 - **Buffer wrapping**: objects created by `ace_buffer_wrap_native` do not own the native memory, and
-  `ace_buffer_free` only frees the wrapper itself; if a backend does not support native wrapping it returns
-  `ACE_ERROR_NOT_SUPPORTED` rather than producing a corrupted buffer.
+  `ace_buffer_free` only frees the wrapper itself.
 - **Wait scope of synchronous launches**: `ace_kernel_launch` (synchronous) waits only on the default stream where the launch ran
   (CUDA `CU_STREAM_LEGACY` / HIP default stream / OpenCL default queue) and no longer performs a
   device-wide context sync, avoiding needless waiting on other async streams on the same device; CUDA/HIP/OpenCL behave identically.
@@ -729,7 +765,7 @@ A single `ACE_KERNEL` source may contain multiple functions: helpers are compile
 #define ACE_ERROR_BACKEND  -7   /* Backend error */
 #define ACE_ERROR_NOT_FOUND -8  /* Not found */
 #define ACE_ERROR_INVALID   -9  /* Invalid argument */
-#define ACE_ERROR_NOT_SUPPORTED -10 /* Capability not implemented by the backend (uniform fallback for optional extension APIs) */
+#define ACE_ERROR_NOT_SUPPORTED -10 /* Native interop capability unavailable (query ace_runtime_caps; portable APIs adapt internally) */
 #define ACE_ERROR_NO_PEER   -11 /* P2P access not supported between devices */
 #define ACE_ERROR_NOT_READY -12 /* Stream/event query not yet complete (not an error) */
 ```

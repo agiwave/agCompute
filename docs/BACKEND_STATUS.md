@@ -17,11 +17,13 @@
 buffer (nested views accumulate offsets). Offsets are applied internally per backend:
 Vulkan uses `VkDescriptorBufferInfo.offset`, OpenCL uses `clCreateSubBuffer(REGION)`,
 CPU uses data-pointer arithmetic, CUDA/HIP advance the device base pointer in `kernel_launch_ex`.
-`ace_buffer_read/write/copy/memset/copy_2d`, their async range variants, and synchronous
-kernel launches honor views consistently; async H2D/D2H transfers and async/native kernel
-launches reject view arguments with `ACE_ERROR_NOT_SUPPORTED` instead of silently reading
-the underlying buffer start. Covered by `buffer_offset_view` and
-`buffer_offset_nested_view` in `Portability_Test`.
+`ace_buffer_read/write/copy/memset/copy_2d`, their async range variants, and both synchronous
+and async kernel launches honor views consistently: when the backend lacks an offset-capable
+async entry, the core drains the stream and takes the equivalent offset-aware path internally.
+Only `ace_native_kernel_launch` (raw precompiled kernels, no argument offset channel) rejects
+view arguments with `ACE_ERROR_NOT_SUPPORTED` instead of silently reading the underlying buffer
+start. Covered by `buffer_offset_view` and `buffer_offset_nested_view` in `Portability_Test`,
+and `adaptive_view_async` in `Runtime_Test`.
 
 ## Data Type Support Matrix
 
@@ -252,6 +254,35 @@ never emit a JIT `#error`. `ace_shared_plan_1d` (`src/core/engine_shared.c`) ret
 `ACE_ERROR_NOT_SUPPORTED`. Verified on CPU/CUDA/OpenCL/Vulkan (2 devices) by
 `Portability_Test`: `shared_adaptive`, `shared_adaptive_cap`, `shared_adaptive_limits`;
 HIP paths are kept in sync statically and were not executable on the current host.
+
+## Adaptive Runtime Contract
+
+Portable runtime APIs never return `ACE_ERROR_NOT_SUPPORTED`: the core layer (`src/core/engine_runtime.c`,
+`src/core/engine_memory.c`) absorbs backend differences internally — offset-aware async views
+(drain stream then take `kernel_launch_ex` / synchronous offset path), managed and stream-ordered
+allocation fallbacks, host-staging memset/copy, blocking equivalents for stream/event queries and
+wait-event, `is_capturing = 0`, host callback after draining the stream, and no-op `prefetch` /
+`graph_upload` hints. Consequently callers need neither per-backend branches nor per-call
+capability trial-and-error.
+
+Only unemulable native interop retains `ACE_ERROR_NOT_SUPPORTED`, queryable once at initialization
+with `ace_runtime_caps(dev)` (an unset bit guarantees `NOT_SUPPORTED`; a set bit indicates the
+capability family exists, though individual entry points may still be limited by device/driver
+conditions):
+
+| Capability bit | CUDA | HIP | OpenCL | Vulkan | CPU | Guarded APIs |
+|---|---|---|---|---|---|---|
+| `ACE_RUNTIME_CAP_IPC_HANDLE` | Yes | — | — | — | — | `buffer_export/release/import_mem_handle`, `release_mapped_ptr` |
+| `ACE_RUNTIME_CAP_NATIVE_MODULE` | Yes | Yes | — | Yes | — | `native_module_*`, `native_get_kernel`, `native_kernel_launch` |
+| `ACE_RUNTIME_CAP_NATIVE_HANDLE` | Yes | Yes | Yes | Yes | Yes | `device_native_handle`, `buffer_native_ptr`, `backend_native_info` (`native_handle`) |
+| `ACE_RUNTIME_CAP_PINNED_HOST` | Yes | Yes | — | — | Yes | `host_alloc` / `host_register` / `host_unregister` / `host_free` |
+| `ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT` | Yes | Yes | — | — | Yes (software wait) | `stream_wait_value32` |
+| `ACE_RUNTIME_CAP_P2P` | Yes | Yes | — | — | — | `device_can_access_peer`, `device_enable_peer` |
+| `ACE_RUNTIME_CAP_GRAPH_CAPTURE` | Yes | Yes | — | — | — | `graph_begin/end/cancel_capture`, `graph_instantiate`, `graph_launch` |
+
+Verified by `Runtime_Test` (`adaptive_view_async`, `adaptive_alloc_and_hints`,
+`runtime_caps_contract`) on CPU/CUDA/OpenCL/Vulkan (2 devices); HIP is kept in sync
+statically and was not executable on the current host.
 
 ## Test Status and Verification
 
