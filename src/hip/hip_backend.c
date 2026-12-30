@@ -8,6 +8,33 @@
 
 static ace_backend_ops_t hip_ops;
 
+/* 视图（buffer 偏移）在 HIP 后端的支持：args[i]（buffer 参数）是 hip_buffer_t*
+ * 结构指针，其中 ptr 字段是真实设备指针。把 ptr 前移 offs[i] 即视图语义
+ * （HIP 设备内存线性编址），随后转发 kernel_launch_async。与 CUDA 等价。 */
+static ace_error_t hip_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def,
+                                         ace_launch_config_t* cfg, void** args, size_t* sizes,
+                                         int n, const size_t* offs) {
+    if (!dev || !kernel_def || !cfg || !args || !sizes || n <= 0 || n > 32 || !offs)
+        return ACE_ERROR_INVALID;
+    hip_buffer_t view_bufs[32];
+    void* off_args[32];
+    for (int i = 0; i < n; i++) {
+        if (sizes[i] == 0 && offs[i]) {
+            hip_buffer_t* buf = (hip_buffer_t*)args[i];
+            if (!buf) return ACE_ERROR_INVALID;
+            if (offs[i] > buf->size) return ACE_ERROR_INVALID;
+            view_bufs[i] = *buf;              /* 复制结构（含设备指针） */
+            view_bufs[i].ptr = (char*)buf->ptr + offs[i];  /* 设备指针前移 */
+            view_bufs[i].owned = 0;           /* 视图不拥有内存 */
+            view_bufs[i].async_alloc = 0;
+            off_args[i] = &view_bufs[i];
+        } else {
+            off_args[i] = args[i];
+        }
+    }
+    return hip_kernel_launch_async(dev, kernel_def, cfg, off_args, sizes, n, NULL);
+}
+
 static void hip_ops_init(void) {
     hip_ops.init = hip_init;
     hip_ops.shutdown = hip_shutdown;
@@ -25,6 +52,7 @@ static void hip_ops_init(void) {
     hip_ops.mem_copy_2d = hip_mem_copy_2d;
     hip_ops.finish = hip_finish;
     hip_ops.kernel_launch = hip_kernel_launch;
+    hip_ops.kernel_launch_ex = hip_kernel_launch_ex;
     hip_ops.kernel_launch_async = hip_kernel_launch_async;
     hip_ops.device_type = ACE_BACKEND_DEVICE_HIP;
     hip_ops.backend_name = "HIP";

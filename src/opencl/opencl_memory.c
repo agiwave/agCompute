@@ -50,17 +50,19 @@ void ocl_mem_free(void* dev, void* ptr) {
     free(buf);
 }
 
-ace_error_t ocl_mem_write(void* dev, void* dst, const void* src, size_t size) {
+ace_error_t ocl_mem_write(void* dev, void* dst, const void* src,
+                          size_t dst_offset, size_t size) {
     ocl_device_t* d = (ocl_device_t*)dev;
     ocl_buffer_t* buf = (ocl_buffer_t*)dst;
-    cl_int err = clEnqueueWriteBuffer(d->queue, buf->mem, CL_TRUE, 0, size, src, 0, NULL, NULL);
+    cl_int err = clEnqueueWriteBuffer(d->queue, buf->mem, CL_TRUE, dst_offset, size, src, 0, NULL, NULL);
     return (err == CL_SUCCESS) ? ACE_OK : ACE_ERROR_IO;
 }
 
-ace_error_t ocl_mem_read(void* dev, void* dst, const void* src, size_t size) {
+ace_error_t ocl_mem_read(void* dev, void* dst, const void* src,
+                         size_t src_offset, size_t size) {
     ocl_device_t* d = (ocl_device_t*)dev;
     ocl_buffer_t* buf = (ocl_buffer_t*)src;
-    cl_int err = clEnqueueReadBuffer(d->queue, buf->mem, CL_TRUE, 0, size, dst, 0, NULL, NULL);
+    cl_int err = clEnqueueReadBuffer(d->queue, buf->mem, CL_TRUE, src_offset, size, dst, 0, NULL, NULL);
     return (err == CL_SUCCESS) ? ACE_OK : ACE_ERROR_IO;
 }
 

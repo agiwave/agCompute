@@ -448,6 +448,16 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
                               const vk_cached_kernel_t** k_out,
                               uint8_t* push_data, size_t* push_size_out,
                               void* stream) {
+    return vk_prepare_kernel_ex(d, kernel_def, args, sizes, n, block, k_out,
+                                push_data, push_size_out, stream, NULL);
+}
+
+ace_error_t vk_prepare_kernel_ex(vk_device_internal_t* d, ace_kernel_def_t* kernel_def,
+                                 void** args, size_t* sizes, int n,
+                                 const uint32_t block[3],
+                                 const vk_cached_kernel_t** k_out,
+                                 uint8_t* push_data, size_t* push_size_out,
+                                 void* stream, const size_t* offs) {
     if (!d || !d->dev || !kernel_def || !k_out || !push_data || !push_size_out)
         return ACE_ERROR_DEVICE;
 
@@ -489,10 +499,18 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
             if (sizes[i] == 0) {
                 vk_buffer_t* buf = (vk_buffer_t*)args[i];
                 if (!buf) return ACE_ERROR_DEVICE;
+                /* 视图参数：descriptor 用 offset 指向底层 VkBuffer 的 [off, off+range)。
+                 * 注意 range 取 buf->size - off（底层 buffer 大小），保证不越界。 */
+                size_t off = offs ? offs[i] : 0;
+                if (off > buf->size) return ACE_ERROR_DEVICE;
                 buf_infos[buf_idx].buffer = buf->buffer;
-                buf_infos[buf_idx].offset = 0;
-                buf_infos[buf_idx].range = VK_WHOLE_SIZE;
-                if (!changed && k->last_buffers[buf_idx] != buf->buffer) changed = 1;
+                buf_infos[buf_idx].offset = off;
+                buf_infos[buf_idx].range = (off == 0 && buf->size > 0)
+                                             ? VK_WHOLE_SIZE
+                                             : (buf->size - off);
+                /* 偏移或句柄任一变化都必须刷新 descriptor。 */
+                if (!changed && (k->last_buffers[buf_idx] != buf->buffer ||
+                                 k->last_offsets[buf_idx] != off)) changed = 1;
 
                 writes[buf_idx].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 writes[buf_idx].dstSet = k->desc_set;
@@ -509,7 +527,10 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
                 if (fe != ACE_OK) return fe;
             }
             vkUpdateDescriptorSets(d->dev->device, buf_idx, writes, 0, NULL);
-            for (int i = 0; i < buf_idx; i++) k->last_buffers[i] = buf_infos[i].buffer;
+            for (int i = 0; i < buf_idx; i++) {
+                k->last_buffers[i] = buf_infos[i].buffer;
+                k->last_offsets[i] = buf_infos[i].offset;
+            }
             k->desc_valid = 1;
         }
     }
@@ -549,10 +570,15 @@ ace_error_t vk_record_dispatch(vk_device_internal_t* d, VkCommandBuffer cmd,
     return ACE_OK;
 }
 
-ace_error_t vk_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
-                              ace_launch_config_t* cfg, void** args, size_t* sizes, int n) {
+/* 同步 launch 公共路径：offs 为 per-buffer 字节偏移（NULL 表示全 0）。
+ * 描述符更新已在 prepare 阶段完成（含视图偏移），record 只发 dispatch。 */
+static ace_error_t vk_kernel_launch_impl(void* dev, ace_kernel_def_t* kernel_def,
+                                          ace_launch_config_t* cfg, void** args, size_t* sizes,
+                                          int n, const size_t* offs) {
     vk_device_internal_t* d = (vk_device_internal_t*)dev;
-    if (!d || !d->dev || !d->dev->queue) return ACE_ERROR_LAUNCH;
+    if (!d || !d->dev || !d->dev->queue) {
+        return ACE_ERROR_LAUNCH;
+    }
 
     uint32_t block[3] = {
         (uint32_t)(cfg->block[0] ? cfg->block[0] : 1),
@@ -564,9 +590,11 @@ ace_error_t vk_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
     const vk_cached_kernel_t* k = NULL;
     uint8_t push_data[256];
     size_t push_size = 0;
-    ace_error_t err = vk_prepare_kernel(d, kernel_def, args, sizes, n,
-                                        block, &k, push_data, &push_size, NULL);
-    if (err != ACE_OK) return err;
+    ace_error_t err = vk_prepare_kernel_ex(d, kernel_def, args, sizes, n,
+                                           block, &k, push_data, &push_size, NULL, offs);
+    if (err != ACE_OK) {
+        return err;
+    }
 
     /* 使用环形命令缓冲池 */
     int cmd_idx = d->cmd_buffer_index;
@@ -615,6 +643,17 @@ ace_error_t vk_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
     d->cmd_buffer_index = (cmd_idx + 1) % MAX_CMD_BUFFERS;
 
     return ACE_OK;
+}
+
+ace_error_t vk_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
+                              ace_launch_config_t* cfg, void** args, size_t* sizes, int n) {
+    return vk_kernel_launch_impl(dev, kernel_def, cfg, args, sizes, n, NULL);
+}
+
+ace_error_t vk_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def,
+                                 ace_launch_config_t* cfg, void** args, size_t* sizes,
+                                 int n, const size_t* offs) {
+    return vk_kernel_launch_impl(dev, kernel_def, cfg, args, sizes, n, offs);
 }
 
 #endif /* VULKAN_AVAILABLE */

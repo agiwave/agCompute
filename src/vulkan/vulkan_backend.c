@@ -28,6 +28,7 @@ static void vk_ops_init(void) {
     vk_ops.mem_copy_2d = vk_mem_copy_2d;
     vk_ops.finish = vk_finish;
     vk_ops.kernel_launch = vk_kernel_launch;
+    vk_ops.kernel_launch_ex = vk_kernel_launch_ex;
     vk_ops.device_type = (ace_device_type_t)ACE_BACKEND_DEVICE_VULKAN;
     vk_ops.backend_name = "Vulkan";
     vk_register_ext_ops(&vk_ops);

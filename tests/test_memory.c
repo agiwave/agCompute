@@ -261,7 +261,9 @@ static int test_memset(ace_device_t dev, void* user_data) {
         ACE_TEST_CHECK(ace_buffer_read(buf, out, N) == ACE_OK);
         for (int i = 0; i < N; i++) {
             unsigned char expect = (i >= OFF && i < OFF + LEN) ? 0xCD : 0x22;
-            ACE_TEST_CHECK_MSG(out[i] == expect, "async memset mismatch at %d", i);
+            ACE_TEST_CHECK_MSG(out[i] == expect,
+                           "async memset mismatch at %d: %02x != %02x",
+                           i, out[i], expect);
         }
         ACE_TEST_CHECK(ace_buffer_memset_async(buf, 0, 1, N, NULL) == ACE_ERROR_INVALID);
         ace_stream_destroy(stream);

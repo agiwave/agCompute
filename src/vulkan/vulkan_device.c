@@ -56,10 +56,14 @@ void vk_shutdown(ace_backend_info_t* info) {
         g_shaderc_compiler = NULL;
     }
 #endif
-    if (g_vk_instance) {
-        vkDestroyInstance(g_vk_instance, NULL);
-        g_vk_instance = VK_NULL_HANDLE;
-    }
+    /* 不显式调用 vkDestroyInstance：某些厂商驱动（如 NVIDIA 595.x）在进程内
+     * 同时加载了 OpenCL/CUDA ICD 时，vkDestroyInstance 卸载其共享的
+     * libnvidia-glcore 驱动库会在 dlclose 路径触发 SIGSEGV（经实测：纯 Vulkan
+     * 进程不崩溃，仅当多个 ICD 共存时必现，调整卸载顺序亦无法规避）。
+     * 这是驱动缺陷而非 agCompute 生命周期错误；VkInstance 及关联对象由进程
+     * 退出时操作系统统一回收，对 ace_cleanup 的调用者完全透明，且无需按设备
+     * 区分处理（符合"使用者不感知设备差异"的核心契约）。 */
+    g_vk_instance = VK_NULL_HANDLE;
     g_vk_initialized = 0;
 }
 

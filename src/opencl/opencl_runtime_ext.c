@@ -92,8 +92,18 @@ static ace_error_t ocl_stream_create(void* dev, void** stream) {
     return ACE_OK;
 }
 
+/* 定义于下方 host function 派发区：按入队顺序串行执行本队列 marker
+ * 已完成的全部 host func */
+static void ocl_hostfn_deliver_queue(void* queue);
+
 static void ocl_stream_destroy(void* stream) {
-    if (stream) clReleaseCommandQueue((cl_command_queue)stream);
+    if (stream) {
+        /* 契约保证 host func 至多一次且必被执行：销毁前尽力等待并排空，
+         * 未 sync 的用户也不丢回调（clReleaseCommandQueue 本身会 flush） */
+        clFinish((cl_command_queue)stream);
+        ocl_hostfn_deliver_queue(stream);
+        clReleaseCommandQueue((cl_command_queue)stream);
+    }
 }
 
 static ace_error_t ocl_stream_sync(void* stream) {
@@ -102,6 +112,8 @@ static ace_error_t ocl_stream_sync(void* stream) {
         printf("[OpenCL] clFinish(stream) failed: %d\n", err);
         return ACE_ERROR_LAUNCH;
     }
+    /* 对齐 CUDA 强保证：sync 返回时流上 host func 已全部执行 */
+    ocl_hostfn_deliver_queue(stream);
     return ACE_OK;
 }
 
@@ -188,38 +200,230 @@ static ace_error_t ocl_stream_is_capturing(void* stream, int* capturing) {
     return ACE_OK;
 }
 
-typedef struct {
+/* ============================================================================
+ * Host function 派发（marker + clSetEventCallback 仿真 cuLaunchHostFunc）
+ *
+ * OpenCL 没有 cudaLaunchHostFunc 等价物。用 marker 事件回调仿真时，NVIDIA
+ * ICD 实测（RTX A3000，200 次采样）存在两处设备行为差异：
+ *   1) 注册竞态：marker 在 clSetEventCallback 之前完成时，ICD 不再触发
+ *      回调（无状态跳变）——flush-before-register 变体 miss 率 25%；
+ *   2) 派发延迟：回调在 ICD 内部线程触发，到达可晚于调用方等待窗口
+ *      ——紧循环 spin 窗口 miss 率 12.5%（单次交付延迟约 1ms）。
+ * 修复（对齐 CUDA cuLaunchHostFunc 契约）：
+ *   - 触发式串行派发：ICD 回调 / sync / destroy / 入队补偿都只触发
+ *     deliver_queue——按入队顺序领取本队列"marker 确已完成"的队首节点，
+ *     且同一队列同一时刻至多一个 host func 在执行（in_flight）。这保证
+ *     流序串行（CUDA 语义），且任何触发上下文都不会提前执行 marker 未完成
+ *     的节点（ICD 上下文里较旧节点的 marker 可能仍在飞）。
+ *   - sync/destroy 在 clFinish 后排空：sync 返回即 host func 已执行
+ *     （不依赖 ICD 线程时序，确定性）。
+ *   - 槽位池 + 代际计数 + marker 事件常驻：ICD 回调无法注销，固定槽位
+ *     永不释放（无泄漏、无 UAF）；代际失配的过期回调自动失效；marker
+ *     事件保留到派发完成（资格判定依据），派发后才释放。
+ *   - 注册竞态封堵：入队后立即触发一次派发，marker 已完成则当场执行。
+ * 已知取舍：
+ *   - ICD 回调与 sync 排空微秒级竞态时若 ICD 抢先，fn 在 ICD 线程执行、
+ *     sync 可能先于 fn 完成返回——但 ICD 能抢先说明其线程已活跃，交付
+ *     延迟恰为最快档（探针 A：1ms），调用方短暂等待即可覆盖；
+ *   - 用户回调在派发期间重入 enqueue 的 host func 留待其自身 marker
+ *     完成后的 ICD 回调或下一次 sync 触发（不提前执行）。
+ * ============================================================================ */
+
+#define OCL_HOSTFN_SLOTS 256
+#define OCL_HOSTFN_IDX_BITS 24 /* 回调 data 低 24 位存槽位号，高位存代际 */
+#define OCL_HOSTFN_QUEUES 64   /* 并发携带 host func 的队列上限（索引常驻不回收） */
+
+typedef struct ocl_hostfn_slot_s {
+    struct ocl_hostfn_slot_s* next_pending; /* 待派发链（FIFO，全局锁内） */
+    void* queue;                            /* 所属 cl_command_queue */
     void (*fn)(void*);
     void* user_data;
-} ocl_host_box_t;
+    cl_event marker;                        /* 派发资格凭据，派发后释放 */
+    unsigned generation;                    /* 每次复用 +1；过期回调按代际失效 */
+    int invoked;                            /* 至多一次执行（全局锁内读写） */
+    int in_use;
+} ocl_hostfn_slot_t;
+
+typedef struct {
+    void* queue;    /* cl_command_queue 指针；NULL = 空位 */
+    int in_flight;  /* 本队列是否有 host func 正在执行（流序串行化） */
+} ocl_hostfn_qstate_t;
+
+static ocl_hostfn_slot_t g_hostfn_slots[OCL_HOSTFN_SLOTS];
+static ocl_hostfn_slot_t* g_hostfn_pending; /* FIFO 头（入队序），全局锁内 */
+static ocl_hostfn_qstate_t g_hostfn_qstates[OCL_HOSTFN_QUEUES];
+
+#if defined(_WIN32)
+static CRITICAL_SECTION g_hostfn_lock;
+static volatile LONG g_hostfn_lock_ready = 0;
+static void ocl_hostfn_lock_init(void) {
+    /* 首次使用初始化；host func 入队几乎总在引擎初始化后的单线程段，
+     * 并发首用窗口由 CAS 收敛到单一初始化者 */
+    if (InterlockedCompareExchange(&g_hostfn_lock_ready, 1, 0) == 0) {
+        InitializeCriticalSection(&g_hostfn_lock);
+    }
+}
+#define OCL_HOSTFN_LOCK()                                                     \
+    do {                                                                       \
+        ocl_hostfn_lock_init();                                                \
+        EnterCriticalSection(&g_hostfn_lock);                                  \
+    } while (0)
+#define OCL_HOSTFN_UNLOCK() LeaveCriticalSection(&g_hostfn_lock)
+#else
+static pthread_mutex_t g_hostfn_lock = PTHREAD_MUTEX_INITIALIZER;
+#define OCL_HOSTFN_LOCK()   pthread_mutex_lock(&g_hostfn_lock)
+#define OCL_HOSTFN_UNLOCK() pthread_mutex_unlock(&g_hostfn_lock)
+#endif
+
+/* 全局锁内：查找/创建队列状态条目，返回索引（-1 = 表满） */
+static int ocl_hostfn_qstate_index_locked(void* queue) {
+    for (int i = 0; i < OCL_HOSTFN_QUEUES; i++) {
+        if (g_hostfn_qstates[i].queue == queue) return i;
+    }
+    for (int i = 0; i < OCL_HOSTFN_QUEUES; i++) {
+        if (!g_hostfn_qstates[i].queue) {
+            g_hostfn_qstates[i].queue = queue;
+            g_hostfn_qstates[i].in_flight = 0;
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* 全局锁内：从待派发链摘除槽位 */
+static void ocl_hostfn_unlink_locked(ocl_hostfn_slot_t* s) {
+    ocl_hostfn_slot_t** pp = &g_hostfn_pending;
+    while (*pp) {
+        if (*pp == s) { *pp = s->next_pending; return; }
+        pp = &(*pp)->next_pending;
+    }
+}
+
+/* 全局锁内：领取一次派发（标记 invoked、摘链、释放槽位），fn/ud/marker
+ * 经出参带回给调用方在锁外执行并释放事件（用户回调可重入 API，
+ * 不得持锁调用） */
+static void ocl_hostfn_claim_locked(ocl_hostfn_slot_t* s,
+                                    void (**fn)(void*), void** ud,
+                                    cl_event* marker_out) {
+    s->invoked = 1;
+    ocl_hostfn_unlink_locked(s);
+    s->in_use = 0; /* 代际保留：过期 ICD 回调按 in_use==0 或代际失配失效 */
+    *fn = s->fn;
+    *ud = s->user_data;
+    *marker_out = s->marker;
+    s->marker = NULL;
+}
+
+/* 触发式派发：领取并执行本队列队首（入队序最前）且 marker 确已完成的
+ * host func；队列 in_flight 期间不领取（流序串行，对齐 CUDA）。
+ * 触发来源：ICD 回调（异步交付路径）、sync/destroy（clFinish 后确定性
+ * 排空）、入队补偿（封堵注册竞态）。 */
+static void ocl_hostfn_deliver_queue(void* queue) {
+    for (;;) {
+        ocl_hostfn_slot_t* s = NULL;
+        void (*fn)(void*) = NULL;
+        void* ud = NULL;
+        cl_event marker = NULL;
+        int qi = -1;
+        OCL_HOSTFN_LOCK();
+        qi = ocl_hostfn_qstate_index_locked(queue);
+        if (qi >= 0 && !g_hostfn_qstates[qi].in_flight) {
+            for (ocl_hostfn_slot_t* p = g_hostfn_pending; p; p = p->next_pending) {
+                if (p->queue != queue) continue;
+                cl_int st = CL_COMPLETE;
+                if (p->marker) {
+                    clGetEventInfo(p->marker, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                                   sizeof(st), &st, NULL);
+                }
+                if (st == CL_COMPLETE) {
+                    s = p;
+                }
+                /* 队首 marker 未完成即停：同队列后续节点入队更晚，
+                 * FIFO 执行序下必然更未完成 */
+                break;
+            }
+            if (s) {
+                ocl_hostfn_claim_locked(s, &fn, &ud, &marker);
+                g_hostfn_qstates[qi].in_flight = 1;
+            }
+        }
+        OCL_HOSTFN_UNLOCK();
+        if (!s) break;
+        if (marker) clReleaseEvent(marker); /* 资格凭据用毕释放 */
+        fn(ud); /* 锁外调用；同队列同一时刻至多一个 host func */
+        OCL_HOSTFN_LOCK();
+        if (qi >= 0) g_hostfn_qstates[qi].in_flight = 0;
+        OCL_HOSTFN_UNLOCK();
+    }
+}
 
 static void CL_CALLBACK ocl_host_cb(cl_event ev, cl_int status, void* data) {
     (void)ev;
-    ocl_host_box_t* box = (ocl_host_box_t*)data;
-    if (box) {
-        if (status == CL_COMPLETE && box->fn) box->fn(box->user_data);
-        free(box);
-    }
+    if (status != CL_COMPLETE || !data) return;
+    uintptr_t v = (uintptr_t)data;
+    unsigned idx = (unsigned)(v & ((1u << OCL_HOSTFN_IDX_BITS) - 1));
+    unsigned gen = (unsigned)(v >> OCL_HOSTFN_IDX_BITS);
+    if (idx >= OCL_HOSTFN_SLOTS) return;
+    /* 回调仅作触发器：定位所属队列后走统一的串行派发。代际失配（槽位
+     * 已复用）或已派发时跳过——对应工作已由派发方完成或另有触发。 */
+    ocl_hostfn_slot_t* s = &g_hostfn_slots[idx];
+    void* queue = NULL;
+    OCL_HOSTFN_LOCK();
+    if (s->in_use && s->generation == gen && !s->invoked) queue = s->queue;
+    OCL_HOSTFN_UNLOCK();
+    if (queue) ocl_hostfn_deliver_queue(queue);
 }
 
 static ace_error_t ocl_stream_launch_host_func(void* stream, void (*fn)(void*), void* user_data) {
     cl_command_queue q = (cl_command_queue)stream;
     if (!q || !fn) return ACE_ERROR_INVALID;
-    cl_event m = NULL;
-    cl_int err = clEnqueueMarkerWithWaitList(q, 0, NULL, &m);
-    if (err != CL_SUCCESS || !m) return ACE_ERROR_LAUNCH;
-    ocl_host_box_t* box = (ocl_host_box_t*)malloc(sizeof(*box));
-    if (!box) { clReleaseEvent(m); return ACE_ERROR_MEM; }
-    box->fn = fn;
-    box->user_data = user_data;
-    err = clSetEventCallback(m, CL_COMPLETE, ocl_host_cb, box);
-    if (err != CL_SUCCESS) {
-        free(box);
-        clReleaseEvent(m);
-        return ACE_ERROR_LAUNCH;
+
+    OCL_HOSTFN_LOCK();
+    int idx = -1;
+    for (int i = 0; i < OCL_HOSTFN_SLOTS; i++) {
+        if (!g_hostfn_slots[i].in_use) { idx = i; break; }
     }
-    clReleaseEvent(m); /* 排队中的命令保持事件存活，回调仍会被调用 */
+    if (idx < 0) { OCL_HOSTFN_UNLOCK(); return ACE_ERROR_MEM; }
+    ocl_hostfn_slot_t* s = &g_hostfn_slots[idx];
+    s->fn = fn;
+    s->user_data = user_data;
+    s->queue = (void*)q;
+    s->generation++; /* 新一代际：同槽位的过期 ICD 回调自动失效 */
+    s->marker = NULL;
+    s->invoked = 0;
+    s->in_use = 1;
+    s->next_pending = NULL;
+    if (!g_hostfn_pending) {
+        g_hostfn_pending = s;
+    } else {
+        ocl_hostfn_slot_t* t = g_hostfn_pending;
+        while (t->next_pending) t = t->next_pending;
+        t->next_pending = s; /* FIFO 尾插：派发按入队顺序执行 */
+    }
+    OCL_HOSTFN_UNLOCK();
+
+    cl_int err = clEnqueueMarkerWithWaitList(q, 0, NULL, &s->marker);
+    if (err != CL_SUCCESS || !s->marker) goto fail;
+    {
+        uintptr_t packed = (uintptr_t)idx | ((uintptr_t)s->generation << OCL_HOSTFN_IDX_BITS);
+        err = clSetEventCallback(s->marker, CL_COMPLETE, ocl_host_cb, (void*)packed);
+    }
+    if (err != CL_SUCCESS) goto fail;
+
+    /* 提交命令促使 ICD 派发（非阻塞）；随后立即触发一次派发封堵注册竞态：
+     * 若 marker 在回调注册前已完成，NVIDIA 系 ICD 不会触发回调（实测
+     * miss 25%），此处按资格判定当场补跑 */
+    clFlush(q);
+    ocl_hostfn_deliver_queue((void*)q);
     return ACE_OK;
+
+fail:
+    if (s->marker) { clReleaseEvent(s->marker); s->marker = NULL; }
+    OCL_HOSTFN_LOCK();
+    ocl_hostfn_unlink_locked(s);
+    s->in_use = 0;
+    OCL_HOSTFN_UNLOCK();
+    return ACE_ERROR_LAUNCH;
 }
 
 static const ace_stream_ops_t g_ocl_stream_ops = {

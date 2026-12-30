@@ -1327,6 +1327,20 @@ ACE_API ace_error_t ace_buffer_alloc(ace_device_t dev, size_t size, ace_buffer_t
 /* 释放设备内存 */
 ACE_API void ace_buffer_free(ace_buffer_t buf);
 
+/* 创建 buf 数据区 [byte_offset, byte_offset+size) 的视图（不复制、不拥有内存）。
+ * 越界返回 ACE_ERROR_INVALID。视图与底层 buffer 共享设备与内存，行为等同一个
+ * 独立 buffer（调用方无需区分设备）：
+ *  - 内核参数：同步 ace_kernel_launch/invoke 自动施加偏移（后端经 descriptor
+ *    偏移或自身地址空间处理，五端一致）；
+ *  - 同步内存操作：ace_buffer_read/write/copy/memset/copy_2d 及其异步区间
+ *    变体（copy_async/memset_async/copy_2d_async）均按视图数据区寻址；
+ *  - 不支持：ace_buffer_write_async/read_async 与异步/原生内核启动传视图
+ *    （无偏移通道）返回 ACE_ERROR_NOT_SUPPORTED，绝不静默按底层起始处执行。
+ * ace_buffer_free(视图) 只释放视图包装对象，不影响底层缓冲。
+ * 典型用途：按行分块（chunk）调用内核，无需修改内核签名。 */
+ACE_API ace_error_t ace_buffer_offset(ace_buffer_t buf, size_t byte_offset, size_t size,
+                                      ace_buffer_t* out);
+
 /* 写入数据到设备（异步） */
 ACE_API ace_error_t ace_buffer_write(ace_buffer_t buf, const void* data, size_t size);
 

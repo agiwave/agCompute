@@ -97,9 +97,10 @@ typedef struct {
     int n_buffers;
     int n_scalars;
     uint32_t block[3];     /* 当前着色器编译时使用的工作组大小 */
-    /* 描述符值缓存（OPT-O11）：仅当绑定的缓冲对象变化时调用
+    /* 描述符值缓存（OPT-O11）：仅当绑定的缓冲对象或偏移变化时调用
      * vkUpdateDescriptorSets，避免提交中的命令缓冲与描述符更新竞争。 */
     VkBuffer last_buffers[8];
+    size_t last_offsets[8];  /* 每 buffer 的描述符字节偏移（视图参数用） */
     int desc_valid;
 } vk_cached_kernel_t;
 
@@ -164,8 +165,10 @@ ace_error_t vk_device_props(void* dev, void* props);
 
 ace_error_t vk_mem_alloc(void* dev, size_t size, void** ptr);
 void vk_mem_free(void* dev, void* ptr);
-ace_error_t vk_mem_write(void* dev, void* dst, const void* src, size_t size);
-ace_error_t vk_mem_read(void* dev, void* dst, const void* src, size_t size);
+ace_error_t vk_mem_write(void* dev, void* dst, const void* src,
+                         size_t dst_offset, size_t size);
+ace_error_t vk_mem_read(void* dev, void* dst, const void* src,
+                        size_t src_offset, size_t size);
 ace_error_t vk_mem_memset(void* dev, void* dst, size_t offset, int value, size_t size);
 ace_error_t vk_mem_copy(void* dev, void* dst, const void* src,
                         size_t dst_offset, size_t src_offset, size_t size);
@@ -180,6 +183,13 @@ ace_error_t vk_finish(void* dev);
 
 ace_error_t vk_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
                               ace_launch_config_t* cfg, void** args, size_t* sizes, int n);
+
+/* 带字节偏移的内核执行（ace_backend_ops_t::kernel_launch_ex 实现）：
+ * args[i]（sizes[i]==0）为 buffer 参数时，offs[i] 是数据区起始字节偏移，
+ * descriptor 用 offset=offs[i] 引用底层 VkBuffer 的对应区间。 */
+ace_error_t vk_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def,
+                                 ace_launch_config_t* cfg, void** args, size_t* sizes,
+                                 int n, const size_t* offs);
 
 /* ============================================================================
  * Global state
@@ -212,6 +222,13 @@ ace_error_t vk_prepare_kernel(vk_device_internal_t* d, ace_kernel_def_t* kernel_
                               const vk_cached_kernel_t** k_out,
                               uint8_t* push_data, size_t* push_size_out,
                               void* stream);
+/* offs 为 per-buffer 字节偏移（长度 n，非 buffer 参数处为 0）；NULL 表示全 0。 */
+ace_error_t vk_prepare_kernel_ex(vk_device_internal_t* d, ace_kernel_def_t* kernel_def,
+                                 void** args, size_t* sizes, int n,
+                                 const uint32_t block[3],
+                                 const vk_cached_kernel_t** k_out,
+                                 uint8_t* push_data, size_t* push_size_out,
+                                 void* stream, const size_t* offs);
 /* Records bind + push constants + vkCmdDispatch. Caller owns begin/end. */
 ace_error_t vk_record_dispatch(vk_device_internal_t* d, VkCommandBuffer cmd,
                                const vk_cached_kernel_t* k,

@@ -559,8 +559,14 @@ typedef struct {
 
     ace_error_t (*mem_alloc)(void* dev, size_t size, void** ptr);
     void (*mem_free)(void* dev, void* ptr);
-    ace_error_t (*mem_write)(void* dev, void* dst, const void* src, size_t size);
-    ace_error_t (*mem_read)(void* dev, void* dst, const void* src, size_t size);
+    /* 主机<->设备传输。dst_offset/src_offset 为 buffer 对象数据区内的起始字节
+     * 偏移（ace_buffer_offset 视图传视图偏移，普通 buffer 恒 0）。后端必须在
+     * 自己的地址空间内施加偏移（CPU/设备指针算术、Vulkan/OpenCL 拷贝区间偏移），
+     * 禁止调用方对 ptr 做算术——GPU 后端的 ptr 是结构指针。 */
+    ace_error_t (*mem_write)(void* dev, void* dst, const void* src,
+                             size_t dst_offset, size_t size);
+    ace_error_t (*mem_read)(void* dev, void* dst, const void* src,
+                            size_t src_offset, size_t size);
     /* Same-device buffer-to-buffer copy (optional; NULL falls back to staging). */
     ace_error_t (*mem_copy)(void* dev, void* dst, const void* src,
                             size_t dst_offset, size_t src_offset, size_t size);
@@ -575,6 +581,16 @@ typedef struct {
     /* 内核执行：后端负责编译和缓存 */
     ace_error_t (*kernel_launch)(void* dev, ace_kernel_def_t* kernel_def,
                                   ace_launch_config_t* cfg, void** args, size_t* sizes, int n);
+
+    /* 带字节偏移的内核执行（可选）。args[i] 为 buffer 参数（sizes[i]==0）时，
+     * offs[i] 是该 buffer 数据区内起始字节偏移：后端必须从 buffer 起始处（而非
+     * 偏移处）取得底层对象，再把 descriptor/基址前移 offs[i]。用于 ace_buffer_offset
+     * 创建的视图——视图保持 ptr 指向底层对象（跨后端通用），偏移经此参数独立传递，
+     * 不再对 ptr 做算术（GPU 后端的 ptr 是结构指针，算术会破坏它）。
+     * NULL 时核心层回退到 kernel_launch（视图语义退化为全量，不推荐）。 */
+    ace_error_t (*kernel_launch_ex)(void* dev, ace_kernel_def_t* kernel_def,
+                                     ace_launch_config_t* cfg, void** args, size_t* sizes,
+                                     int n, const size_t* offs);
 
     /* 内核在指定流上异步执行（可选；NULL 时核心层回退到 kernel_launch + 同步） */
     ace_error_t (*kernel_launch_async)(void* dev, ace_kernel_def_t* kernel_def,

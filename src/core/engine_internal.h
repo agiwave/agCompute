@@ -52,6 +52,10 @@ struct ace_buffer_ {
     ace_device_t dev;
     void* ptr;
     size_t size;
+    /* ace_buffer_offset 视图在底层 buffer 数据区内的起始字节偏移。普通 buffer 恒为 0。
+     * kernel launch 时核心层把它作为 per-arg 偏移传给后端的 kernel_launch_ex
+     * （Vulkan 等后端用 descriptor offset 实现；CPU 等数据指针后端用 ptr 算术）。 */
+    size_t offset;
     int owned;   /* 1 = 由 ace_buffer_alloc 分配，free 时需调用后端 mem_free；
                     0 = 包装的外部原生指针（ace_buffer_wrap_native），只释放包装对象 */
     int pool_eligible; /* 1 = 常规 ace_buffer_alloc 分配的缓冲，free 时可入内部复用池（OPT-M09） */

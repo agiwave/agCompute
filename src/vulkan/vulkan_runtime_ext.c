@@ -203,8 +203,9 @@ static ace_error_t vk_stream_submit(vk_stream_t* s, VkCommandBuffer cmd) {
          * binary 等待在 Vulkan 1.0/1.1 下不得挂 1.2 的等待值结构。 */
         if (s->pending_wait_timeline) si.pNext = &tsi;
     }
-    if (vkQueueSubmit(vk_default_queue(s->dev), 1, &si, s->fence) != VK_SUCCESS)
+    if (vkQueueSubmit(vk_default_queue(s->dev), 1, &si, s->fence) != VK_SUCCESS) {
         return ACE_ERROR_LAUNCH;
+    }
     s->pending_wait_count = 0;
     s->pending_wait_timeline = 0;
     s->in_use = 1;
@@ -217,7 +218,9 @@ static ace_error_t vk_stream_submit(vk_stream_t* s, VkCommandBuffer cmd) {
 ace_error_t vk_stream_flush(void* stream) {
     vk_stream_t* s = (vk_stream_t*)stream;
     if (!s || !s->recording) return ACE_OK;
-    if (vkEndCommandBuffer(s->cmd) != VK_SUCCESS) return ACE_ERROR_LAUNCH;
+    if (vkEndCommandBuffer(s->cmd) != VK_SUCCESS) {
+        return ACE_ERROR_LAUNCH;
+    }
     return vk_stream_submit(s, s->cmd);
 }
 
@@ -229,12 +232,16 @@ static ace_error_t vk_stream_begin_record(vk_stream_t* s) {
     ace_error_t err = vk_stream_idle(s);
     if (err != ACE_OK) return err;
     vkResetFences(s->dev->device, 1, &s->fence);
-    if (vkResetCommandBuffer(s->cmd, 0) != VK_SUCCESS) return ACE_ERROR_LAUNCH;
+    if (vkResetCommandBuffer(s->cmd, 0) != VK_SUCCESS) {
+        return ACE_ERROR_LAUNCH;
+    }
     VkCommandBufferBeginInfo bi = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
     };
-    if (vkBeginCommandBuffer(s->cmd, &bi) != VK_SUCCESS) return ACE_ERROR_LAUNCH;
+    if (vkBeginCommandBuffer(s->cmd, &bi) != VK_SUCCESS) {
+        return ACE_ERROR_LAUNCH;
+    }
     s->recording = 1;
     s->batch_count = 0;
     return ACE_OK;
@@ -422,8 +429,10 @@ static ace_error_t vk_write_async(void* dev, void* dst, const void* src,
     vk_buffer_t* buf = (vk_buffer_t*)dst;
     if (!buf || !buf->dev) return ACE_ERROR_DEVICE;
     if (!buf->mapped) {
-        /* 设备本地缓冲：同步暂存上传，返回时数据已对设备可见 */
-        return vk_mem_write(dev, dst, src, size);
+        /* 设备本地缓冲：同步暂存上传，返回时数据已对设备可见。
+         * 异步入口无偏移参数：核心层对视图（offset!=0）统一 NOT_SUPPORTED，
+         * 不会带偏移进入这里，恒以 0 偏移转发。 */
+        return vk_mem_write(dev, dst, src, 0, size);
     }
     memcpy((uint8_t*)buf->mapped, src, size);
     return ACE_OK;
@@ -435,8 +444,9 @@ static ace_error_t vk_read_async(void* dev, void* dst, const void* src,
     vk_buffer_t* buf = (vk_buffer_t*)src;
     if (!buf || !buf->dev) return ACE_ERROR_DEVICE;
     if (!buf->mapped || !buf->host_cached) {
-        /* 不可映射或非缓存（write-combined）设备内存：经缓存暂存缓冲回读 */
-        return vk_mem_read(dev, dst, src, size);
+        /* 不可映射或非缓存（write-combined）设备内存：经缓存暂存缓冲回读。
+         * 同 write_async：视图已被核心层拦截，恒以 0 偏移转发。 */
+        return vk_mem_read(dev, dst, src, 0, size);
     }
     memcpy(dst, (const uint8_t*)buf->mapped, size);
     return ACE_OK;

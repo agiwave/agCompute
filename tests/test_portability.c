@@ -269,6 +269,42 @@ ACE_KERNEL(port_dot4_i8,
     }
 )
 
+/* ---- 大容量共享内存探针（生产资源场景） ----
+ * 生产内核（如 ags_linear_quant 的激活缓存）需要 8192*4B = 32KB 的 LDS。
+ * 本探针组盯住大 LDS 的跨后端一致性：同一份源码在设备报告的
+ * max_shared_memory 范围内，所有后端（CPU/HIP/CUDA/Vulkan 含 llvmpipe）
+ * 都必须给出正确结果；设备差异由 agCompute 内部消化，调用方无需区分
+ * 设备。超过设备上限的尺寸跳过（探针不假设统一 LDS 上限，也不要求
+ * 超限行为）。
+ * 每个 workgroup 处理一行：全组协同把 K=count 个元素装入共享内存，
+ * BARRIER 后各线程按步长从共享内存读回写出（数据往返，不做算术，
+ * 因而对 fp16/bf16 实例化同样成立）；宿主逐元素校验（值随位置变化，
+ * 可捕捉装载/读回索引错位与竞争）。 */
+#define DEF_SHARED_ROW_K(name, count) \
+ACE_KERNEL(name, \
+    void name(int K, const ACE_T* in, ACE_T* out) { \
+        ACE_SHARED(ACE_T, cache, (count)); \
+        int row = BID; \
+        for (int i = LID; i < K && i < (count); i += BSIZE) cache[i] = in[row * K + i]; \
+        BARRIER(); \
+        for (int i = LID; i < K && i < (count); i += BSIZE) out[row * (count) + i] = cache[i]; \
+    } \
+)
+
+DEF_SHARED_ROW_K(port_shared_8k, 2048)    /* 8KB */
+DEF_SHARED_ROW_K(port_shared_16k, 4096)   /* 16KB */
+DEF_SHARED_ROW_K(port_shared_32k, 8192)   /* 32KB：与生产 ags_linear_quant 相同 */
+DEF_SHARED_ROW_K(port_shared_64k, 16384)  /* 64KB */
+
+/* 视图（ace_buffer_offset）探针：out[i] = in[i]*2，in 为某 buffer 的视图。
+ * 校验内核只访问视图数据区（偏移由后端施加，五端一致）。 */
+ACE_KERNEL(port_view_scale,
+    void port_view_scale(int n, const ACE_T* in, ACE_T* out) {
+        int i = GID;
+        if (i < n) out[i] = in[i] * (ACE_T)2.0f;
+    }
+)
+
 /* FP16 -> FP32 位模式转换探针：输入为 16 位 half 位模式，输出 float。
  * 用于校验五端一致的 NaN quiet 位、载荷保留与次正规数语义。 */
 ACE_KERNEL(port_f16_to_f32,
@@ -1374,6 +1410,172 @@ static int test_f16_to_f32(ace_device_t dev, void* ud) { (void)ud; return run_f1
 static int test_f32_to_f16(ace_device_t dev, void* ud) { (void)ud; return run_f32_to_f16(dev); }
 static int test_f32_u32_bits(ace_device_t dev, void* ud) { (void)ud; return run_f32_u32_bits(dev); }
 
+/* 大容量共享内存：设备声明上限内的尺寸必须全部正确；超限尺寸跳过。 */
+static int run_shared_sweep_size(ace_device_t dev, ace_kernel_t k, int count,
+                                 const char* label) {
+    ace_device_props_t props;
+    ACE_TEST_CHECK(ace_device_props(dev, &props) == ACE_OK);
+    size_t bytes = (size_t)count * sizeof(float);
+    if (props.max_shared_memory > 0 && bytes > props.max_shared_memory) {
+        printf("    skip %s LDS: %zuB > 设备上限 %zuB\n", label, bytes,
+               props.max_shared_memory);
+        return ACE_TEST_SKIP;
+    }
+
+    const int block = 256, nrows = 64;
+    size_t in_n = (size_t)nrows * (size_t)count;
+    float* in = (float*)malloc(in_n * sizeof(float));
+    float* out = (float*)malloc(in_n * sizeof(float));
+    ACE_TEST_CHECK_MSG(in && out, "%s: 宿主内存不足", label);
+    for (size_t i = 0; i < in_n; i++) in[i] = (float)(i % 251);
+    memset(out, 0, in_n * sizeof(float));
+
+    ace_buffer_t bin = NULL, bout = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, in_n * sizeof(float), &bin) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, in_n * sizeof(float), &bout) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(bin, in, in_n * sizeof(float)) == ACE_OK);
+
+    int arg_k = count;
+    void* args[] = {&arg_k, bin, bout};
+    size_t sizes[] = {sizeof(int), 0, 0};
+    ace_launch_config_t cfg = ace_launch_1d((size_t)nrows * block, (size_t)block);
+    ACE_TEST_CHECK_MSG(ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &cfg, args,
+                                         sizes, 3) == ACE_OK,
+                       "%s LDS launch 失败", label);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(bout, out, in_n * sizeof(float)) == ACE_OK);
+
+    /* 数据往返逐元素校验（值为 ≤250 的整数，fp16/bf16/fp32 均精确表示） */
+    for (size_t i = 0; i < in_n; i++) {
+        ACE_TEST_CHECK_MSG(fabsf(out[i] - in[i]) < 1e-3f,
+                           "%s LDS 往返错误 [%zu]: got=%g expected=%g",
+                           label, i, out[i], in[i]);
+    }
+    free(in);
+    free(out);
+    ace_buffer_free(bin);
+    ace_buffer_free(bout);
+    return ACE_TEST_PASS;
+}
+
+static int test_shared_8k(ace_device_t dev, void* ud) {
+    (void)ud; return run_shared_sweep_size(dev, _ace_get_port_shared_8k(), 2048, "8KB");
+}
+static int test_shared_16k(ace_device_t dev, void* ud) {
+    (void)ud; return run_shared_sweep_size(dev, _ace_get_port_shared_16k(), 4096, "16KB");
+}
+static int test_shared_32k(ace_device_t dev, void* ud) {
+    (void)ud; return run_shared_sweep_size(dev, _ace_get_port_shared_32k(), 8192, "32KB");
+}
+static int test_shared_64k(ace_device_t dev, void* ud) {
+    (void)ud; return run_shared_sweep_size(dev, _ace_get_port_shared_64k(), 16384, "64KB");
+}
+
+/* 视图一致性：内核参数/同步读写/填充/拷贝/释放安全全部按视图数据区
+ * 寻址；越界视图拒绝。盯住 ace_buffer_offset 的跨后端语义（Vulkan 经
+ * descriptor 偏移、CPU/CUDA/HIP 经各自地址空间，调用方不区分设备）。 */
+static int test_buffer_offset_view(ace_device_t dev, void* ud) {
+    (void)ud;
+    const int n = 1024, off = 128, vsize = n - off;
+    float base[1024], tmp[1024];
+    for (int i = 0; i < n; i++) base[i] = (float)i;
+
+    ace_buffer_t buf = NULL, view = NULL, view2 = NULL, obuf = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)n * sizeof(float), &buf) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(buf, base, sizeof(base)) == ACE_OK);
+
+    /* 越界视图必须拒绝 */
+    ace_buffer_t bad = NULL;
+    ACE_TEST_CHECK(ace_buffer_offset(buf, (size_t)n * sizeof(float) + 4, 0, &bad)
+                   == ACE_ERROR_INVALID);
+
+    ACE_TEST_CHECK(ace_buffer_offset(buf, (size_t)off * sizeof(float),
+                                     (size_t)vsize * sizeof(float), &view) == ACE_OK);
+
+    /* 1) 内核参数：内核只能看到视图数据区 */
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)vsize * sizeof(float), &obuf) == ACE_OK);
+    int arg_n = vsize;
+    void* args[] = {&arg_n, view, obuf};
+    size_t sizes[] = {sizeof(int), 0, 0};
+    ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_port_view_scale(), ACE_DTYPE_FLOAT32,
+                                     (size_t)vsize, args, sizes, 3) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(obuf, tmp, (size_t)vsize * sizeof(float)) == ACE_OK);
+    for (int i = 0; i < vsize; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - 2.0f * (float)(off + i)) < 1e-2f,
+                           "视图内核 out[%d]=%g 期望=%g", i, tmp[i], 2.0f * (off + i));
+
+    /* 2) 视图读：读视图数据区而非底层起始处 */
+    ACE_TEST_CHECK(ace_buffer_read(view, tmp, (size_t)vsize * sizeof(float)) == ACE_OK);
+    for (int i = 0; i < vsize; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)(off + i)) < 1e-3f,
+                           "视图读[%d]=%g 期望=%g", i, tmp[i], (float)(off + i));
+
+    /* 3) 视图写：写入视图数据区，底层前段不受影响 */
+    for (int i = 0; i < vsize; i++) tmp[i] = (float)(1000 + i);
+    ACE_TEST_CHECK(ace_buffer_write(view, tmp, (size_t)vsize * sizeof(float)) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(buf, tmp, sizeof(tmp)) == ACE_OK);
+    for (int i = 0; i < off; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)i) < 1e-3f,
+                           "视图写破坏底层前段 at %d: %g", i, tmp[i]);
+    for (int i = off; i < n; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)(1000 + i - off)) < 1e-3f,
+                           "视图写区域错误 at %d: %g", i, tmp[i]);
+
+    /* 4) 视图填充：偏移相对视图数据区，不越出视图 */
+    ACE_TEST_CHECK(ace_buffer_memset(view, 0, 0, (size_t)64 * sizeof(float)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(buf, tmp, sizeof(tmp)) == ACE_OK);
+    for (int i = off; i < off + 64; i++)
+        ACE_TEST_CHECK_MSG(tmp[i] == 0.0f, "视图填充错误 at %d: %g", i, tmp[i]);
+    for (int i = off + 64; i < n; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)(1000 + i - off)) < 1e-3f,
+                           "视图填充越界 at %d: %g", i, tmp[i]);
+
+    /* 5) 同设备视图间拷贝：view2 来自另一独立底层缓冲且偏移不同
+     * （off2=100 != off=128）。若后端忽略任一视图偏移，读回内容必然
+     * 错位（源读错区域或目的写错区域），测试双向严格。 */
+    const int off2 = 100;
+    ace_buffer_t buf2 = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)n * sizeof(float), &buf2) == ACE_OK);
+    for (int i = 0; i < n; i++) tmp[i] = -1.0f;
+    ACE_TEST_CHECK(ace_buffer_write(buf2, tmp, sizeof(tmp)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_offset(buf2, (size_t)off2 * sizeof(float),
+                                     (size_t)vsize * sizeof(float), &view2) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_copy(view2, view, (size_t)vsize * sizeof(float)) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(view2, tmp, (size_t)vsize * sizeof(float)) == ACE_OK);
+    for (int i = 0; i < vsize; i++) {
+        float expect = (i < 64) ? 0.0f : (float)(1000 + i);
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - expect) < 1e-3f,
+                           "视图拷贝[%d]=%g 期望=%g", i, tmp[i], expect);
+    }
+    /* 拷贝不得触及 view2 数据区之外的底层区域 */
+    ACE_TEST_CHECK(ace_buffer_read(buf2, tmp, sizeof(tmp)) == ACE_OK);
+    for (int i = 0; i < off2; i++)
+        ACE_TEST_CHECK_MSG(tmp[i] == -1.0f, "视图拷贝破坏底层前段 at %d: %g", i, tmp[i]);
+    for (int i = off2 + vsize; i < n; i++)
+        ACE_TEST_CHECK_MSG(tmp[i] == -1.0f, "视图拷贝越界 at %d: %g", i, tmp[i]);
+
+    /* 6) 释放视图不影响底层缓冲：buf 须完整保留步骤 3/4 写入的内容 */
+    ace_buffer_free(view);
+    ace_buffer_free(view2);
+    ace_buffer_free(obuf);
+    ace_buffer_free(buf2);
+    ACE_TEST_CHECK(ace_buffer_read(buf, tmp, sizeof(tmp)) == ACE_OK);
+    for (int i = 0; i < off; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)i) < 1e-3f,
+                           "视图释放后底层前段被破坏 at %d: %g", i, tmp[i]);
+    for (int i = off; i < off + 64; i++)
+        ACE_TEST_CHECK_MSG(tmp[i] == 0.0f,
+                           "视图释放后填充区被破坏 at %d: %g", i, tmp[i]);
+    for (int i = off + 64; i < n; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)(1000 + i - off)) < 1e-3f,
+                           "视图释放后写入区被破坏 at %d: %g", i, tmp[i]);
+    ace_buffer_free(buf);
+    return ACE_TEST_PASS;
+}
+
 static ace_test_case_t cases[] = {
     {"threadfence",        test_threadfence,        NULL},
     {"wave_size",          test_wave_size,          NULL},
@@ -1403,6 +1605,11 @@ static ace_test_case_t cases[] = {
     {"clock_ns",           test_clock_ns,           NULL},
     {"mma_f16_16x32x16",   test_mma_f16,            NULL},
     {"config_variants",    test_config_variants,    NULL},
+    {"shared_lds_8k",      test_shared_8k,          NULL},
+    {"shared_lds_16k",     test_shared_16k,         NULL},
+    {"shared_lds_32k",     test_shared_32k,         NULL},
+    {"shared_lds_64k",     test_shared_64k,         NULL},
+    {"buffer_offset_view", test_buffer_offset_view, NULL},
 };
 
 int main(void) {

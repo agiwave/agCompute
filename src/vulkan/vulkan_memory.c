@@ -464,18 +464,20 @@ void vk_mem_free(void* dev, void* ptr) {
     free(buf);
 }
 
-ace_error_t vk_mem_write(void* dev, void* dst, const void* src, size_t size) {
+ace_error_t vk_mem_write(void* dev, void* dst, const void* src,
+                         size_t dst_offset, size_t size) {
     vk_device_internal_t* d = (vk_device_internal_t*)dev;
     vk_buffer_t* buf = (vk_buffer_t*)dst;
     if (!d || !d->dev || !buf || !buf->dev) return ACE_ERROR_DEVICE;
-    return vk_host_to_device(buf->dev, buf, 0, src, size);
+    return vk_host_to_device(buf->dev, buf, dst_offset, src, size);
 }
 
-ace_error_t vk_mem_read(void* dev, void* dst, const void* src, size_t size) {
+ace_error_t vk_mem_read(void* dev, void* dst, const void* src,
+                        size_t src_offset, size_t size) {
     vk_device_internal_t* d = (vk_device_internal_t*)dev;
     vk_buffer_t* buf = (vk_buffer_t*)src;
     if (!d || !d->dev || !buf || !buf->dev) return ACE_ERROR_DEVICE;
-    return vk_device_to_host(buf->dev, buf, 0, dst, size);
+    return vk_device_to_host(buf->dev, buf, src_offset, dst, size);
 }
 
 ace_error_t vk_mem_memset(void* dev, void* dst, size_t offset, int value, size_t size) {

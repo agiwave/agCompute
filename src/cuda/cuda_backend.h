@@ -97,8 +97,10 @@ ace_error_t cuda_device_memory_info(void* dev, size_t* free_bytes, size_t* total
 
 ace_error_t cuda_mem_alloc(void* dev, size_t size, void** ptr);
 void cuda_mem_free(void* dev, void* ptr);
-ace_error_t cuda_mem_write(void* dev, void* dst, const void* src, size_t size);
-ace_error_t cuda_mem_read(void* dev, void* dst, const void* src, size_t size);
+ace_error_t cuda_mem_write(void* dev, void* dst, const void* src,
+                           size_t dst_offset, size_t size);
+ace_error_t cuda_mem_read(void* dev, void* dst, const void* src,
+                          size_t src_offset, size_t size);
 ace_error_t cuda_mem_copy(void* dev, void* dst, const void* src,
                           size_t dst_offset, size_t src_offset, size_t size);
 ace_error_t cuda_mem_memset(void* dev, void* dst, size_t offset, int value, size_t size);

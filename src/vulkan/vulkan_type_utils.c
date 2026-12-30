@@ -745,8 +745,8 @@ static char* vk_split_and_translate_helpers(const char* src, const char* name,
 
         const char* rparen = lparen;
         { int depth = 0; for (const char* q = lparen; q < lbrace; q++) { if (*q == '(') depth++; else if (*q == ')') { depth--; if (depth == 0) { rparen = q; break; } } } }
-        vk_hparam_t hp[16];
-        int nhp = vk_parse_params(lparen + 1, rparen, hp, 16);
+        vk_hparam_t hp[32];
+        int nhp = vk_parse_params(lparen + 1, rparen, hp, 32);
         int has_ptr = 0;
         for (int k = 0; k < nhp; k++) if (hp[k].is_ptr) has_ptr = 1;
 
@@ -762,7 +762,7 @@ static char* vk_split_and_translate_helpers(const char* src, const char* name,
         char* body_c = rewrite_c_casts(body_raw);
         if (body_c) { free(body_raw); body_raw = body_c; }
         /* 重命名非指针参数：避免与入口函数的 push-constant 宏（如 #define D pc.s4）冲突 */
-        char hp_new[16][80];
+        char hp_new[32][80];
         for (int k = 0; k < nhp; k++) {
             snprintf(hp_new[k], sizeof(hp_new[k]), "_vk_%s", hp[k].name);
             if (hp[k].is_ptr) continue;
@@ -1283,9 +1283,13 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
         return strdup("#version 450\nlayout(local_size_x=256) in;\nvoid main(){}\n");
     }
 
-    /* 解析参数 */
-    vk_param_info_t params[16];
+    /* 解析参数。
+     * 上限 32：此前为 16，ags_moe_expert_gu 有 17 个参数，第 17 个（scratch）
+     * 被静默丢弃 —— 生成的 GLSL 缺少对应 buffer 声明，编译报
+     * "undeclared identifier"，且无任何提示。超限现在会打告警。 */
+    vk_param_info_t params[32];
     int n_params = 0;
+    int param_truncated = 0;
     *n_buffers = 0;
     *n_scalars = 0;
 
@@ -1295,7 +1299,7 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
         while (*p && *p != ')') {
             while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
             if (*p == ')' || *p == '{') break;
-            if (n_params >= 16) break;
+            if (n_params >= 32) { param_truncated = 1; break; }
 
             char raw[160];
             size_t rlen = 0;
@@ -1351,10 +1355,16 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
             n_params++;
         }
     }
+    if (param_truncated) {
+        fprintf(stderr,
+                "[vulkan] WARNING: kernel has more than 32 parameters; the "
+                "extra ones are dropped and the generated GLSL will not "
+                "reference them (translation is incomplete)\n");
+    }
 
-    /* 构建 push constants */
-    char push_constants[1024] = "";
-    char pc_access[1024] = "";
+    /* 构建 push constants（2048：32 个标量参数 × 每行约 60 字符的上限余量） */
+    char push_constants[2048] = "";
+    char pc_access[2048] = "";
     if (*n_scalars > 0) {
         strcpy(push_constants, "layout(push_constant) uniform PC {\n");
         int scalar_idx = 0;

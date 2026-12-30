@@ -13,6 +13,8 @@
 #include <string.h>
 #include <stdio.h>
 
+#define MAX_INVOKE_ARGS_LOCAL 32
+
 #ifdef _WIN32
     #include <windows.h>
 #else
@@ -173,17 +175,19 @@ static void cpu_mem_free(void* dev, void* ptr) {
     free(ptr);
 }
 
-static ace_error_t cpu_mem_write(void* dev, void* dst, const void* src, size_t size) {
+static ace_error_t cpu_mem_write(void* dev, void* dst, const void* src,
+                                 size_t dst_offset, size_t size) {
     (void)dev;
     if (!dst || !src) return ACE_ERROR_INVALID;
-    memcpy(dst, src, size);
+    memcpy((unsigned char*)dst + dst_offset, src, size);
     return ACE_OK;
 }
 
-static ace_error_t cpu_mem_read(void* dev, void* dst, const void* src, size_t size) {
+static ace_error_t cpu_mem_read(void* dev, void* dst, const void* src,
+                                size_t src_offset, size_t size) {
     (void)dev;
     if (!dst || !src) return ACE_ERROR_INVALID;
-    memcpy(dst, src, size);
+    memcpy(dst, (const unsigned char*)src + src_offset, size);
     return ACE_OK;
 }
 
@@ -252,6 +256,25 @@ static ace_error_t cpu_kernel_launch(void* dev, ace_kernel_def_t* kernel_def,
     ace_error_t err = kernel_def->cpu_launch((ace_dtype_t)kernel_def->dtype, cfg, args, sizes, n);
     cpu_dispatch_set_blocked(0);
     return err;
+}
+
+/* 带字节偏移的内核执行：CPU 后端的 args[i]（buffer 参数）是数据指针
+ * （cpu_mem_alloc 直接 calloc 返回数据区），对 ptr 做字节算术即视图语义，
+ * 无需像 GPU 后端那样走 descriptor offset。 */
+static ace_error_t cpu_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def,
+                                         ace_launch_config_t* cfg, void** args, size_t* sizes,
+                                         int n, const size_t* offs) {
+    if (!dev || !kernel_def || !cfg || !offs) return ACE_ERROR_INVALID;
+    /* 偏移非 0 的参数：把 args[i] 前移 offs[i]（仅 buffer 参数，标量忽略偏移） */
+    void* off_args[MAX_INVOKE_ARGS_LOCAL];
+    for (int i = 0; i < n; i++) {
+        if (sizes[i] == 0 && offs[i]) {
+            off_args[i] = (void*)((char*)args[i] + offs[i]);
+        } else {
+            off_args[i] = args[i];
+        }
+    }
+    return cpu_kernel_launch(dev, kernel_def, cfg, off_args, sizes, n);
 }
 
 /* ============================================================================
@@ -349,15 +372,17 @@ static const ace_event_ops_t cpu_event_ops = {
  * Memory extension ops
  * ============================================================================ */
 
+/* 异步入口无偏移参数：核心层对视图（offset!=0）统一返回 NOT_SUPPORTED，
+ * 不会带偏移进入这里，恒以 0 偏移转发。 */
 static ace_error_t cpu_mem_write_async(void* dev, void* dst, const void* src,
                                        size_t size, void* stream) {
     (void)stream;
-    return cpu_mem_write(dev, dst, src, size);
+    return cpu_mem_write(dev, dst, src, 0, size);
 }
 static ace_error_t cpu_mem_read_async(void* dev, void* dst, const void* src,
                                       size_t size, void* stream) {
     (void)stream;
-    return cpu_mem_read(dev, dst, src, size);
+    return cpu_mem_read(dev, dst, src, 0, size);
 }
 static ace_error_t cpu_mem_copy_async(void* dev, void* dst, const void* src,
                                       size_t dst_offset, size_t src_offset,
@@ -468,6 +493,7 @@ static ace_backend_ops_t cpu_ops = {
     .mem_copy_2d = cpu_mem_copy_2d,
     .finish = cpu_finish,
     .kernel_launch = cpu_kernel_launch,
+    .kernel_launch_ex = cpu_kernel_launch_ex,
     .streams = &cpu_stream_ops,
     .events = &cpu_event_ops,
     .mem_ext = &cpu_mem_ext_ops,

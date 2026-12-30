@@ -9,6 +9,37 @@
 /* Backend ops table */
 static ace_backend_ops_t cuda_ops;
 
+/* 视图（buffer 偏移）在 CUDA 后端的支持：args[i]（buffer 参数）是 cuda_buffer_t*
+ * 结构指针，其中 ptr 字段是真实 CUdeviceptr 数据指针。把 ptr 前移 offs[i] 即视图
+ * 语义（CUDA 设备内存线性编址，无 descriptor 概念），随后转发 kernel_launch_async。
+ * 与 Vulkan 的 descriptor-offset 方案等价，但无需改动 kernel 参数编组。 */
+static ace_error_t cuda_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def,
+                                          ace_launch_config_t* cfg, void** args, size_t* sizes,
+                                          int n, const size_t* offs) {
+    if (!dev || !kernel_def || !cfg || !args || !sizes || n <= 0 || n > 32 || !offs)
+        return ACE_ERROR_INVALID;
+    /* 有偏移的参数：替换为该 buffer 的"偏移视图"包装（ptr 前移 offs[i]），
+     * 其余参数原样透传。cuda_kernel_launch_async 内部解引用 cuda_buffer_t*
+     * 取 ptr 作为 CUdeviceptr，故视图对象只需 ptr/size 正确。 */
+    cuda_buffer_t view_bufs[32];
+    void* off_args[32];
+    for (int i = 0; i < n; i++) {
+        if (sizes[i] == 0 && offs[i]) {
+            cuda_buffer_t* buf = (cuda_buffer_t*)args[i];
+            if (!buf) return ACE_ERROR_INVALID;
+            if (offs[i] > buf->size) return ACE_ERROR_INVALID;
+            view_bufs[i] = *buf;                 /* 复制结构（含 CUdeviceptr） */
+            view_bufs[i].ptr += offs[i];         /* 设备指针前移 */
+            view_bufs[i].owned = 0;              /* 视图不拥有内存 */
+            view_bufs[i].async_alloc = 0;
+            off_args[i] = &view_bufs[i];
+        } else {
+            off_args[i] = args[i];
+        }
+    }
+    return cuda_kernel_launch_async(dev, kernel_def, cfg, off_args, sizes, n, NULL);
+}
+
 static void cuda_ops_init(void) {
     cuda_ops.init = cuda_init;
     cuda_ops.shutdown = cuda_shutdown;
@@ -26,6 +57,7 @@ static void cuda_ops_init(void) {
     cuda_ops.mem_copy_2d = cuda_mem_copy_2d;
     cuda_ops.finish = cuda_finish;
     cuda_ops.kernel_launch = cuda_kernel_launch;
+    cuda_ops.kernel_launch_ex = cuda_kernel_launch_ex;
     cuda_ops.kernel_launch_async = cuda_kernel_launch_async;
     cuda_ops.device_type = (ace_device_type_t)ACE_BACKEND_DEVICE_CUDA;
     cuda_ops.backend_name = "CUDA";

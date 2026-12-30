@@ -188,6 +188,9 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
+            /* 异步启动路径暂不支持视图参数（kernel_launch_async 无偏移通道）：
+             * 统一返回 NOT_SUPPORTED，绝不静默按底层 buffer 起始处执行。 */
+            if (buf && buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
         } else {
@@ -249,6 +252,8 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
+            /* 同 ace_kernel_invoke_async：异步启动不支持视图参数，显式报错 */
+            if (buf && buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
         } else {
@@ -832,6 +837,9 @@ ace_error_t ace_buffer_write_async(ace_buffer_t buf, const void* data,
     if (!data && size > 0) return ACE_ERROR_INVALID;
     if (size > buf->size) return ACE_ERROR_INVALID;
     if (!stream || stream->dev != buf->dev) return ACE_ERROR_INVALID;
+    /* mem_ext->write_async 无偏移通道：视图统一 NOT_SUPPORTED（各后端一致），
+     * 绝不静默写到底层 buffer 起始处。视图写入请用同步 ace_buffer_write。 */
+    if (buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
     if (!buf->dev->backend || !buf->dev->backend->ops.mem_ext ||
         !buf->dev->backend->ops.mem_ext->write_async)
         return ACE_ERROR_NOT_SUPPORTED;
@@ -845,6 +853,8 @@ ace_error_t ace_buffer_read_async(ace_buffer_t buf, void* data,
     if (!data && size > 0) return ACE_ERROR_INVALID;
     if (size > buf->size) return ACE_ERROR_INVALID;
     if (!stream || stream->dev != buf->dev) return ACE_ERROR_INVALID;
+    /* 同 write_async：视图读取请用同步 ace_buffer_read。 */
+    if (buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
     if (!buf->dev->backend || !buf->dev->backend->ops.mem_ext ||
         !buf->dev->backend->ops.mem_ext->read_async)
         return ACE_ERROR_NOT_SUPPORTED;
@@ -853,8 +863,9 @@ ace_error_t ace_buffer_read_async(ace_buffer_t buf, void* data,
 }
 
 /* 流上区间拷贝核心：同设备直拷、跨设备 peer 优先、最后主机暂存 */
-/* 经主机暂存拷贝任意区间（支持非零偏移）。无 P2P 的跨设备拷贝或后端缺少
- * 区间拷贝接口时的通用回退：偏移拷贝通过临时设备缓冲 + mem_copy 实现。 */
+/* 经主机暂存拷贝任意区间（支持非零偏移与视图）。无 P2P 的跨设备拷贝或后端缺少
+ * 区间拷贝接口时的通用回退。mem_read/mem_write 原生携带区间偏移（视图偏移
+ * 叠加在此），不再需要"临时设备缓冲 + mem_copy"的中转把子区间物化到头部。 */
 ace_error_t ace_copy_range_staged(ace_buffer_t dst, size_t dst_offset,
                                   ace_buffer_t src, size_t src_offset,
                                   size_t size) {
@@ -867,35 +878,12 @@ ace_error_t ace_copy_range_staged(ace_buffer_t dst, size_t dst_offset,
     unsigned char* tmp = ace_host_staging(size);
     if (!tmp) return ACE_ERROR_MEM;
 
-    ace_error_t err = ACE_OK;
-    void* sdev_tmp = NULL;
-    void* ddev_tmp = NULL;
-
-    if (src_offset != 0) {
-        if (!sops->mem_copy || !sops->mem_alloc) { err = ACE_ERROR_NOT_SUPPORTED; goto done; }
-        err = sops->mem_alloc(src->dev->handle, size, &sdev_tmp);
-        if (err != ACE_OK) goto done;
-        err = sops->mem_copy(src->dev->handle, sdev_tmp, src->ptr, 0, src_offset, size);
-        if (err != ACE_OK) goto done;
+    ace_error_t err = sops->mem_read(src->dev->handle, tmp, src->ptr,
+                                     src->offset + src_offset, size);
+    if (err == ACE_OK) {
+        err = dops->mem_write(dst->dev->handle, dst->ptr, tmp,
+                              dst->offset + dst_offset, size);
     }
-    err = sops->mem_read(src->dev->handle, tmp,
-                         src_offset != 0 ? sdev_tmp : src->ptr, size);
-    if (err != ACE_OK) goto done;
-
-    if (dst_offset != 0) {
-        if (!dops->mem_copy || !dops->mem_alloc) { err = ACE_ERROR_NOT_SUPPORTED; goto done; }
-        err = dops->mem_alloc(dst->dev->handle, size, &ddev_tmp);
-        if (err != ACE_OK) goto done;
-        err = dops->mem_write(dst->dev->handle, ddev_tmp, tmp, size);
-        if (err != ACE_OK) goto done;
-        err = dops->mem_copy(dst->dev->handle, dst->ptr, ddev_tmp, dst_offset, 0, size);
-    } else {
-        err = dops->mem_write(dst->dev->handle, dst->ptr, tmp, size);
-    }
-
-done:
-    if (sdev_tmp && sops->mem_free) sops->mem_free(src->dev->handle, sdev_tmp);
-    if (ddev_tmp && dops->mem_free) dops->mem_free(dst->dev->handle, ddev_tmp);
     if (size > 64u * 1024u * 1024u) free(tmp);
     return err;
 }
@@ -909,12 +897,14 @@ static ace_error_t ace_copy_async_range(ace_buffer_t dst, size_t dst_offset,
         const ace_backend_ops_t* ops = &dst->dev->backend->ops;
         if (ops->mem_ext && ops->mem_ext->copy_async) {
             return ops->mem_ext->copy_async(dst->dev->handle, dst->ptr, src->ptr,
-                                            dst_offset, src_offset, size, stream->handle);
+                                            dst->offset + dst_offset,
+                                            src->offset + src_offset, size, stream->handle);
         }
         /* 无异步拷贝：同步拷贝后同步流，保证流序语义 */
         if (ops->mem_copy) {
             ace_error_t err = ops->mem_copy(dst->dev->handle, dst->ptr, src->ptr,
-                                            dst_offset, src_offset, size);
+                                            dst->offset + dst_offset,
+                                            src->offset + src_offset, size);
             if (err == ACE_OK) err = ace_stream_sync(stream);
             return err;
         }
@@ -925,8 +915,8 @@ static ace_error_t ace_copy_async_range(ace_buffer_t dst, size_t dst_offset,
     if (dst->dev->backend == src->dev->backend &&
         dst->dev->backend->ops.mem_ext && dst->dev->backend->ops.mem_ext->copy_peer_async) {
         return dst->dev->backend->ops.mem_ext->copy_peer_async(
-            dst->dev->handle, dst->ptr, dst_offset,
-            src->dev->handle, src->ptr, src_offset, size, stream->handle);
+            dst->dev->handle, dst->ptr, dst->offset + dst_offset,
+            src->dev->handle, src->ptr, src->offset + src_offset, size, stream->handle);
     }
 
     /* 最后回退：经主机暂存（同步路径，支持任意偏移） */
@@ -954,12 +944,13 @@ ace_error_t ace_buffer_memset_async(ace_buffer_t buf, size_t offset, int value,
 
     const ace_backend_ops_t* ops = &buf->dev->backend->ops;
     if (ops->mem_ext && ops->mem_ext->memset_async) {
-        return ops->mem_ext->memset_async(buf->dev->handle, buf->ptr, offset, value,
-                                          size, stream->handle);
+        return ops->mem_ext->memset_async(buf->dev->handle, buf->ptr, buf->offset + offset,
+                                          value, size, stream->handle);
     }
     /* 无异步填充：同步填充后同步流，保持流序语义 */
     if (ops->mem_memset) {
-        ace_error_t err = ops->mem_memset(buf->dev->handle, buf->ptr, offset, value, size);
+        ace_error_t err = ops->mem_memset(buf->dev->handle, buf->ptr, buf->offset + offset,
+                                          value, size);
         if (err == ACE_OK) err = ace_stream_sync(stream);
         return err;
     }
@@ -981,12 +972,14 @@ ace_error_t ace_buffer_copy_2d_async(ace_buffer_t dst, size_t dst_offset,
     if (dst->dev == src->dev) {
         const ace_backend_ops_t* ops = &dst->dev->backend->ops;
         if (ops->mem_ext && ops->mem_ext->copy_2d_async) {
-            return ops->mem_ext->copy_2d_async(dst->dev->handle, dst->ptr, dst_offset,
-                                               dst_pitch, src->ptr, src_offset, src_pitch,
+            return ops->mem_ext->copy_2d_async(dst->dev->handle, dst->ptr,
+                                               dst->offset + dst_offset,
+                                               dst_pitch, src->ptr,
+                                               src->offset + src_offset, src_pitch,
                                                width, height, stream->handle);
         }
     }
-    /* 逐行回退：同设备走 copy_async，跨设备走 peer 拷贝 */
+    /* 逐行回退：同设备走 copy_async，跨设备走 peer 拷贝（均已视图感知） */
     for (size_t r = 0; r < height; r++) {
         ace_error_t err = ace_copy_async_range(dst, dst_offset + r * dst_pitch,
                                                src, src_offset + r * src_pitch,
@@ -1274,6 +1267,8 @@ ace_error_t ace_native_kernel_launch(ace_kernel_t kernel,
         processed_sizes[i] = sizes[i];
         if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
+            /* 原生启动路径无偏移通道：视图参数统一 NOT_SUPPORTED，不静默回退 */
+            if (buf && buf->offset != 0) return ACE_ERROR_NOT_SUPPORTED;
             processed_args[i] = buf ? buf->ptr : NULL;
         } else {
             processed_args[i] = args[i];

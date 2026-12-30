@@ -329,6 +329,63 @@ static int test_stream_host_func(ace_device_t dev, void* user_data) {
     return ACE_TEST_PASS;
 }
 
+/* 多 host func 的流序契约：入队顺序 == 执行顺序且串行（CUDA
+ * cuLaunchHostFunc 语义）。每对 host func 之间穿插设备内核制造顺序依赖，
+ * 乱序或并发执行都会让日志校验失败。盯住 OpenCL ICD 回调延迟/注册竞态
+ * 的修复（触发式串行派发：marker 资格判定 + 队列 in_flight 串行）。 */
+typedef struct {
+    int* log;
+    int* count; /* 共享派发计数：串行按序执行时 log 恰为 [0..K) */
+    int id;
+} rt_order_cb_t;
+
+static void rt_order_fn(void* user_data) {
+    rt_order_cb_t* c = (rt_order_cb_t*)user_data;
+    c->log[(*c->count)++] = c->id;
+}
+
+static int test_stream_host_func_order(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    enum { K = 4, N = 64 };
+    ace_stream_t stream = NULL;
+    ACE_TEST_CHECK(ace_stream_create(dev, &stream) == ACE_OK);
+
+    ace_buffer_t buf = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, N * sizeof(float), &buf) == ACE_OK);
+    int n = N;
+    float val = 1.0f;
+    void* args[] = { buf, &n, &val };
+    size_t sizes[] = { 0, sizeof(int), sizeof(float) };
+
+    int log[K];
+    int count = 0;
+    memset(log, -1, sizeof(log));
+    rt_order_cb_t cbs[K];
+    for (int i = 0; i < K; i++) {
+        /* host func 之间穿插设备工作，强化"此前工作完成"的顺序依赖 */
+        ACE_TEST_CHECK_MSG(
+            ace_kernel_invoke_async(dev, _ace_get_rt_fill(), ACE_DTYPE_FLOAT32,
+                                    N, args, sizes, 3, stream) == ACE_OK,
+            "invoke_async #%d failed", i);
+        cbs[i].log = log;
+        cbs[i].count = &count;
+        cbs[i].id = i;
+        ACE_TEST_CHECK_MSG(
+            ace_stream_launch_host_func(stream, rt_order_fn, &cbs[i]) == ACE_OK,
+            "launch_host_func #%d failed", i);
+    }
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+
+    for (int i = 0; i < K; i++) {
+        ACE_TEST_CHECK_MSG(log[i] == i,
+                           "host func ordering violation: log[%d]=%d expected=%d",
+                           i, log[i], i);
+    }
+    ace_stream_destroy(stream);
+    ace_buffer_free(buf);
+    return ACE_TEST_PASS;
+}
+
 int main(void) {
     ace_test_case_t cases[] = {
         {"device_props_contract", test_device_props_contract, NULL},
@@ -336,6 +393,7 @@ int main(void) {
         {"event_lifecycle", test_event_lifecycle, NULL},
         {"invoke_async", test_invoke_async, NULL},
         {"stream_host_func", test_stream_host_func, NULL},
+        {"stream_host_func_order", test_stream_host_func_order, NULL},
         {"wrap_native_ownership", test_wrap_native_ownership, NULL},
     };
     return ace_test_run_devices("Runtime Contract Tests", cases,

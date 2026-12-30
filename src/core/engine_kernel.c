@@ -102,18 +102,21 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     void* processed_args[MAX_INVOKE_ARGS];
     size_t arg_sizes[MAX_INVOKE_ARGS];
     ace_device_t actual_dev = dev;
+    size_t offs[MAX_INVOKE_ARGS];
 
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
+            offs[i] = buf ? buf->offset : 0;
             if (buf && buf->dev && actual_dev == dev) {
                 actual_dev = buf->dev;
             }
         } else {
             processed_args[i] = args[i];
             arg_sizes[i] = sizes[i];
+            offs[i] = 0;
         }
     }
 
@@ -129,7 +132,20 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     ace_launch_config_t cfg = ace_device_auto_launch_1d(actual_dev, kernel, n);
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, &cfg, NULL, &pc);
-    ace_error_t err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def, &cfg, processed_args, arg_sizes, nargs);
+    /* 有视图参数（offset>0）时必须走 kernel_launch_ex：后端把偏移加到
+     * descriptor/基址上。无视图时按原路径走 kernel_launch。 */
+    int has_offs = 0;
+    for (int i = 0; i < nargs; i++) if (offs[i]) { has_offs = 1; break; }
+    ace_error_t err;
+    if (has_offs && actual_dev->backend->ops.kernel_launch_ex) {
+        err = actual_dev->backend->ops.kernel_launch_ex(actual_dev->handle, &kernel_def, &cfg,
+                                                         processed_args, arg_sizes, nargs, offs);
+    } else if (has_offs) {
+        err = ACE_ERROR_NOT_SUPPORTED;
+    } else {
+        err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def, &cfg,
+                                                      processed_args, arg_sizes, nargs);
+    }
     ace_profile_end(&pc, err);
     if (err != ACE_OK) {
         static int debug_enabled = -1;
@@ -145,7 +161,9 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
 ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
                                ace_dtype_t dtype, ace_launch_config_t* config,
                                void** args, const size_t* sizes, int nargs) {
-    if (!dev || !kernel) return ACE_ERROR_INVALID;
+    if (!dev || !kernel) {
+        return ACE_ERROR_INVALID;
+    }
     if (!dev->backend || !dev->backend->ops.kernel_launch) {
         return ACE_ERROR_BACKEND;
     }
@@ -166,18 +184,21 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
     void* processed_args[MAX_INVOKE_ARGS];
     size_t arg_sizes[MAX_INVOKE_ARGS];
     ace_device_t actual_dev = dev;
+    size_t offs[MAX_INVOKE_ARGS];
 
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] == ACE_ARG_BUFFER) {
             struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
             processed_args[i] = buf ? buf->ptr : NULL;
             arg_sizes[i] = 0;
+            offs[i] = buf ? buf->offset : 0;
             if (buf && buf->dev && actual_dev == dev) {
                 actual_dev = buf->dev;
             }
         } else {
             processed_args[i] = args[i];
             arg_sizes[i] = sizes[i];
+            offs[i] = 0;
         }
     }
 
@@ -194,8 +215,22 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
     ace_launch_config_t* launch_cfg = config ? config : &default_cfg;
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, launch_cfg, NULL, &pc);
-    ace_error_t err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def,
-                                            launch_cfg, processed_args, arg_sizes, nargs);
+    /* 有视图参数（offset>0）时必须走 kernel_launch_ex；后端不支持时报 NOT_SUPPORTED
+     * （而不是静默执行错误数据区）。无视图时按原路径走 kernel_launch。 */
+    int has_offs = 0;
+    for (int i = 0; i < nargs; i++) if (offs[i]) { has_offs = 1; break; }
+    ace_error_t err;
+    if (has_offs && actual_dev->backend->ops.kernel_launch_ex) {
+        err = actual_dev->backend->ops.kernel_launch_ex(actual_dev->handle, &kernel_def,
+                                                         launch_cfg, processed_args,
+                                                         arg_sizes, nargs, offs);
+    } else if (has_offs) {
+        err = ACE_ERROR_NOT_SUPPORTED;
+    } else {
+        err = actual_dev->backend->ops.kernel_launch(actual_dev->handle, &kernel_def,
+                                                      launch_cfg, processed_args,
+                                                      arg_sizes, nargs);
+    }
     ace_profile_end(&pc, err);
     return err;
 }
