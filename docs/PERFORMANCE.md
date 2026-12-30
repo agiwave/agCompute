@@ -509,7 +509,7 @@ dispatch 20.617 ms (**1.52×**), bit-identical. `AB_Harness_Test` gates bit-exac
 across `ACE_FORCE_CPU_ISA=base` vs `all` child processes, plus 100,000 random + edge samples in
 `Harness_Unit`.
 
-#### 2.8.14 CPU Kernel ISA Multiversioning and Auto-Vectorization (OPT-B17, M2)
+#### 2.8.14 CPU Kernel ISA Multiversioning and Auto-Vectorization (OPT-B17, M2 + M1 clang)
 
 **Root cause (confirmed by disassembly)**: `_ACE_CPU_RANGE_BODY` in `include/ace.h` wrote 12
 `thread_local` coordinate mirrors (`ace::cpu::GID/GID_X/LID/LID_X/BID/BID_X` and the kernel
@@ -526,12 +526,14 @@ auto-vectorization; the inner loop was pure scalar `movss/addss` plus 12 stores 
   `ace::cpu::*` thread_local mirrors stay in sync per element only on the element-per-thread
   entry path (blocked kernels / 3D-2D paths); `ACE_DEVICE_LIB` helpers needing coordinates
   take them as explicit parameters (portable across backends).
-- GCC x86-64 generates **two compiled variants** per `ACE_KERNEL` / `ACE_KERNEL_MIXED` /
-  float/dtype2 specialization: baseline and an AVX2+FMA specialization under
-  `#pragma GCC push_options` + `GCC target("avx2,fma")` + `GCC optimize("fp-contract=off")`.
-  `ace::cpu::use_avx2_tier()` caches `ace_cpu_isa_caps() & (AVX2|FMA) == both` once and
+- GCC and Clang x86-64 generate **two compiled variants** per `ACE_KERNEL` /
+  `ACE_KERNEL_MIXED` / float/dtype2 specialization: baseline and an AVX2+FMA specialization.
+  GCC uses `#pragma GCC push_options` + `GCC target("avx2,fma")` + `GCC optimize("fp-contract=off")`;
+  Clang uses `#pragma clang attribute push(__attribute__((target("avx2,fma"))), apply_to = function)`
+  + `#pragma clang fp contract(off)` (restored to `on` after the region, matching Clang's C++
+  default). `ace::cpu::use_avx2_tier()` caches `ace_cpu_isa_caps() & (AVX2|FMA) == both` once and
   selects the variant at dispatch; `ACE_FORCE_CPU_ISA=base` forces the baseline variant for A/B.
-  Other compilers/architectures generate only the baseline variant (same semantics).
+  Other compilers (MSVC) / architectures generate only the baseline variant (same semantics).
 - `fp-contract=off` is required: MinGW GCC otherwise contracts ordinary `a*b+c` in AVX2 code
   into `vfmadd`, diverging numerically from the baseline; explicit `k_fma` still emits hardware
   `vfmadd` via the FMA-targeted `ace_detail_fma_hw` / `std::fma` in the AVX2 members.
@@ -542,7 +544,26 @@ auto-vectorization; the inner loop was pure scalar `movss/addss` plus 12 stores 
   on all 200,000 samples and on the 100,000 random + edge samples in `Harness_Unit`.
   `test_ab_harness.c` uses the same double-intermediate oracle.
 
-**Measured effect (M2 `bench_backends CPU`, before → after)**:
+**Measured effect — Clang 17 llvm-mingw (M1, Core i5-8300H 4C/8T, Windows, Ninja, Release)**:
+before this change the Clang build defined no AVX2 tier at all (`ACE_CPU_HAVE_AVX2_TIER` was
+GCC-only), so every kernel ran the baseline `ace_detail_fma` runtime-branch path; after enabling
+the Clang target/attribute region:
+
+| Metric (M1, `bench_backends CPU`) | Before (Clang, baseline only) | After (Clang, AVX2+FMA) |
+|---|---:|---:|
+| `fma_peak_est` | 5.22 GFLOPS | **53.02 GFLOPS** (~10.2×) |
+| `vec_add` (4M) | 17.83 GB/s | 17.06–17.83 GB/s (already SSE2-vectorized; memory-bound) |
+| `gemm_fp32` | 0.47 GFLOPS | 0.43–0.47 GFLOPS (unchanged; block-barrier/team dominated) |
+
+`CPU_ISA_Tiers_Test` on M1 (recorded run; medians are noisy on this shared host): `base`
+12.32 ms / `avx2` 6.01 ms / `default` 6.01 ms, all digests identical (`GATE PASS`, informational
+base/avx2 speedup 2.05×); `AB_Harness_Test` `cpu_isa` pair
+1.27× bit-identical; full `ctest` **27/27 passing** (5 devices). Disassembly: AVX2 range kernel
+emits `vfmadd213ss` for the scalar 8-chain `bb_fma` loop (Clang does not vectorize the outer
+element loop around the 256-iteration inner loop; GCC does, which is why M2 reached ~324–366
+GFLOPS — remaining gap is compiler loop-vectorization capability, not tier selection).
+
+**Measured effect — GCC (M2 `bench_backends CPU`, before → after)**:
 
 | Metric | Before (rebuilt baseline) | After, default (AVX2+FMA) | After, `ACE_FORCE_CPU_ISA=base` |
 |---|---:|---:|---:|
@@ -570,7 +591,22 @@ on M2 (`test_portability` OpenCL NVIDIA ICD rejects `port_shared_adaptive` with
 **Known limitation discovered**: on MinGW/libgomp, a block kernel with an oversubscribed
 64-thread team (8 logical CPUs) intermittently hangs at process exit after all work and
 cleanup complete; `CPU_ISA_Tiers_Test` therefore uses an 8-thread block team to stay reliable.
-AVX-512/VNNI/AMX tiers and explicit vector-width mapping remain separate work (OPT-C12/T13).
+AVX-512/VNNI/AMX tiers and explicit vector-width mapping remain separate work (OPT-C12/T13);
+MSVC multiversioning is also not yet emitted.
+
+#### 2.8.15 Negative Result: CUDA Pinned Staging for Blocking Host Transfers (OPT-M14 probe, M1)
+
+Probed on M1 (Windows/WDDM, GTX 1050 Ti, CUDA 12.9): raw pinned `cuMemHostAlloc` +
+`cuMemcpyHtoDAsync/DtoHAsync` reaches **12.19 / 11.26 GB/s** for 64 MiB, while the current
+pageable `cuMemcpyHtoD/DtoH` path measures **7.54 / 7.26 GB/s**. An internal 4 MiB double-buffered
+pinned staging pipeline (CPU `memcpy` into pinned + `cuMemcpy*Async` + per-buffer events, fallback
+to the direct path) was implemented and measured end-to-end: **H2D 7.50 GB/s, D2H 7.16 GB/s —
+no gain** (a chunk-size sweep 1–32 MiB peaked at ~8.5 GB/s). Root cause: the caller's source
+buffer is pageable, so it must be copied into pinned memory first; CPU copy into pinned memory is
+much slower than regular `memcpy` (~10–18 vs ~25 GB/s), and WDDM event/chunk overhead prevents
+overlap from reaching the 12 GB/s DMA line. The experimental change was reverted; OPT-M14 stays
+`NOT IMPLEMENTED` for a future approach that avoids the extra host copy (e.g. mapped zero-copy
+for small/streamed transfers or pinned allocations exposed to callers).
 
 ### 2.9 Real-Time Kernel Launch Overhead Callback (Deep Tuning)
 
@@ -660,6 +696,10 @@ ace_kernel_profile_set(NULL, 0, NULL);
   bit-identical).
 - Runtime FMA3 dispatch (M1, 2026-12-29, §2.8.13): full `ctest` **26/26**, wall time 140.57 s;
   `vfmadd213ss` verified in generated binary, `AB_Harness_Test` and `Cpu_Isa_Test` parity PASS.
+- Clang AVX2+FMA multiversioning (M1, 2026-12-30, §2.8.14): full `ctest` **27/27** (5 devices,
+  124.66 s); `bench_backends CPU` `fma_peak_est` 5.22→53.02 GFLOPS, `vec_add` 17.1–17.8 GB/s;
+  `CPU_ISA_Tiers_Test` PASS bit-identical (base 12.32 ms vs avx2/default 6.01 ms); CUDA pinned
+  staging probe (§2.8.15) measured no end-to-end gain and was reverted.
 
 ---
 
@@ -737,20 +777,20 @@ magnitude, not as acceptance targets.
   GCC auto-vectorizes the loop. On x86-64 GCC it emits a baseline variant plus an AVX2+FMA
   variant (`GCC target("avx2,fma")` + `fp-contract=off`) selected once at runtime by
   `ace_cpu_isa_caps()` (`ace::cpu::use_avx2_tier()`).
-- The build scripts still do not inject `-O3 -march=native`; ISA targeting is done inside
-  `include/ace.h` via pragma-targeted multiversioning (only GCC x86-64 today; clang/MSVC and
-  AVX-512/VNNI tiers are not generated).
+- ISA targeting is done inside `include/ace.h` via pragma/attribute-targeted multiversioning on
+  both GCC and Clang x86-64; MSVC, AVX-512/VNNI tiers and explicit vector-width mapping are not
+  generated yet.
 - CPU device properties report logical processors as `compute_units` (`src/cpu/cpu_backend.c:60`,
   i7-6700HQ / i5-8300H report 8, actual 4 physical cores), `warp_size=1`, no native FP16/BF16
   arithmetic, no VNNI/AMX GEMM path.
 
-**Root causes (1–2 resolved for GCC x86-64 AVX2 by OPT-B17; remaining on other compilers/tiers)**
+**Root causes (1–2 resolved for GCC/Clang x86-64 AVX2 by OPT-B17; remaining on MSVC/tiers)**
 1. **Per-element state writes block auto-vectorization** — *resolved for 1D range kernels* by
    instance-member coordinates; blocked kernels still use the element-per-thread entry path that
    synchronizes `ace::cpu::*` thread_local mirrors, and GEMM's tile loop is not a 1D range loop.
 2. **No ISA-specialized code generation** — *partially resolved*: baseline + AVX2+FMA variants now
-   cover GCC x86-64; AVX-512/VNNI/AMX tiers, clang/MSVC multiversioning and explicit vector-width
-   mapping are still missing.
+   cover GCC and Clang x86-64; AVX-512/VNNI/AMX tiers, MSVC multiversioning and explicit
+   vector-width mapping are still missing.
 3. **SIMT per-logical-thread model**: one logical thread handles one element, wasting each core's
    8/16-wide SIMD; block-level kernels are also constrained by OpenMP team/barrier semantics (§2.6,
    §2.8.5).
@@ -777,9 +817,9 @@ magnitude, not as acceptance targets.
 
 **Framework-internal mechanisms (invisible to users)**
 - **ISA multi-version compilation + runtime selection** (OPT-T13/OPT-B17): **base + AVX2+FMA
-  landed on GCC x86-64** (§2.8.14); next step is AVX-512(+VNNI/BF16) and clang/MSVC equivalents,
-  selected at first launch by `ace_cpu_isa_caps()`; `ACE_FORCE_CPU_ISA` stays a diagnostic/A-B
-  switch only.
+  landed on GCC and Clang x86-64** (§2.8.14); next step is AVX-512(+VNNI/BF16) and MSVC
+  equivalents, selected at first launch by `ace_cpu_isa_caps()`; `ACE_FORCE_CPU_ISA` stays a
+  diagnostic/A-B switch only.
 - **Vectorized loop code generation** (OPT-B17/OPT-C12): **per-element thread_local writes
   removed and auto-vectorization enabled** for 1D range kernels; remaining work is framework-
   injected `#pragma omp simd` / restrict hints, explicit vector-width mapping and multi-element
@@ -1465,7 +1505,7 @@ in groups C–A.
 | OPT-B14 | Metal backend: unified memory, `MTLHeap`/`MTLResidencySet`, Metal 4 Tensor API, MPS | §7.4.4, §7.5.7; Strata `MAC.md`, `mma.metal` | `ACE_DEVICE_METAL` reserved with count = 0; no backend | DEFERRED | P2 / G8/G12 | Implement Metal backend + capability version guards; no Apple hardware locally |
 | OPT-B15 | CPU persistent OpenMP team + fixed-2-barrier block reduce/scan | §7.5.2; ROADMAP v1.2.3/v1.2.4 | `src/core/engine_cpu.c`, `engine_primitives.c`: 996 ms/iter → 377 ms/iter on `bench_vec_gemv CPU 64` | IMPLEMENTED | - | `ctest` 17/17 on `build-cpu`; `test_portability.c` |
 | OPT-B16 | CPU grid-parallel scheduling without inter-block barriers | §7.5.2, ROADMAP next phase | `ace_device_auto_launch_1d()` converges block-level kernels to power-of-two `[4,64]` at ~half `compute_units` on software-SIMT devices, cutting CPU barrier storms without caller branching; CPU dispatch adds 1D fast indexing (per-thread incremental `(bid,lid)`, no per-element divisions), blocked 1D info fill without per-block division, and a 1D contiguous-range execution entry (`ace_cpu_thread_range_fn_t` / `ace_cpu_dispatch_range`) that updates coordinates incrementally and calls the kernel member directly (no per-element indirect call); CPU backend still has a generic end-of-block barrier and no grid-parallel schedule selection | PARTIAL | P1 | `test_launch_geometry` + fixed `bench_launch_geometry` (M1: auto 0.35–0.44 vs fixed-256 10.1–14.3 ms/launch, ~29–33×; GPU auto keeps 256); `bench_backends CPU` vec_add 1.36→2.10→6.77–7.10 GB/s, gemm_fp32 0.18→0.40–0.48 GFLOPS; multi-team concurrent blocks tested and reverted (HT barrier contention 2× regression on small blocks, only 1.18× on compute-heavy); row/grid-parallel schedule remains |
-| OPT-B17 | CPU `#pragma omp simd` / explicit vector inner loops | §7.5.2; §3.3: measured CPU `fma_peak_est` 5.32 GFLOPS vs AVX2 FMA ~150–290 GFLOPS (30–50×), `vec_add` 8.13 GB/s vs ~35–40 GB/s; root cause: `_ACE_CPU_RANGE_BODY` (`include/ace.h:1109-1136`) writes thread_local `GID/LID/BID` and kernel fields every element, blocking auto-vectorization; industry AVX2 quant dot 15–37× scalar; Strata main `nvfp4_avx512.cpp` (512-bit lanes `vpdpbusd`, 1.76–3.66× over ggml-cpu) / `nvfp4_avx2.cpp` show the per-ISA hand-written ceiling ACE should reach by code generation | `include/ace.h`: kernel thread coordinates are instance members on a per-thread stack object (`_ACE_CPU_RANGE_BODY` / `_ACE_CPU_THREAD_BODY`), removing per-element `thread_local` writes so GCC auto-vectorizes; GCC x86-64 emits baseline + `target("avx2,fma")` + `fp-contract=off` variants selected by `ace::cpu::use_avx2_tier()` (`ace_cpu_isa_caps()`); `ace_detail_fma` software fallback fixed to double-intermediate single rounding for MinGW libm parity (§2.8.14). AVX-512/clang-MSVC tiers and explicit `#pragma omp simd`/restrict hints remain in OPT-C12/T13 | IMPLEMENTED | - / G14 | §2.8.14: M2 `bench_backends CPU` vec_add 2.13–9.38→17.8–18.9 GB/s (≥2×), fma_peak_est 1.78→324–366 GFLOPS (~180–200×); disassembly `addps`/`vaddps ymm`/`vfmadd132ps ymm`; `CPU_ISA_Tiers_Test` + `AB_Harness_Test` bit-identical gates (base/avx2/default, 6 kernel shapes) |
+| OPT-B17 | CPU `#pragma omp simd` / explicit vector inner loops | §7.5.2; §3.3: measured CPU `fma_peak_est` 5.32 GFLOPS vs AVX2 FMA ~150–290 GFLOPS (30–50×), `vec_add` 8.13 GB/s vs ~35–40 GB/s; root cause: `_ACE_CPU_RANGE_BODY` (`include/ace.h:1109-1136`) writes thread_local `GID/LID/BID` and kernel fields every element, blocking auto-vectorization; industry AVX2 quant dot 15–37× scalar; Strata main `nvfp4_avx512.cpp` (512-bit lanes `vpdpbusd`, 1.76–3.66× over ggml-cpu) / `nvfp4_avx2.cpp` show the per-ISA hand-written ceiling ACE should reach by code generation | `include/ace.h`: kernel thread coordinates are instance members on a per-thread stack object (`_ACE_CPU_RANGE_BODY` / `_ACE_CPU_THREAD_BODY`), removing per-element `thread_local` writes so GCC auto-vectorizes; GCC and Clang x86-64 emit baseline + AVX2+FMA (`target("avx2,fma")`, `fp-contract=off`) variants selected by `ace::cpu::use_avx2_tier()` (`ace_cpu_isa_caps()`); `ace_detail_fma` software fallback fixed to double-intermediate single rounding for MinGW libm parity (§2.8.14). AVX-512/MSVC tiers and explicit `#pragma omp simd`/restrict hints remain in OPT-C12/T13 | IMPLEMENTED | - / G14 | §2.8.14: M2 GCC `bench_backends CPU` vec_add 2.13–9.38→17.8–18.9 GB/s (≥2×), fma_peak_est 1.78→324–366 GFLOPS (~180–200×); M1 Clang 17 fma_peak_est 5.22→53.02 GFLOPS (~10.2×), vec_add 17.1–17.8 GB/s, `CPU_ISA_Tiers_Test` base 12.32 ms vs avx2/default 6.01 ms bit-identical, full `ctest` 27/27; disassembly `addps`/`vaddps ymm`/`vfmadd132ps ymm`/`vfmadd213ss`; `CPU_ISA_Tiers_Test` + `AB_Harness_Test` bit-identical gates (base/avx2/default, 6 kernel shapes) |
 | OPT-B18 | Lightweight CPU block barrier replacing libgomp `#pragma omp barrier` | Windows MinGW/libgomp barrier 79.9/153.6/312.0 µs for 2/4/8 threads | `src/cpu/cpu_dispatch.c` + `cpu_backend.c`: cache-line-separated seq_cst generation barrier, thread-private barrier context (`BARRIER()` and inter-block sync both use it), x86 `pause` spin hint, and adaptive short-spin+yield when `team_size > omp_get_max_threads()` (oversubscribed); caller API and kernel source unchanged | IMPLEMENTED | P0 / G3 | Micro-benchmark 4-thread barrier 153.6→0.28–0.34 µs (~450×); M1 re-measure (2000 barriers/launch): 2/4 threads 0.11/0.20 µs, 8 threads 5.8→3.9 µs, 16 threads 73.2→14.7 µs (~5×); `ctest` 25/25, wall time 144.5→121.9 s |
 | OPT-B19 | CPU topology-aware team sizing and affinity (physical cores / P-core-E-core / NUMA / SMT avoidance) | §3.3; industry: 12 vCPU EPYC sweet spot 8 threads (12 threads collapses to 0.5 tok/s); Intel hybrid P-core affinity avoids 50%+ barrier slowdown; llama.cpp PR adds P-core detection; Strata main `--pool-workers` (physical cores only, no SMT siblings, single socket unless pinned, cap 32, container CPU limit, hybrid P-cores all + E-cores half), `--pool-cores LIST` binding (`2-14:2` for 9950X3D 3D-V-Cache chiplet), NUMA per-node slices with independent task counters and memory placement, `STRATA_POOL_SPIN_US`, `--aux-cpus` | `cpu_compute_units()` returns logical processors (`src/cpu/cpu_backend.c:60`); auto launch geometry uses `compute_units` directly (`src/core/engine_device.c`), no physical-core/NUMA/hybrid detection or affinity | NOT IMPLEMENTED | P1 / G14 | Calibration (A09) detects physical cores/topology; team size and auto geometry prefer physical cores for barrier-heavy kernels, preserve logical threads for bandwidth-bound work; automatic by default (no user pinning required); `bench_launch_geometry` on SMT/NUMA host shows no regression and improvement on barrier-heavy kernels |
 | OPT-B20 | Device/driver-keyed errata guard registry (bounded spins, duplicate-page checks, precision flags, THP/KFD workarounds, cache-persistent off) | Strata main: Intel xe `preempt_timeout_us`, `malloc_device_guarded` 2 MiB duplicate-page detection, `SYCL_CACHE_PERSISTENT=0`, `-fp-model=precise` / `-cl-fp32-correctly-rounded-divide-sqrt`, THP/KFD settle causing MES reset on iGPU (`STRATA_NO_ARENA_THP`), `wsl2_ryzen_apu_unsupported`, ANV/Mesa `TOP_OF_PIPE` (B10), OpenCL Intel subgroup misbehaviour (B13) | Individual ad-hoc workarounds exist (B09/B10/B13, OpenCL `CL_TRUE` avoidance) but there is no unified registry keyed by `(backend, device/vendor, driver version)` that auto-applies and documents them | PARTIAL | P1 / G13 | `ace_device_guard_t` table keyed by backend/vendor/device/driver range; guards auto-apply with a log line and can be disabled for A/B; each entry cites the failure mode and a regression test; unknown devices get no guards (safe default) |
@@ -1578,7 +1618,8 @@ items are excluded. Detailed acceptance criteria live in §5.3. The magnitude-so
 | 2026-12-30 | OPT-A07 | `OUT OF SCOPE` → `NOT IMPLEMENTED` | Reclassified after the Strata main repo analysis: framework-internal per-device default configuration profiles are in remit (the user-visible env switch table is not); acceptance requires quality-gated entries and user-override-wins semantics | this commit |
 | 2026-12-30 | OPT-O14 (new) | `NOT IMPLEMENTED` | Strata main `provider.hpp`/`capabilities.hpp`: value-type optimization-tier contract (`portable`/`family`/`device`), `OperationSupport`, `DeviceLimits` with 0 = unknown; ACE has capability bits but no tier/support query or variant registry | this commit |
 | 2026-12-30 | OPT-B20 (new) | `PARTIAL` | Strata main driver/hardware errata guards (bounded spins, 2 MiB duplicate-page check, `-fp-model=precise`, THP/KFD reset avoidance, `SYCL_CACHE_PERSISTENT=0`); ACE has ad-hoc workarounds (B09/B10/B13) but no unified device/driver-keyed guard registry | this commit |
-| 2026-12-30 | OPT-B17 | `NOT IMPLEMENTED` → `IMPLEMENTED` | `include/ace.h`: instance-member coordinates remove per-element `thread_local` writes from `_ACE_CPU_RANGE_BODY`; GCC x86-64 baseline + AVX2+FMA multiversioning (`fp-contract=off`) selected by `ace_cpu_isa_caps()`; MinGW `fmaf` fallback fixed to double-intermediate single rounding; M2 vec_add 9.38→17.8–18.9 GB/s, fma_peak_est 1.78→324–366 GFLOPS, `CPU_ISA_Tiers_Test` + `AB_Harness_Test` bit-identical gates | this commit |
+| 2026-12-30 | OPT-B17 | `NOT IMPLEMENTED` → `IMPLEMENTED` | `include/ace.h`: instance-member coordinates remove per-element `thread_local` writes from `_ACE_CPU_RANGE_BODY`; GCC x86-64 baseline + AVX2+FMA multiversioning (`fp-contract=off`) selected by `ace_cpu_isa_caps()`; MinGW `fmaf` fallback fixed to double-intermediate single rounding; M2 vec_add 9.38→17.8–18.9 GB/s, fma_peak_est 1.78→324–366 GFLOPS, `CPU_ISA_Tiers_Test` + `AB_Harness_Test` bit-identical gates | `b8522cb` |
+| 2026-12-30 | OPT-B17 (continuation) | refined (`IMPLEMENTED`) | Clang x86-64 now also emits the AVX2+FMA variant (`#pragma clang attribute push(target("avx2,fma"))` + `#pragma clang fp contract(off)`), enabling the tier on the llvm-mingw build; M1 Clang `fma_peak_est` 5.22→53.02 GFLOPS (~10.2×), vec_add unchanged 17.1–17.8 GB/s, `CPU_ISA_Tiers_Test` bit-identical base/avx2/default, full `ctest` 27/27; negative result logged for CUDA pinned staging probe (§2.8.15, reverted) | this commit |
 
 ### 6.4 Verification Coverage and Limitations
 

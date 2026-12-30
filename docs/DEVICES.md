@@ -138,7 +138,7 @@ recorded for traceability; re-run the commands on the current host for up-to-dat
 | Metal | Not implemented | `ace_device_count(ACE_DEVICE_METAL)` returns 0 |
 | CUDA `cp.async` (`sm_80+`) | Not executable on `sm_61` | `ACE_ASYNC_COPY*` falls back to documented work-group scalar copy + barrier; results identical |
 | CUDA graphs (`ace_graph_*`) | Supported (CUDA 12.9) | Small 32-node graph replay is slower than batched async submission (`PERFORMANCE.md` §2.8.1) |
-| OpenCL native subgroups | Opt-in (`ACE_OCL_SUBGROUPS=1`) | Default `warp_size=1` fallback; tree reductions used |
+| OpenCL native subgroups | Opt-in (`ACE_OCL_SUBGROUPS=1`) | Default `warp_size=1` fallback; tree reductions used. Confirmed on the M1 UHD 630 (2026-12-30): enabling the env var makes `test_portability` segfault (exit 139), so opt-in remains required and the default fallback stays |
 | Vulkan graph capture | Not supported | `ace_graph_*` returns `ACE_ERROR_NOT_SUPPORTED` |
 | Dynamic shared memory > 48 KB | Device-dependent (`sm_61` / Vulkan Intel report 48 KB / 32 KB) | CUDA/HIP opt-in path exists and is applied automatically when device allows |
 | Vulkan `compute_units` | Reported as 1 on most GPUs | Derived from `maxComputeWorkGroupInvocations / maxComputeWorkGroupSize[0]` (`src/vulkan/vulkan_device.c`), not a hardware CU count; do not use it for performance decisions. Runtime self-calibration of effective parallelism is planned in OPT-A09 (`PERFORMANCE.md` §4.1) |

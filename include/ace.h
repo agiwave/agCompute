@@ -700,11 +700,15 @@ inline float ace_detail_fma(float a, float b, float c) {
     return (float)((double)a * (double)b + (double)c);
 }
 }
-/* OPT-B17：CPU 内核 ISA 多版本编译开关。GCC x86-64 上为每个 ACE_KERNEL 额外生成
- * 一份 AVX2+FMA 特化版本（#pragma GCC target），运行期按 ace_cpu_isa_caps() 选择；
+/* OPT-B17：CPU 内核 ISA 多版本编译开关。GCC 与 Clang 的 x86-64 上为每个
+ * ACE_KERNEL 额外生成一份 AVX2+FMA 特化版本，运行期按 ace_cpu_isa_caps() 选择；
  * 其它编译器/架构只生成基线版本（语义一致，仅少了 ISA 特化指令）。 */
 #if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
 #define ACE_CPU_HAVE_AVX2_TIER 1
+#define ACE_CPU_AVX2_TIER_GCC 1
+#elif defined(__clang__) && defined(__x86_64__)
+#define ACE_CPU_HAVE_AVX2_TIER 1
+#define ACE_CPU_AVX2_TIER_CLANG 1
 #endif
 
 namespace ace { namespace cpu {
@@ -1230,11 +1234,24 @@ extern "C" {
 /* AVX2+FMA 特化区间同时关闭浮点收缩（fp-contract=off）：保证用户源码中的
  * a*b+c 在基线与 AVX2 两个版本中生成相同的乘加序列、结果逐位一致（需要硬件
  * 单次舍入 FMA 时用户显式使用 k_fma，其在 AVX2 版本中仍生成 vfmadd）。 */
+#if defined(ACE_CPU_AVX2_TIER_GCC)
 #define _ACE_CPU_AVX2_PUSH_OPTIONS \
     _Pragma("GCC push_options") \
     _Pragma("GCC optimize(\"fp-contract=off\")") \
     _Pragma("GCC target(\"avx2,fma\")")
 #define _ACE_CPU_AVX2_POP_OPTIONS  _Pragma("GCC pop_options")
+#elif defined(ACE_CPU_AVX2_TIER_CLANG)
+/* Clang 没有 GCC 的 push_options/target pragma：用 attribute pragma 把
+ * target("avx2,fma") 施加到区间内生成的全部函数/成员函数/函数模板，
+ * 并用 fp contract(off) 保持与基线版本逐位一致（需硬件 FMA 时用户显式
+ * 调 k_fma，其在特化版本里编译为 vfmadd）。 */
+#define _ACE_CPU_AVX2_PUSH_OPTIONS \
+    _Pragma("clang attribute push (__attribute__((target(\"avx2,fma\"))), apply_to = function)") \
+    _Pragma("clang fp contract(off)")
+#define _ACE_CPU_AVX2_POP_OPTIONS \
+    _Pragma("clang fp contract(on)") \
+    _Pragma("clang attribute pop")
+#endif
 #define _ACE_CPU_KERNEL_DEF(name, code) \
     _ACE_CPU_KERNEL_DEF_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
     _ACE_CPU_AVX2_PUSH_OPTIONS \

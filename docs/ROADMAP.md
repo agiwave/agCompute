@@ -88,8 +88,9 @@ identifies device capabilities and tunes internally. Priority order by magnitude
    OPT-B17 removed per-element thread_local writes in `_ACE_CPU_RANGE_BODY` and added baseline +
    AVX2+FMA multiversioning selected by `ace_cpu_isa_caps()` (`fma_peak_est` 1.78→324–366 GFLOPS,
    `vec_add` 9.38→17.8–18.9 GB/s on M2, bit-identical via `CPU_ISA_Tiers_Test`; §2.8.14).
-   Remaining: AVX-512/VNNI/AMX tiers, clang/MSVC equivalents, explicit SIMD/restrict hints
-   (C12), CPU matrix-engine lowering (T13), and GEMM tile-loop vectorization.
+   Remaining: AVX-512/VNNI/AMX tiers, MSVC equivalent (Clang x86-64 landed 2026-12-30),
+   explicit SIMD/restrict hints (C12), CPU matrix-engine lowering (T13), and GEMM tile-loop
+   vectorization.
 3. **P0 — Internal autotuner (OPT-O12)**: hotspot-triggered launch/compile-config search
    (block/grid/unroll/tile/vector width) with per-kernel×device×shape cache; heuristic default
    from calibrated properties; never changes host-only public profiling semantics.
