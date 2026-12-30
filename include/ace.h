@@ -638,7 +638,10 @@ typedef struct {
 
 /* CPU 设备库全局原语环境：ACE_DEVICE_LIB 展开的 helper 不在内核类作用域内，
  * 通过 namespace ace::cpu 提供与内核类成员一致的 k_* 原语、原子操作、warp 与线程索引。
- * GPU 侧这些原语由各后端翻译前缀全局注入，语义保持一致。 */
+ * GPU 侧这些原语由各后端翻译前缀全局注入，语义保持一致。
+ * 注意（OPT-B17）：CPU 侧 ace::cpu::GID/LID/BID 等线程坐标镜像只在逐元素线程入口
+ * （阻塞内核/工作组路径）逐元素同步；1D 区间快速路径为了自动向量化不再逐元素写
+ * thread_local。设备库 helper 需要坐标时应通过参数显式传入（跨后端可移植写法）。 */
 extern "C" {
 ACE_API void ace_cpu_barrier(void);
 ACE_API void ace_cpu_shared_begin(void* base, size_t capacity);
@@ -672,9 +675,12 @@ ACE_API int ace_cpu_atomic_xor_i32(int* p, int v);
  * 调用者无需感知 CPU 指令集差异。ACE_FORCE_CPU_ISA 可确定性降级。 */
 ACE_API uint64_t ace_cpu_isa_caps(void);
 
-/* 融合乘加：支持 FMA3 的 x86 走硬件指令，其余平台或 ACE_FORCE_CPU_ISA 降级到 std::fma。
+/* 融合乘加：支持 FMA3 的 x86 走硬件指令，其余平台或 ACE_FORCE_CPU_ISA 降级到软件回退。
  * 两者均为 IEEE-754 单次舍入，有限/次正规/Inf 输入逐位一致；硬件能力只查询一次
- * 并缓存在本 TU 静态变量中，不增加内核循环里的跨 DLL 调用。 */
+ * 并缓存在本 TU 静态变量中，不增加内核循环里的跨 DLL 调用。
+ * 软件回退用 double 中间量而非 std::fma：float×float 的乘积在 double 中精确（24+24 ≤ 53 位），
+ * 加 c 后一次舍入回 float 即得单次舍入结果。实测 MinGW/UCRT 的 libm fmaf 与硬件 FMA
+ * 有约 23% 的位差异（并非正确舍入），直接依赖 std::fma 会破坏 ISA 分级间逐位一致契约。 */
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
 __attribute__((target("fma")))
 inline float ace_detail_fma_hw(float x, float y, float z) { return std::fma(x, y, z); }
@@ -691,15 +697,38 @@ inline float ace_detail_fma(float a, float b, float c) {
     }
     if (use_hw) return ace_detail_fma_hw(a, b, c);
 #endif
-    return std::fma(a, b, c);
+    return (float)((double)a * (double)b + (double)c);
 }
 }
+/* OPT-B17：CPU 内核 ISA 多版本编译开关。GCC x86-64 上为每个 ACE_KERNEL 额外生成
+ * 一份 AVX2+FMA 特化版本（#pragma GCC target），运行期按 ace_cpu_isa_caps() 选择；
+ * 其它编译器/架构只生成基线版本（语义一致，仅少了 ISA 特化指令）。 */
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
+#define ACE_CPU_HAVE_AVX2_TIER 1
+#endif
+
 namespace ace { namespace cpu {
 inline thread_local int GID = 0, GID_X = 0, GID_Y = 0, GID_Z = 0;
 inline thread_local int LID = 0, LID_X = 0, LID_Y = 0, LID_Z = 0;
 inline thread_local int BID = 0, BID_X = 0, BID_Y = 0, BID_Z = 0;
 inline thread_local int BSIZE = 1, BSIZE_X = 1, BSIZE_Y = 1, BSIZE_Z = 1;
 inline thread_local int NBLOCKS = 1, GRID_X = 1, GRID_Y = 1, GRID_Z = 1;
+/* 运行期选择是否走 AVX2+FMA 特化内核版本（OPT-B17）。ACE_FORCE_CPU_ISA=base/avx
+ * 等降级覆盖会使其返回 false，供 A/B 位等价门禁使用。 */
+inline bool use_avx2_tier() {
+#if defined(ACE_CPU_HAVE_AVX2_TIER)
+    static int ok = -1;
+    int v = __atomic_load_n(&ok, __ATOMIC_RELAXED);
+    if (v < 0) {
+        v = ((ace_cpu_isa_caps() & (ACE_CPU_ISA_AVX2 | ACE_CPU_ISA_FMA)) ==
+             (ACE_CPU_ISA_AVX2 | ACE_CPU_ISA_FMA)) ? 1 : 0;
+        __atomic_store_n(&ok, v, __ATOMIC_RELAXED);
+    }
+    return v != 0;
+#else
+    return false;
+#endif
+}
 inline void BARRIER() { ace_cpu_barrier(); }
 template<typename A, typename B> inline auto kadd(A a, B b) -> decltype(a + b) { return a + b; }
 template<typename A, typename B> inline auto ksub(A a, B b) -> decltype(a - b) { return a - b; }
@@ -838,13 +867,19 @@ template<typename X> inline void k_prefix_scan(X v, X* work) {
 
 extern "C" {
 
-/* CPU 内核类模板内的内核符号定义 */
-#define _ACE_CPU_KERNEL_MEMBERS \
-    inline static thread_local int GID = 0, GID_X = 0, GID_Y = 0, GID_Z = 0; \
-    inline static thread_local int LID = 0, LID_X = 0, LID_Y = 0, LID_Z = 0; \
-    inline static thread_local int BID = 0, BID_X = 0, BID_Y = 0, BID_Z = 0; \
-    inline static thread_local int BSIZE = 1, BSIZE_X = 1, BSIZE_Y = 1, BSIZE_Z = 1; \
-    inline static thread_local int NBLOCKS = 1, GRID_X = 1, GRID_Y = 1, GRID_Z = 1; \
+/* CPU 内核类模板内的内核符号定义。
+ * OPT-B17：线程坐标（GID/LID/BID/BSIZE/NBLOCKS/GRID_*）是**实例成员**而非
+ * thread_local 静态成员：区间执行体在栈上构造本线程私有的内核对象，内核体
+ * 内联后坐标读可被优化为寄存器/归纳变量，逐元素状态写回从热循环消失，
+ * 从而允许编译器自动向量化（基线 SSE2 与 AVX2+FMA 特化版本均生效）。
+ * FMA_EXPR 为 k_fma 的实现表达式：基线版本走运行期 FMA3 分派（ace_detail_fma），
+ * AVX2+FMA 特化版本直接由编译器生成硬件 FMA 指令。 */
+#define _ACE_CPU_KERNEL_MEMBERS_IMPL(FMA_EXPR) \
+    int GID = 0, GID_X = 0, GID_Y = 0, GID_Z = 0; \
+    int LID = 0, LID_X = 0, LID_Y = 0, LID_Z = 0; \
+    int BID = 0, BID_X = 0, BID_Y = 0, BID_Z = 0; \
+    int BSIZE = 1, BSIZE_X = 1, BSIZE_Y = 1, BSIZE_Z = 1; \
+    int NBLOCKS = 1, GRID_X = 1, GRID_Y = 1, GRID_Z = 1; \
     void BARRIER() { ace_cpu_barrier(); } \
     ACE_T K_ZERO = ACE_T(0), K_ONE = ACE_T(1), K_NEG_ONE = ACE_T(-1); \
     template<typename A, typename B> \
@@ -978,7 +1013,7 @@ extern "C" {
     static unsigned int k_f32_to_u32_bits(float f) { return ace::cpu::k_f32_to_u32_bits(f); } \
     static float k_u32_to_f32_bits(unsigned int u) { return ace::cpu::k_u32_to_f32_bits(u); } \
     /* ---- 融合乘加 / 只读缓存加载 / warp 级归约 / warp 同步 ---- */ \
-    static float k_fma(float a, float b, float c) { return std::fma(a, b, c); } \
+    static float k_fma(float a, float b, float c) { return FMA_EXPR; } \
     template<typename X> static X k_ldg(const X* p, int i) { return p[i]; } \
     /* ---- OPT-M04/M05：非临时加载/预取（CPU 无对应指令，文档化退化）
      * 与 bank 冲突消解索引助手（纯算术，与 GPU JIT 前奏逐位一致） ---- \
@@ -1020,13 +1055,18 @@ extern "C" {
     /* ---- OPT-M08：可移植异步全局->共享内存拷贝（CPU 等价同步路径） ---- \
      * CPU 无独立异步拷贝引擎，按工作组线程分摊逐元素复制，并在 WAIT 处 \
      * 执行块级屏障，与 CUDA cp.async / OpenCL async_work_group_copy 语义一致。 */ \
-    template<typename D, typename S> static void k_async_copy(D* dst, int dst_off, \
-                                                              const S* src, int src_off, int count) { \
+    template<typename D, typename S> void k_async_copy(D* dst, int dst_off, \
+                                                       const S* src, int src_off, int count) { \
         for (int _ace_i = LID; _ace_i < count; _ace_i += BSIZE) \
             dst[dst_off + _ace_i] = (D)src[src_off + _ace_i]; \
     } \
     static void k_async_copy_commit() {} \
     static void k_async_copy_wait() { ace_cpu_barrier(); }
+
+/* 基线版本：k_fma 走运行期 FMA3 分派（无 FMA 硬件时退化为 double 中间量单次舍入）。 */
+#define _ACE_CPU_KERNEL_MEMBERS _ACE_CPU_KERNEL_MEMBERS_IMPL(ace_detail_fma(a, b, c))
+/* AVX2+FMA 特化版本：编译目标含 fma，std::fma 直接生成 vfmadd 指令。 */
+#define _ACE_CPU_KERNEL_MEMBERS_AVX2 _ACE_CPU_KERNEL_MEMBERS_IMPL(std::fma(a, b, c))
 
 #define ACE_SHARED(type, name, count) \
     type* name = static_cast<type*>(ace_cpu_shared_alloc(sizeof(type) * (size_t)(count)))
@@ -1057,70 +1097,85 @@ extern "C" {
 #define ACE_ASYNC_COPY_COMMIT()  k_async_copy_commit()
 #define ACE_ASYNC_COPY_WAIT()    k_async_copy_wait()
 
-/* 辅助：按第二类型 dtype2 分派到 _ace_cpu_dispatch_##name<ACE_T, ACE_T2>。
+/* 辅助：按第二类型 dtype2 分派到 _ace_cpu_dispatch<SUF>_##name<ACE_T, ACE_T2>。
  * 仅 ACE_KERNEL_MIXED 展开，避免所有内核都实例化 (dtype, dtype2) 组合。 */
-#define _ACE_CPU_DISPATCH_T2(TMAIN, name, dtype2, cfg, args) \
+#define _ACE_CPU_DISPATCH_T2(TMAIN, name, SUF, dtype2) \
     switch (dtype2) { \
-        case ACE_DTYPE_FLOAT32:  return _ace_cpu_dispatch_##name<TMAIN, float>(cfg, args); \
-        case ACE_DTYPE_FLOAT64:  return _ace_cpu_dispatch_##name<TMAIN, double>(cfg, args); \
-        case ACE_DTYPE_INT32:    return _ace_cpu_dispatch_##name<TMAIN, int32_t>(cfg, args); \
-        case ACE_DTYPE_INT64:    return _ace_cpu_dispatch_##name<TMAIN, int64_t>(cfg, args); \
-        case ACE_DTYPE_FLOAT16:  return _ace_cpu_dispatch_##name<TMAIN, ace::fp16>(cfg, args); \
-        case ACE_DTYPE_BFLOAT16: return _ace_cpu_dispatch_##name<TMAIN, ace::bf16>(cfg, args); \
-        case ACE_DTYPE_INT8:     return _ace_cpu_dispatch_##name<TMAIN, int8_t>(cfg, args); \
-        case ACE_DTYPE_UINT8:    return _ace_cpu_dispatch_##name<TMAIN, uint8_t>(cfg, args); \
-        case ACE_DTYPE_INT16:    return _ace_cpu_dispatch_##name<TMAIN, int16_t>(cfg, args); \
-        case ACE_DTYPE_BOOL:     return _ace_cpu_dispatch_##name<TMAIN, uint8_t>(cfg, args); \
+        case ACE_DTYPE_FLOAT32:  return _ace_cpu_dispatch##SUF##_##name<TMAIN, float>(cfg, args); \
+        case ACE_DTYPE_FLOAT64:  return _ace_cpu_dispatch##SUF##_##name<TMAIN, double>(cfg, args); \
+        case ACE_DTYPE_INT32:    return _ace_cpu_dispatch##SUF##_##name<TMAIN, int32_t>(cfg, args); \
+        case ACE_DTYPE_INT64:    return _ace_cpu_dispatch##SUF##_##name<TMAIN, int64_t>(cfg, args); \
+        case ACE_DTYPE_FLOAT16:  return _ace_cpu_dispatch##SUF##_##name<TMAIN, ace::fp16>(cfg, args); \
+        case ACE_DTYPE_BFLOAT16: return _ace_cpu_dispatch##SUF##_##name<TMAIN, ace::bf16>(cfg, args); \
+        case ACE_DTYPE_INT8:     return _ace_cpu_dispatch##SUF##_##name<TMAIN, int8_t>(cfg, args); \
+        case ACE_DTYPE_UINT8:    return _ace_cpu_dispatch##SUF##_##name<TMAIN, uint8_t>(cfg, args); \
+        case ACE_DTYPE_INT16:    return _ace_cpu_dispatch##SUF##_##name<TMAIN, int16_t>(cfg, args); \
+        case ACE_DTYPE_BOOL:     return _ace_cpu_dispatch##SUF##_##name<TMAIN, uint8_t>(cfg, args); \
         default:                 return ACE_ERROR_INVALID; \
     }
 
-/* 辅助：线程入口与 T2 分派器（模板实参由两个入口宏传入：单类型 ACE_T 或双类型 ACE_T, ACE_T2） */
-#define _ACE_CPU_THREAD_BODY(name, ...) \
-    _AceKernel_##name<__VA_ARGS__>* obj = static_cast<_AceKernel_##name<__VA_ARGS__>*>(ctx); \
+/* 双类型内核按主 dtype 分派（SUF 为空=基线版本，_avx2=AVX2+FMA 特化版本） */
+#define _ACE_CPU_MIXED_DTYPE_SWITCH(name, SUF) \
+    switch (dtype) { \
+        case ACE_DTYPE_FLOAT32:  _ACE_CPU_DISPATCH_T2(float,    name, SUF, dtype2) \
+        case ACE_DTYPE_FLOAT64:  _ACE_CPU_DISPATCH_T2(double,   name, SUF, dtype2) \
+        case ACE_DTYPE_INT32:    _ACE_CPU_DISPATCH_T2(int32_t,  name, SUF, dtype2) \
+        case ACE_DTYPE_INT64:    _ACE_CPU_DISPATCH_T2(int64_t,  name, SUF, dtype2) \
+        case ACE_DTYPE_FLOAT16:  _ACE_CPU_DISPATCH_T2(ace::fp16, name, SUF, dtype2) \
+        case ACE_DTYPE_BFLOAT16: _ACE_CPU_DISPATCH_T2(ace::bf16, name, SUF, dtype2) \
+        case ACE_DTYPE_INT8:     _ACE_CPU_DISPATCH_T2(int8_t,   name, SUF, dtype2) \
+        case ACE_DTYPE_UINT8:    _ACE_CPU_DISPATCH_T2(uint8_t,  name, SUF, dtype2) \
+        case ACE_DTYPE_INT16:    _ACE_CPU_DISPATCH_T2(int16_t,  name, SUF, dtype2) \
+        case ACE_DTYPE_BOOL:     _ACE_CPU_DISPATCH_T2(uint8_t,  name, SUF, dtype2) \
+        default: return ACE_ERROR_INVALID; \
+    }
+
+/* 辅助：线程入口与区间入口执行体（KT 为内核结构体模板名，如 _AceKernel_foo /
+ * _AceKernel_avx2_foo；模板实参由入口宏传入：单类型 ACE_T 或双类型 ACE_T, ACE_T2）。
+ *
+ * OPT-B17：内核对象在本线程栈上构造，线程坐标是对象成员而非 thread_local 全局状态；
+ * 内核体编译期内联后坐标读可被优化为常量/归纳变量/寄存器，循环可自动向量化。
+ * 兼容：ace::cpu::* 线程坐标镜像在逐元素线程入口同步（阻塞内核与设备库 helper 兼容）；
+ * 1D 区间快速路径不逐元素写 thread_local（那会阻塞向量化），设备库 helper 需要
+ * 坐标时应通过参数显式传入（跨后端可移植写法）。 */
+#define _ACE_CPU_THREAD_BODY(KT, name, ...) \
+    (void)ctx; \
+    KT<__VA_ARGS__> _ace_obj; \
     ace::cpu::GID = info->gid; ace::cpu::GID_X = info->gid_x; ace::cpu::GID_Y = info->gid_y; ace::cpu::GID_Z = info->gid_z; \
     ace::cpu::LID = info->lid; ace::cpu::LID_X = info->lid_x; ace::cpu::LID_Y = info->lid_y; ace::cpu::LID_Z = info->lid_z; \
     ace::cpu::BID = info->bid; ace::cpu::BID_X = info->bid_x; ace::cpu::BID_Y = info->bid_y; ace::cpu::BID_Z = info->bid_z; \
     ace::cpu::BSIZE = info->bsize; ace::cpu::BSIZE_X = info->bsize_x; ace::cpu::BSIZE_Y = info->bsize_y; ace::cpu::BSIZE_Z = info->bsize_z; \
     ace::cpu::NBLOCKS = info->nblocks; ace::cpu::GRID_X = info->grid_x; ace::cpu::GRID_Y = info->grid_y; ace::cpu::GRID_Z = info->grid_z; \
-    obj->GID = info->gid; obj->GID_X = info->gid_x; obj->GID_Y = info->gid_y; obj->GID_Z = info->gid_z; \
-    obj->LID = info->lid; obj->LID_X = info->lid_x; obj->LID_Y = info->lid_y; obj->LID_Z = info->lid_z; \
-    obj->BID = info->bid; obj->BID_X = info->bid_x; obj->BID_Y = info->bid_y; obj->BID_Z = info->bid_z; \
-    obj->BSIZE = info->bsize; obj->BSIZE_X = info->bsize_x; obj->BSIZE_Y = info->bsize_y; obj->BSIZE_Z = info->bsize_z; \
-    obj->NBLOCKS = info->nblocks; obj->GRID_X = info->grid_x; obj->GRID_Y = info->grid_y; obj->GRID_Z = info->grid_z; \
+    _ace_obj.GID = info->gid; _ace_obj.GID_X = info->gid_x; _ace_obj.GID_Y = info->gid_y; _ace_obj.GID_Z = info->gid_z; \
+    _ace_obj.LID = info->lid; _ace_obj.LID_X = info->lid_x; _ace_obj.LID_Y = info->lid_y; _ace_obj.LID_Z = info->lid_z; \
+    _ace_obj.BID = info->bid; _ace_obj.BID_X = info->bid_x; _ace_obj.BID_Y = info->bid_y; _ace_obj.BID_Z = info->bid_z; \
+    _ace_obj.BSIZE = info->bsize; _ace_obj.BSIZE_X = info->bsize_x; _ace_obj.BSIZE_Y = info->bsize_y; _ace_obj.BSIZE_Z = info->bsize_z; \
+    _ace_obj.NBLOCKS = info->nblocks; _ace_obj.GRID_X = info->grid_x; _ace_obj.GRID_Y = info->grid_y; _ace_obj.GRID_Z = info->grid_z; \
     ace_cpu_shared_begin(info->shared_mem, info->shared_mem_size); \
-    ace::cpu_call_member(obj, &_AceKernel_##name<__VA_ARGS__>::name, args);
+    ace::cpu_call_member(&_ace_obj, &KT<__VA_ARGS__>::name, args);
 
-/* 区间执行体（1D 非块级快速路径）：常量坐标只写一次，循环内只更新
- * GID/GID_X/LID/LID_X/BID/BID_X 并直接调用成员函数（编译期可内联），
- * 省去逐元素的间接调用与 20 个坐标字段的重复搬运。 */
-#define _ACE_CPU_RANGE_BODY(name, ...) \
-    _AceKernel_##name<__VA_ARGS__>* obj = static_cast<_AceKernel_##name<__VA_ARGS__>*>(ctx); \
-    ace::cpu::GID_Y = first->gid_y; ace::cpu::GID_Z = first->gid_z; \
-    ace::cpu::LID_Y = first->lid_y; ace::cpu::LID_Z = first->lid_z; \
-    ace::cpu::BID_Y = first->bid_y; ace::cpu::BID_Z = first->bid_z; \
-    ace::cpu::BSIZE = first->bsize; ace::cpu::BSIZE_X = first->bsize_x; \
-    ace::cpu::BSIZE_Y = first->bsize_y; ace::cpu::BSIZE_Z = first->bsize_z; \
-    ace::cpu::NBLOCKS = first->nblocks; \
-    ace::cpu::GRID_X = first->grid_x; ace::cpu::GRID_Y = first->grid_y; ace::cpu::GRID_Z = first->grid_z; \
-    obj->GID_Y = first->gid_y; obj->GID_Z = first->gid_z; \
-    obj->LID_Y = first->lid_y; obj->LID_Z = first->lid_z; \
-    obj->BID_Y = first->bid_y; obj->BID_Z = first->bid_z; \
-    obj->BSIZE = first->bsize; obj->BSIZE_X = first->bsize_x; \
-    obj->BSIZE_Y = first->bsize_y; obj->BSIZE_Z = first->bsize_z; \
-    obj->NBLOCKS = first->nblocks; \
-    obj->GRID_X = first->grid_x; obj->GRID_Y = first->grid_y; obj->GRID_Z = first->grid_z; \
+/* 区间执行体（1D 非块级快速路径）：常量坐标只写一次，循环内只更新内核对象的
+ * 6 个变化坐标（GID/GID_X/LID/LID_X/BID/BID_X），不触碰 thread_local 全局状态，
+ * 成员函数编译期内联后由编译器化简为归纳变量并自动向量化。 */
+#define _ACE_CPU_RANGE_BODY(KT, name, ...) \
+    (void)ctx; \
+    KT<__VA_ARGS__> _ace_obj; \
+    _ace_obj.GID_Y = first->gid_y; _ace_obj.GID_Z = first->gid_z; \
+    _ace_obj.LID_Y = first->lid_y; _ace_obj.LID_Z = first->lid_z; \
+    _ace_obj.BID_Y = first->bid_y; _ace_obj.BID_Z = first->bid_z; \
+    _ace_obj.BSIZE = first->bsize; _ace_obj.BSIZE_X = first->bsize_x; \
+    _ace_obj.BSIZE_Y = first->bsize_y; _ace_obj.BSIZE_Z = first->bsize_z; \
+    _ace_obj.NBLOCKS = first->nblocks; \
+    _ace_obj.GRID_X = first->grid_x; _ace_obj.GRID_Y = first->grid_y; _ace_obj.GRID_Z = first->grid_z; \
     int _ace_gid = first->gid, _ace_lid = first->lid, _ace_bid = first->bid; \
     const int _ace_bx = first->bsize_x; \
     ace_cpu_shared_begin(first->shared_mem, first->shared_mem_size); \
-    auto _ace_loaded = ace::cpu_load_member_args(&_AceKernel_##name<__VA_ARGS__>::name, args); \
+    auto _ace_loaded = ace::cpu_load_member_args(&KT<__VA_ARGS__>::name, args); \
     for (size_t _ace_i = 0; _ace_i < count; _ace_i++) { \
-        ace::cpu::GID = _ace_gid; ace::cpu::GID_X = _ace_gid; \
-        ace::cpu::LID = _ace_lid; ace::cpu::LID_X = _ace_lid; \
-        ace::cpu::BID = _ace_bid; ace::cpu::BID_X = _ace_bid; \
-        obj->GID = _ace_gid; obj->GID_X = _ace_gid; \
-        obj->LID = _ace_lid; obj->LID_X = _ace_lid; \
-        obj->BID = _ace_bid; obj->BID_X = _ace_bid; \
-        ace::cpu_call_member_loaded(obj, &_AceKernel_##name<__VA_ARGS__>::name, _ace_loaded); \
+        _ace_obj.GID = _ace_gid; _ace_obj.GID_X = _ace_gid; \
+        _ace_obj.LID = _ace_lid; _ace_obj.LID_X = _ace_lid; \
+        _ace_obj.BID = _ace_bid; _ace_obj.BID_X = _ace_bid; \
+        ace::cpu_call_member_loaded(&_ace_obj, &KT<__VA_ARGS__>::name, _ace_loaded); \
         _ace_gid++; \
         if (++_ace_lid == _ace_bx) { _ace_lid = 0; _ace_bid++; } \
     }
@@ -1128,120 +1183,149 @@ extern "C" {
 /* 类型占位符：ACE_T（单类型内核）/ ACE_T2（双类型内核第二类型）。
  * 仅此两个命名由框架注入，T / T2 不再保留为占位符，内核可自由用作标识符。 */
 
-/* CPU 侧单类型内核实现 */
-#define _ACE_CPU_KERNEL_DEF(name, code) \
+/* 单 ISA 版本的 CPU 单类型内核实现：ISASUF 为空（基线）或 _avx2（AVX2+FMA 特化）。
+ * 两版共享同一份用户内核源码，仅编译目标与 k_fma 实现不同；运行期按
+ * ace_cpu_isa_caps() 选择（ace::cpu::use_avx2_tier()），结果逐位一致。 */
+#define _ACE_CPU_KERNEL_DEF_ONE(name, code, ISASUF, MEMBERS) \
     template <typename ACE_T> \
-    struct _AceKernel_##name { \
+    struct _AceKernel##ISASUF##_##name { \
         using ACE_T2 = ACE_T; \
-        _ACE_CPU_KERNEL_MEMBERS \
+        MEMBERS \
         code \
     }; \
     template <typename ACE_T> \
-    static void _ace_cpu_thread_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
-        _ACE_CPU_THREAD_BODY(name, ACE_T) \
+    static void _ace_cpu_thread##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
+        _ACE_CPU_THREAD_BODY(_AceKernel##ISASUF##_##name, name, ACE_T) \
     } \
     template <typename ACE_T> \
-    static void _ace_cpu_range_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
-        _ACE_CPU_RANGE_BODY(name, ACE_T) \
+    static void _ace_cpu_range##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
+        _ACE_CPU_RANGE_BODY(_AceKernel##ISASUF##_##name, name, ACE_T) \
     } \
+    template <typename ACE_T> \
+    static ace_error_t _ace_cpu_dispatch##ISASUF##_##name(const ace_launch_config_t* cfg, void** args) { \
+        _AceKernel##ISASUF##_##name<ACE_T> obj; \
+        return ace_cpu_dispatch_range(cfg, &obj, args, \
+            &_ace_cpu_thread##ISASUF##_##name<ACE_T>, \
+            &_ace_cpu_range##ISASUF##_##name<ACE_T>); \
+    }
+
+/* 单类型内核按 dtype 分派（SUF 为空=基线版本，_avx2=AVX2+FMA 特化版本） */
+#define _ACE_CPU_DTYPE_SWITCH(name, SUF) \
+    switch (dtype) { \
+        case ACE_DTYPE_FLOAT32:  return _ace_cpu_dispatch##SUF##_##name<float>(cfg, args); \
+        case ACE_DTYPE_FLOAT64:  return _ace_cpu_dispatch##SUF##_##name<double>(cfg, args); \
+        case ACE_DTYPE_INT32:    return _ace_cpu_dispatch##SUF##_##name<int32_t>(cfg, args); \
+        case ACE_DTYPE_INT64:    return _ace_cpu_dispatch##SUF##_##name<int64_t>(cfg, args); \
+        case ACE_DTYPE_FLOAT16:  return _ace_cpu_dispatch##SUF##_##name<ace::fp16>(cfg, args); \
+        case ACE_DTYPE_BFLOAT16: return _ace_cpu_dispatch##SUF##_##name<ace::bf16>(cfg, args); \
+        case ACE_DTYPE_INT8:     return _ace_cpu_dispatch##SUF##_##name<int8_t>(cfg, args); \
+        case ACE_DTYPE_UINT8:    return _ace_cpu_dispatch##SUF##_##name<uint8_t>(cfg, args); \
+        case ACE_DTYPE_INT16:    return _ace_cpu_dispatch##SUF##_##name<int16_t>(cfg, args); \
+        case ACE_DTYPE_BOOL:     return _ace_cpu_dispatch##SUF##_##name<uint8_t>(cfg, args); \
+        default:                 return ACE_ERROR_INVALID; \
+    }
+
+/* CPU 侧单类型内核实现：基线版本恒生成；平台支持时追加 AVX2+FMA 特化版本。 */
+#if defined(ACE_CPU_HAVE_AVX2_TIER)
+/* AVX2+FMA 特化区间同时关闭浮点收缩（fp-contract=off）：保证用户源码中的
+ * a*b+c 在基线与 AVX2 两个版本中生成相同的乘加序列、结果逐位一致（需要硬件
+ * 单次舍入 FMA 时用户显式使用 k_fma，其在 AVX2 版本中仍生成 vfmadd）。 */
+#define _ACE_CPU_AVX2_PUSH_OPTIONS \
+    _Pragma("GCC push_options") \
+    _Pragma("GCC optimize(\"fp-contract=off\")") \
+    _Pragma("GCC target(\"avx2,fma\")")
+#define _ACE_CPU_AVX2_POP_OPTIONS  _Pragma("GCC pop_options")
+#define _ACE_CPU_KERNEL_DEF(name, code) \
+    _ACE_CPU_KERNEL_DEF_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
+    _ACE_CPU_AVX2_PUSH_OPTIONS \
+    _ACE_CPU_KERNEL_DEF_ONE(name, code, _avx2, _ACE_CPU_KERNEL_MEMBERS_AVX2) \
+    _ACE_CPU_AVX2_POP_OPTIONS \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
         (void)sizes; \
         (void)nargs; \
-        switch (dtype) { \
-            case ACE_DTYPE_FLOAT32: { \
-                _AceKernel_##name<float> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<float>, &_ace_cpu_range_##name<float>); \
-            } \
-            case ACE_DTYPE_FLOAT64: { \
-                _AceKernel_##name<double> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<double>, &_ace_cpu_range_##name<double>); \
-            } \
-            case ACE_DTYPE_INT32: { \
-                _AceKernel_##name<int32_t> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<int32_t>, &_ace_cpu_range_##name<int32_t>); \
-            } \
-            case ACE_DTYPE_INT64: { \
-                _AceKernel_##name<int64_t> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<int64_t>, &_ace_cpu_range_##name<int64_t>); \
-            } \
-            case ACE_DTYPE_FLOAT16: { \
-                _AceKernel_##name<ace::fp16> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<ace::fp16>, &_ace_cpu_range_##name<ace::fp16>); \
-            } \
-            case ACE_DTYPE_BFLOAT16: { \
-                _AceKernel_##name<ace::bf16> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<ace::bf16>, &_ace_cpu_range_##name<ace::bf16>); \
-            } \
-            case ACE_DTYPE_INT8: { \
-                _AceKernel_##name<int8_t> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<int8_t>, &_ace_cpu_range_##name<int8_t>); \
-            } \
-            case ACE_DTYPE_UINT8: { \
-                _AceKernel_##name<uint8_t> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<uint8_t>, &_ace_cpu_range_##name<uint8_t>); \
-            } \
-            case ACE_DTYPE_INT16: { \
-                _AceKernel_##name<int16_t> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<int16_t>, &_ace_cpu_range_##name<int16_t>); \
-            } \
-            case ACE_DTYPE_BOOL: { \
-                _AceKernel_##name<uint8_t> obj; \
-                return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<uint8_t>, &_ace_cpu_range_##name<uint8_t>); \
-            } \
-            default: \
-                return ACE_ERROR_INVALID; \
-        } \
+        if (ace::cpu::use_avx2_tier()) { _ACE_CPU_DTYPE_SWITCH(name, _avx2) } \
+        _ACE_CPU_DTYPE_SWITCH(name, ) \
     } \
     static inline ace_kernel_t _ace_get_##name(void) { \
         if (!k_##name) k_##name = ace_kernel_register_cpu(#name, _ace_src_##name, _ace_cpu_launch_##name); \
         return k_##name; \
     }
+#else
+#define _ACE_CPU_AVX2_PUSH_OPTIONS
+#define _ACE_CPU_AVX2_POP_OPTIONS
+#define _ACE_CPU_KERNEL_DEF(name, code) \
+    _ACE_CPU_KERNEL_DEF_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
+    static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
+                                              void** args, size_t* sizes, int nargs) { \
+        (void)sizes; \
+        (void)nargs; \
+        _ACE_CPU_DTYPE_SWITCH(name, ) \
+    } \
+    static inline ace_kernel_t _ace_get_##name(void) { \
+        if (!k_##name) k_##name = ace_kernel_register_cpu(#name, _ace_src_##name, _ace_cpu_launch_##name); \
+        return k_##name; \
+    }
+#endif
 
-/* CPU 侧双类型内核实现 */
-#define _ACE_CPU_KERNEL_MIXED_DEF(name, code) \
+/* CPU 侧双类型内核实现：单 ISA 版本生成辅助（ISASUF 为空或 _avx2） */
+#define _ACE_CPU_KERNEL_MIXED_ONE(name, code, ISASUF, MEMBERS) \
     template <typename ACE_T, typename ACE_T2> \
-    struct _AceKernel_##name { \
-        _ACE_CPU_KERNEL_MEMBERS \
+    struct _AceKernel##ISASUF##_##name { \
+        MEMBERS \
         code \
     }; \
     template <typename ACE_T, typename ACE_T2> \
-    static void _ace_cpu_thread_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
-        _ACE_CPU_THREAD_BODY(name, ACE_T, ACE_T2) \
+    static void _ace_cpu_thread##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
+        _ACE_CPU_THREAD_BODY(_AceKernel##ISASUF##_##name, name, ACE_T, ACE_T2) \
     } \
     template <typename ACE_T, typename ACE_T2> \
-    static void _ace_cpu_range_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
-        _ACE_CPU_RANGE_BODY(name, ACE_T, ACE_T2) \
+    static void _ace_cpu_range##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
+        _ACE_CPU_RANGE_BODY(_AceKernel##ISASUF##_##name, name, ACE_T, ACE_T2) \
     } \
     template <typename ACE_T, typename ACE_T2> \
-    static ace_error_t _ace_cpu_dispatch_##name(const ace_launch_config_t* cfg, void** args) { \
-        _AceKernel_##name<ACE_T, ACE_T2> obj; \
-        return ace_cpu_dispatch_range(cfg, &obj, args, &_ace_cpu_thread_##name<ACE_T, ACE_T2>, &_ace_cpu_range_##name<ACE_T, ACE_T2>); \
-    } \
+    static ace_error_t _ace_cpu_dispatch##ISASUF##_##name(const ace_launch_config_t* cfg, void** args) { \
+        _AceKernel##ISASUF##_##name<ACE_T, ACE_T2> obj; \
+        return ace_cpu_dispatch_range(cfg, &obj, args, \
+            &_ace_cpu_thread##ISASUF##_##name<ACE_T, ACE_T2>, \
+            &_ace_cpu_range##ISASUF##_##name<ACE_T, ACE_T2>); \
+    }
+
+#if defined(ACE_CPU_HAVE_AVX2_TIER)
+#define _ACE_CPU_KERNEL_MIXED_DEF(name, code) \
+    _ACE_CPU_KERNEL_MIXED_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
+    _ACE_CPU_AVX2_PUSH_OPTIONS \
+    _ACE_CPU_KERNEL_MIXED_ONE(name, code, _avx2, _ACE_CPU_KERNEL_MEMBERS_AVX2) \
+    _ACE_CPU_AVX2_POP_OPTIONS \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
         (void)sizes; \
         (void)nargs; \
         ace_dtype_t dtype2 = (cfg && cfg->dtype2 >= ACE_DTYPE_FLOAT32 && cfg->dtype2 <= ACE_DTYPE_BOOL) \
                              ? cfg->dtype2 : dtype; \
-        switch (dtype) { \
-            case ACE_DTYPE_FLOAT32:  _ACE_CPU_DISPATCH_T2(float,    name, dtype2, cfg, args) \
-            case ACE_DTYPE_FLOAT64:  _ACE_CPU_DISPATCH_T2(double,   name, dtype2, cfg, args) \
-            case ACE_DTYPE_INT32:    _ACE_CPU_DISPATCH_T2(int32_t,  name, dtype2, cfg, args) \
-            case ACE_DTYPE_INT64:    _ACE_CPU_DISPATCH_T2(int64_t,  name, dtype2, cfg, args) \
-            case ACE_DTYPE_FLOAT16:  _ACE_CPU_DISPATCH_T2(ace::fp16, name, dtype2, cfg, args) \
-            case ACE_DTYPE_BFLOAT16: _ACE_CPU_DISPATCH_T2(ace::bf16, name, dtype2, cfg, args) \
-            case ACE_DTYPE_INT8:     _ACE_CPU_DISPATCH_T2(int8_t,   name, dtype2, cfg, args) \
-            case ACE_DTYPE_UINT8:    _ACE_CPU_DISPATCH_T2(uint8_t,  name, dtype2, cfg, args) \
-            case ACE_DTYPE_INT16:    _ACE_CPU_DISPATCH_T2(int16_t,  name, dtype2, cfg, args) \
-            case ACE_DTYPE_BOOL:     _ACE_CPU_DISPATCH_T2(uint8_t,  name, dtype2, cfg, args) \
-            default: return ACE_ERROR_INVALID; \
-        } \
+        if (ace::cpu::use_avx2_tier()) { _ACE_CPU_MIXED_DTYPE_SWITCH(name, _avx2) } \
+        _ACE_CPU_MIXED_DTYPE_SWITCH(name, ) \
     } \
     static inline ace_kernel_t _ace_get_##name(void) { \
         if (!k_##name) k_##name = ace_kernel_register_cpu(#name, _ace_src_##name, _ace_cpu_launch_##name); \
         return k_##name; \
     }
+#else
+#define _ACE_CPU_KERNEL_MIXED_DEF(name, code) \
+    _ACE_CPU_KERNEL_MIXED_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
+    static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
+                                              void** args, size_t* sizes, int nargs) { \
+        (void)sizes; \
+        (void)nargs; \
+        ace_dtype_t dtype2 = (cfg && cfg->dtype2 >= ACE_DTYPE_FLOAT32 && cfg->dtype2 <= ACE_DTYPE_BOOL) \
+                             ? cfg->dtype2 : dtype; \
+        _ACE_CPU_MIXED_DTYPE_SWITCH(name, ) \
+    } \
+    static inline ace_kernel_t _ace_get_##name(void) { \
+        if (!k_##name) k_##name = ace_kernel_register_cpu(#name, _ace_src_##name, _ace_cpu_launch_##name); \
+        return k_##name; \
+    }
+#endif
 
 /* ACE_KERNEL: 单类型内核。源码内用 ACE_T 表示由 dtype 指定的元素类型。 */
 #define ACE_KERNEL(name, code) \

@@ -84,11 +84,12 @@ identifies device capabilities and tunes internally. Priority order by magnitude
    (removes OpenCL env opt-in), effective compute units (Vulkan currently reports 1), CPU
    physical-core/topology, sustained bandwidth and block-size sweep; cached per device+driver,
    conservative fallback, env override only for A/B.
-2. **P0 — CPU SIMD/ISA code generation (OPT-B17, T13, C12)**: largest single gap
-   (`fma_peak_est` 5.32 GFLOPS vs ~150–290 GFLOPS AVX2 FMA). Remove per-element thread_local
-   writes in `_ACE_CPU_RANGE_BODY`, compile ISA-targeted variants selected by
-   `ace_cpu_isa_caps()`, inject SIMD/restrict hints, add CPU matrix-engine lowering
-   (AVX2/AVX-512 FMA, VNNI, AMX, NEON).
+2. **P0 — CPU SIMD/ISA code generation (OPT-B17 landed 2026-12-30; T13, C12 remain)**:
+   OPT-B17 removed per-element thread_local writes in `_ACE_CPU_RANGE_BODY` and added baseline +
+   AVX2+FMA multiversioning selected by `ace_cpu_isa_caps()` (`fma_peak_est` 1.78→324–366 GFLOPS,
+   `vec_add` 9.38→17.8–18.9 GB/s on M2, bit-identical via `CPU_ISA_Tiers_Test`; §2.8.14).
+   Remaining: AVX-512/VNNI/AMX tiers, clang/MSVC equivalents, explicit SIMD/restrict hints
+   (C12), CPU matrix-engine lowering (T13), and GEMM tile-loop vectorization.
 3. **P0 — Internal autotuner (OPT-O12)**: hotspot-triggered launch/compile-config search
    (block/grid/unroll/tile/vector width) with per-kernel×device×shape cache; heuristic default
    from calibrated properties; never changes host-only public profiling semantics.

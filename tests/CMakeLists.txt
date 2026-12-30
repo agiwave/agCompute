@@ -48,6 +48,7 @@ set_source_files_properties(
     bench_vec_gemv.c
     bench_backends.c
     test_ab_harness.c
+    test_cpu_isa_tiers.c
     PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}"
 )
 
@@ -302,6 +303,19 @@ else()
 endif()
 add_test(NAME AB_Harness_Test COMMAND test_ab_harness)
 set_tests_properties(AB_Harness_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 180)
+
+# OPT-B17: CPU kernel ISA multiversioning — base vs AVX2+FMA tier bit-equivalence
+# gate (restart-per-arm; covers range path, k_fma, mixed dtype, blocked path,
+# device-lib helper and double instantiation).
+add_executable(test_cpu_isa_tiers test_cpu_isa_tiers.c)
+target_include_directories(test_cpu_isa_tiers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/lib)
+if(WIN32)
+    target_link_libraries(test_cpu_isa_tiers PRIVATE ace_core)
+else()
+    target_link_libraries(test_cpu_isa_tiers PRIVATE ace_core m)
+endif()
+add_test(NAME CPU_ISA_Tiers_Test COMMAND test_cpu_isa_tiers)
+set_tests_properties(CPU_ISA_Tiers_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 180)
 
 # Native interop test (HIP): verify external stream/pointer wrapping and async custom launch.
 find_path(_TEST_HIP_INCLUDE hip/hip_runtime.h HINTS /opt/rocm /usr/local /usr PATH_SUFFIXES include)

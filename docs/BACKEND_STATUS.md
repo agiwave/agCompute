@@ -49,7 +49,7 @@ and `adaptive_view_async` in `Runtime_Test`.
 | `k_dot4_i8(a,b,c)` / `k_vdot4_i8(...)` | `__dp4a` (sm_61+), scalar on older architectures | `sdot4` on selected gfx architectures, scalar otherwise | Scalar expansion | GLSL scalar expansion | Header-inline bit-exact dot4 (`ace_detail_dot4_i8`, no cross-DLL call) |
 | `k_f16_to_f32` / `k_f32_to_f16` / `k_bf16_to_f32` / `k_f32_to_bf16` | `__device__ inline` bit conversion | Same as CUDA | `ushort`/`as_float`/`as_uint` | GLSL bit operations | Header-inline bit conversion (`ace_detail_*`, shared with exported API) |
 | `k_f32_to_u32_bits` / `k_u32_to_f32_bits` | `__float_as_uint` / `__uint_as_float` | Same as CUDA | `as_uint` / `as_float` | `floatBitsToUint` / `uintBitsToFloat` | Header inline (`std::bit_cast`) |
-| `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | Header-inline FMA3 dispatch on supported x86 (`ACE_CPU_ISA_FMA`), `std::fma` fallback / direct load / no-op |
+| `k_fma` / `k_ldg` / `k_syncwarp` | `fmaf` / `__ldg` / `__syncwarp` | Same as CUDA | `fma` / direct load / `barrier` | GLSL built-ins / direct load / `barrier` | Header-inline FMA3 dispatch on supported x86 (`ACE_CPU_ISA_FMA`), double-intermediate single-rounding fallback / direct load / no-op; GCC x86-64 also emits AVX2+FMA kernel variants (OPT-B17) |
 | `k_threadfence` / `k_threadfence_system` | `__threadfence` / `__threadfence_system` | Same as CUDA | `mem_fence(CLK_GLOBAL_MEM_FENCE)` (both levels identical) | `memoryBarrier()` (both levels identical) | `ace_core` API (sequentially consistent barrier, both levels identical) |
 | `ACE_ASYNC_COPY_BEGIN/COPY/COMMIT/WAIT` (OPT-M08) | `cp.async.cg/ca.shared.global` + `commit_group`/`wait_group 0` on sm_80+; scalar + `__syncthreads()` on sm_50~75 | Scalar + `__syncthreads()` | `async_work_group_copy` + `wait_group_events` | Work-group-distributed scalar copy + `barrier()` | Work-group-distributed scalar copy + `ace_cpu_barrier()` |
 | `k_warp_reduce_sum/max/min` | Shuffle fast path | Same as CUDA | Native subgroup or identity fallback | GLSL subgroup | Identity (single lane) |
@@ -231,6 +231,13 @@ Each backend contains:
   for regression testing; covered by `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`. Kernel hot-path
   `k_dot4_i8` / `k_vdot4_i8` use header-inline `ace_detail_dot4_i8` instead of cross-DLL dispatch;
   the single-call AVX2 `dot4_i8` variant was removed after A/B measured a 1.39× regression.
+- **Kernel ISA multiversioning (OPT-B17)**: on GCC x86-64, `include/ace.h` emits a baseline and an
+  AVX2+FMA (`target("avx2,fma")`, `fp-contract=off`) variant of every `ACE_KERNEL` /
+  `ACE_KERNEL_MIXED`; `ace::cpu::use_avx2_tier()` selects once from `ace_cpu_isa_caps()`.
+  Kernel coordinates are instance members of a per-thread stack object, so the 1D range loop has
+  no per-element `thread_local` writes and auto-vectorizes. `ACE_DEVICE_LIB` helpers needing
+  coordinates receive them as explicit parameters. Other compilers/architectures generate only the
+  baseline variant. Bit-equivalence across `base`/`avx2`/`default` is gated by `CPU_ISA_Tiers_Test`.
 
 ## Adaptive Shared Memory Across Backends
 

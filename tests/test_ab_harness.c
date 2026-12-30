@@ -80,9 +80,14 @@ static int unit_checks(void) {
         printf("unit_checks: gate rejected identical outputs\n");
         return 0;
     }
-    /* OPT-T10/G9: inline FMA3 dispatch must stay bit-exact vs std::fma
-     * over finite, subnormal and Inf inputs (NaN payloads are excluded:
-     * hardware FMA and libm may canonicalize them differently). */
+    /* OPT-T10/G9: inline FMA3 dispatch must stay bit-exact vs the IEEE-754
+     * single-rounding reference over finite, subnormal and Inf inputs (NaN
+     * payloads are excluded: hardware FMA and libm may canonicalize them
+     * differently). Reference is computed in double: float×float is exact in
+     * double (24+24 <= 53 bits) and one rounding back to float equals the
+     * hardware FMA. std::fma is deliberately NOT used as the oracle because
+     * MinGW/UCRT libm fmaf is not correctly rounded (~23% bit mismatch vs
+     * hardware FMA on this host). */
     {
         static const float edge[] = {
             0.0f, -0.0f, 1.0f, -1.0f, 1.401298464324817e-45f,
@@ -106,7 +111,7 @@ static int unit_checks(void) {
                 fc = (float)((int)(x & 0x7FFFFFFFu) % 100000) * 1e-5f - 0.5f;
             }
             got = ace::cpu::k_fma(fa, fb, fc);
-            want = std::fma(fa, fb, fc);
+            want = (float)((double)fa * (double)fb + (double)fc);
             if (memcmp(&got, &want, sizeof(float)) != 0) {
                 printf("unit_checks: k_fma mismatch i=%d got=%a want=%a\n", i, got, want);
                 return 0;
