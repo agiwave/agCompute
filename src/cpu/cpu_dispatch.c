@@ -227,6 +227,7 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
          * 1D 路径按块线性索引直接推导索引，避免逐块除法/取模。 */
         int bsize_i = (int)g.bsize;
         int team_ok = 1;
+        ace_cpu_shared_reset_overflow();
         cpu_block_barrier_t barrier;
         barrier.arrived = 0;
         barrier.generation = 0;
@@ -275,6 +276,7 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
             }
         }
         if (!team_ok) result = ACE_ERROR_LAUNCH;
+        else if (ace_cpu_shared_overflow()) result = ACE_ERROR_MEM;
         free(shared);
         return result;
     }

@@ -388,6 +388,24 @@ static int test_memory_argument_validation(ace_device_t dev, void* user_data) {
     return ACE_TEST_PASS;
 }
 
+/* CPU 共享分配器溢出安全：容量不足返回哨兵而非 NULL，并由溢出标志上报。 */
+static int test_cpu_shared_overflow_sentinel(ace_device_t dev, void* ud) {
+    (void)dev; (void)ud;
+    unsigned char buf[64];
+    ace_cpu_shared_reset_overflow();
+    ace_cpu_shared_begin(buf, sizeof(buf));
+    ACE_TEST_CHECK(ace_cpu_shared_overflow() == 0);
+    void* p = ace_cpu_shared_alloc(16);
+    ACE_TEST_CHECK(p == (void*)buf);
+    ACE_TEST_CHECK(ace_cpu_shared_overflow() == 0);
+    void* q = ace_cpu_shared_alloc(sizeof(buf));
+    ACE_TEST_CHECK(q != NULL && q != (void*)buf);
+    ACE_TEST_CHECK(ace_cpu_shared_overflow() == 1);
+    ace_cpu_shared_reset_overflow();
+    ACE_TEST_CHECK(ace_cpu_shared_overflow() == 0);
+    return ACE_TEST_PASS;
+}
+
 int main(void) {
     ace_test_case_t cases[] = {
         {"device_enumeration", test_device_enumeration, NULL},
@@ -397,6 +415,7 @@ int main(void) {
         {"error_strings", test_error_strings, NULL},
         {"kernel_registration", test_kernel_registration, NULL},
         {"memory_argument_validation", test_memory_argument_validation, NULL},
+        {"cpu_shared_overflow_sentinel", test_cpu_shared_overflow_sentinel, NULL},
     };
     return ace_test_run_once("API Tests", cases, sizeof(cases) / sizeof(cases[0]));
 }
