@@ -25,6 +25,7 @@ static ace_error_t hip_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def,
             if (offs[i] > buf->size) return ACE_ERROR_INVALID;
             view_bufs[i] = *buf;              /* 复制结构（含设备指针） */
             view_bufs[i].ptr = (char*)buf->ptr + offs[i];  /* 设备指针前移 */
+            view_bufs[i].size -= offs[i];     /* 数据区缩减为视图大小 */
             view_bufs[i].owned = 0;           /* 视图不拥有内存 */
             view_bufs[i].async_alloc = 0;
             off_args[i] = &view_bufs[i];
@@ -32,7 +33,11 @@ static ace_error_t hip_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def,
             off_args[i] = args[i];
         }
     }
-    return hip_kernel_launch_async(dev, kernel_def, cfg, off_args, sizes, n, NULL);
+    ace_error_t err = hip_kernel_launch_async(dev, kernel_def, cfg, off_args, sizes, n, NULL);
+    if (err != ACE_OK) return err;
+    /* 同步入口契约：与 hip_kernel_launch 一致，等待默认流完成后返回。 */
+    return hipStreamSynchronize((hipStream_t)0) == hipSuccess
+               ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
 static void hip_ops_init(void) {

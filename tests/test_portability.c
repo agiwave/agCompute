@@ -1576,6 +1576,60 @@ static int test_buffer_offset_view(ace_device_t dev, void* ud) {
     return ACE_TEST_PASS;
 }
 
+/* 嵌套视图：对视图再取视图时偏移必须累加，语义等价于从底层缓冲直接取同一区间。 */
+static int test_buffer_offset_nested_view(ace_device_t dev, void* ud) {
+    (void)ud;
+    const int n = 1024, off1 = 64, off2 = 128, vsize = 256;
+    float base[1024], tmp[1024];
+    for (int i = 0; i < n; i++) base[i] = (float)i;
+
+    ace_buffer_t buf = NULL, view = NULL, nested = NULL, obuf = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)n * sizeof(float), &buf) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(buf, base, sizeof(base)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_offset(buf, (size_t)off1 * sizeof(float),
+                                     (size_t)(n - off1) * sizeof(float), &view) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_offset(view, (size_t)off2 * sizeof(float),
+                                     (size_t)vsize * sizeof(float), &nested) == ACE_OK);
+
+    /* 1) 视图读：必须落在底层 [off1+off2, ...) */
+    ACE_TEST_CHECK(ace_buffer_read(nested, tmp, (size_t)vsize * sizeof(float)) == ACE_OK);
+    for (int i = 0; i < vsize; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)(off1 + off2 + i)) < 1e-3f,
+                           "嵌套视图读[%d]=%g 期望=%g", i, tmp[i], (float)(off1 + off2 + i));
+
+    /* 2) 内核参数：以嵌套视图为输入 */
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)vsize * sizeof(float), &obuf) == ACE_OK);
+    int arg_n = vsize;
+    void* args[] = {&arg_n, nested, obuf};
+    size_t sizes[] = {sizeof(int), 0, 0};
+    ACE_TEST_CHECK(ace_kernel_invoke(dev, _ace_get_port_view_scale(), ACE_DTYPE_FLOAT32,
+                                     (size_t)vsize, args, sizes, 3) == ACE_OK);
+    ACE_TEST_CHECK(ace_device_sync(dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(obuf, tmp, (size_t)vsize * sizeof(float)) == ACE_OK);
+    for (int i = 0; i < vsize; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - 2.0f * (float)(off1 + off2 + i)) < 1e-2f,
+                           "嵌套视图内核[%d]=%g 期望=%g", i, tmp[i],
+                           2.0f * (float)(off1 + off2 + i));
+
+    /* 3) 视图填充：只影响底层 [off1+off2, off1+off2+vsize) */
+    ACE_TEST_CHECK(ace_buffer_memset(nested, 0, 0, (size_t)vsize * sizeof(float)) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(buf, tmp, sizeof(tmp)) == ACE_OK);
+    for (int i = off1 + off2; i < off1 + off2 + vsize; i++)
+        ACE_TEST_CHECK_MSG(tmp[i] == 0.0f, "嵌套视图填充错误 at %d: %g", i, tmp[i]);
+    for (int i = 0; i < off1 + off2; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)i) < 1e-3f,
+                           "嵌套视图填充破坏前段 at %d: %g", i, tmp[i]);
+    for (int i = off1 + off2 + vsize; i < n; i++)
+        ACE_TEST_CHECK_MSG(fabsf(tmp[i] - (float)i) < 1e-3f,
+                           "嵌套视图填充越界 at %d: %g", i, tmp[i]);
+
+    ace_buffer_free(nested);
+    ace_buffer_free(view);
+    ace_buffer_free(obuf);
+    ace_buffer_free(buf);
+    return ACE_TEST_PASS;
+}
+
 static ace_test_case_t cases[] = {
     {"threadfence",        test_threadfence,        NULL},
     {"wave_size",          test_wave_size,          NULL},
@@ -1610,6 +1664,7 @@ static ace_test_case_t cases[] = {
     {"shared_lds_32k",     test_shared_32k,         NULL},
     {"shared_lds_64k",     test_shared_64k,         NULL},
     {"buffer_offset_view", test_buffer_offset_view, NULL},
+    {"buffer_offset_nested_view", test_buffer_offset_nested_view, NULL},
 };
 
 int main(void) {

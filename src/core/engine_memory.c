@@ -197,7 +197,9 @@ ace_error_t ace_buffer_offset(ace_buffer_t buf, size_t byte_offset, size_t size,
      * 表达，核心层据此选择 ptr 算术或 descriptor offset）。视图的有效数据区是
      * [byte_offset, byte_offset+size)，由 offset 字段记录。 */
     v->ptr = buf->ptr;
-    v->offset = byte_offset;
+    /* 二次取视图必须累加父视图偏移：v->offset 始终是相对底层 buffer 起点的
+     * 绝对字节位置，保证嵌套视图与其它缓冲视图语义完全一致。 */
+    v->offset = buf->offset + byte_offset;
     v->size = size;
     v->owned = 0;          /* 视图不拥有底层内存：free 只释放包装对象 */
     v->pool_eligible = 0;  /* 视图不进复用池 */

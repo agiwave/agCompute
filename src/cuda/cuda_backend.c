@@ -30,6 +30,7 @@ static ace_error_t cuda_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def
             if (offs[i] > buf->size) return ACE_ERROR_INVALID;
             view_bufs[i] = *buf;                 /* 复制结构（含 CUdeviceptr） */
             view_bufs[i].ptr += offs[i];         /* 设备指针前移 */
+            view_bufs[i].size -= offs[i];        /* 数据区缩减为视图大小 */
             view_bufs[i].owned = 0;              /* 视图不拥有内存 */
             view_bufs[i].async_alloc = 0;
             off_args[i] = &view_bufs[i];
@@ -37,7 +38,12 @@ static ace_error_t cuda_kernel_launch_ex(void* dev, ace_kernel_def_t* kernel_def
             off_args[i] = args[i];
         }
     }
-    return cuda_kernel_launch_async(dev, kernel_def, cfg, off_args, sizes, n, NULL);
+    ace_error_t err = cuda_kernel_launch_async(dev, kernel_def, cfg, off_args, sizes, n, NULL);
+    if (err != ACE_OK) return err;
+    /* 同步入口契约：kernel_launch_ex 供 ace_kernel_invoke/launch 使用，
+     * 必须像 cuda_kernel_launch 一样等待默认流完成再返回。 */
+    return cuStreamSynchronize(CU_STREAM_LEGACY) == CUDA_SUCCESS
+               ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
 static void cuda_ops_init(void) {
