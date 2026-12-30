@@ -354,6 +354,7 @@ ACE_KERNEL(name, code)
 - `k_to_float(x)` / `k_from_float(x)` - convert between FP32 and the kernel data type
 - `kexp` / `klog` / `kpow` / `ksqrt` / `krsqrt` / `ktanh` / `kabs` / `kmax` / `kmin` - generic math functions
 - `ACE_SHARED(type, name, count)` - work-group shared memory array
+- `ACE_SHARED_ELEMS(bytes_per_item, max_items)` - compile-time constant deriving the number of tile elements that fit the current device's shared-memory budget (see "Adaptive shared memory" below)
 - `BARRIER()` - work-group barrier synchronization (native GPU/OpenCL barrier; CPU supports block-level OpenMP barriers, requiring `ACE_CPU_ENABLE_OPENMP`)
 
 Shared memory example:
@@ -374,8 +375,59 @@ ACE_KERNEL(reduce_sum,
 
 Notes:
 - `ACE_SHARED` declarations must be executed in the same order by all threads in the work group; the total shared array size is limited by the device's shared memory.
-- The CPU backend's block-level mode is detected automatically by the framework (enabled when the kernel source contains `ACE_SHARED(` or `BARRIER(`), and each block runs on an OpenMP thread group; keep the block size within the thread limit.
+- The CPU backend's block-level mode is detected automatically by the framework (enabled when the kernel source contains `ACE_SHARED(` or `BARRIER(`), and each block runs on an OpenMP thread group; keep the block size within the thread limit. If a legacy fixed-size kernel exceeds the CPU block buffer, the launch returns `ACE_ERROR_MEM` instead of dereferencing `NULL`.
 - `ACE_SHARED` / `BARRIER()` are supported on all five backends: CUDA / HIP / OpenCL / Vulkan / CPU; OpenCL dynamic `cfg.shared_mem` and Vulkan shared memory also work.
+
+### Adaptive shared memory (capacity as a derived quantity)
+
+Device shared-memory capacity differs widely (e.g. 256 KB on CPU, 48 KB/block on CUDA
+`sm_61`, 32 KB on Vulkan UHD 630, 64 KB on OpenCL UHD 630). Hard-coding the element count in
+`ACE_SHARED` forces either portable-but-underutilized kernels or device-specific kernel variants.
+Instead, declare capacity-dependent arrays with `ACE_SHARED_ELEMS`:
+
+```c
+ACE_KERNEL(adaptive_row,
+    void adaptive_row(const float* in, float* out) {
+        ACE_SHARED(float, cache, ACE_SHARED_ELEMS(4, 0));  /* 4B per tile element, no algorithm upper bound */
+        int tile = ACE_SHARED_ELEMS(4, 0);
+        int row = BID;
+        for (int i = LID; i < tile; i += BSIZE) cache[i] = in[row * tile + i];
+        BARRIER();
+        for (int i = LID; i < tile; i += BSIZE) out[row * tile + i] = cache[i] + 1.0f;
+    }
+)
+
+ace_shared_plan_t plan;
+ace_shared_plan_1d(dev, _ace_get_adaptive_row(), n, 4, 0, &plan);
+/* plan.tile_elems == kernel's ACE_SHARED_ELEMS(4, 0); plan.cfg is ready for ace_kernel_launch */
+```
+
+The single formula, shared by host C and the JIT prefix injected into CUDA/HIP/OpenCL/Vulkan:
+
+```c
+budget = ACE_SHARED_POLICY_BUDGET(ACE_DEVICE_MAX_SHARED_MEMORY,
+                                  ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU,
+                                  ACE_SHARED_POLICY_BLOCKS_PER_CU)
+tile   = ACE_SHARED_POLICY_ELEMS(budget, bytes_per_item, max_items)
+```
+
+- `ACE_DEVICE_MAX_SHARED_MEMORY` / `ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU` are injected at JIT
+  compile time from the target device's properties (CPU uses the 256 KB static default).
+- `ACE_SHARED_POLICY_BLOCKS_PER_CU` defaults to `2`, reserving room for at least two resident
+  work groups per compute unit when the device reports a per-CU total larger than the
+  per-block limit; override with `-DACE_SHARED_POLICY_BLOCKS_PER_CU=1` to use the full
+  per-block limit at the cost of lower occupancy.
+- `bytes_per_item` is the total shared bytes per tile element across all `ACE_SHARED` arrays in
+  the kernel; `max_items` is an algorithm upper bound (`0` = unlimited), not a device limit.
+- The formula is a pure integer constant expression that **always clamps** and never emits a
+  JIT `#error`; kernel authors do not need a low-LDS fallback kernel version. Only when a
+  single element itself exceeds the budget (`bytes_per_item > budget`) does
+  `ace_shared_plan_1d` return `ACE_ERROR_NOT_SUPPORTED` with a diagnostic — that requires
+  splitting the algorithm into smaller tiles.
+- `tile_elems` is a *capacity* derived from the device, distinct from the *algorithm* block
+  size `BSIZE`; host and kernel derive the same value from the same macros, so there is no
+  second source of truth. Covered by `Portability_Test` cases `shared_adaptive`,
+  `shared_adaptive_cap`, and `shared_adaptive_limits` across all available backends.
 
 **Example:**
 ```c
@@ -708,7 +760,24 @@ ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 /* Shorthand macros */
 #define ACE_1D(n) ace_launch_1d(n, 256)
 #define ACE_1D_BLOCK(n, b) ace_launch_1d(n, b)
+
+/* Adaptive shared-memory planning (host side) */
+typedef struct {
+    size_t tile_elems;      /* identical to kernel ACE_SHARED_ELEMS(bytes_per_item, max_items) */
+    size_t budget_bytes;    /* per-block budget derived from device properties */
+    size_t block;           /* suggested work-group thread count */
+    size_t grid;            /* suggested grid (>= 1), ceil(n / block) */
+    ace_launch_config_t cfg;/* pass directly to ace_kernel_launch / ace_kernel_invoke */
+} ace_shared_plan_t;
+
+ace_error_t ace_shared_plan_1d(ace_device_t dev, ace_kernel_t kernel,
+                               size_t n, size_t bytes_per_item,
+                               size_t max_items, ace_shared_plan_t* plan);
 ```
+
+`ace_shared_plan_1d` returns `ACE_ERROR_INVALID` for `dev == NULL`, `plan == NULL`, or
+`bytes_per_item == 0`, and `ACE_ERROR_NOT_SUPPORTED` when `bytes_per_item` exceeds the
+device's shared budget. `kernel` may be `NULL` (defaults to a 256-thread block).
 
 ---
 

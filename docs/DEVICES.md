@@ -45,7 +45,7 @@ capability bits and device properties, not on model names.
 
 These are validation samples for the matrix above. Host: Intel Core i5-8300H (4 cores / 8 logical
 threads), 32 GB RAM, Windows, Ninja + clang 17 (llvm-mingw 17.0.6), Release build. Full `ctest`:
-**25/25 passed** across all 5 devices below.
+**26/26 passed** across all 5 devices below.
 
 | # | Backend | Sample device | Architecture tier | Runtime / compiler | Compute units | Warp / subgroup | Max threads/block | Shared mem/block | Capability bits |
 |---|---|---|---|---|---|---|---|---|---|
@@ -64,7 +64,7 @@ Feature notes observed on this host:
 
 ### Test coverage on this host
 
-`ctest --output-on-failure` (25 tests, ~122–128 s wall time):
+`ctest --output-on-failure` (26 tests, ~140 s wall time):
 
 | Group | Tests |
 |---|---|
@@ -102,6 +102,19 @@ injected at JIT time (and defined as defaults in `include/ace.h`):
 `ACE_HAS_FP8`, `ACE_HAS_XMX`, `ACE_HAS_VNNI`, `ACE_HAS_NATIVE_F16`. Launch geometry, buffer
 pooling, staging reuse, compile caching and backend selection are handled internally by ACE;
 callers use the same code on every device (see `PERFORMANCE.md` and `API.md`).
+
+### Shared-memory capacity and adaptive tiling
+
+`p.max_shared_memory` (per work group) and `p.max_shared_memory_per_cu` (per compute unit, where
+reported) vary across the devices above: 256 KB on CPU, 48 KB / 96 KB on CUDA `sm_61`, 64 KB on
+OpenCL UHD 630, 32 KB on Vulkan UHD 630, 48 KB on Vulkan GTX 1050 Ti. Each GPU backend injects
+`ACE_DEVICE_MAX_SHARED_MEMORY` and `ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU` into JIT compilation
+from these exact properties; CPU uses its static 256 KB default. Kernel authors do not select a
+shared-memory size per device: `ACE_SHARED_ELEMS(bytes_per_item, max_items)` derives the tile
+element count from a single budget formula (default `ACE_SHARED_POLICY_BLOCKS_PER_CU = 2` for at
+least two resident work groups per CU), and `ace_shared_plan_1d` derives the identical value on
+the host. See `API.md` "Adaptive shared memory" for the formula and usage; `Portability_Test`
+verifies host/kernel identity and round-trip correctness on all devices above.
 
 ---
 

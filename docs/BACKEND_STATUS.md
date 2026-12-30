@@ -213,7 +213,7 @@ Each backend contains:
 - **Implementation**: the `ACE_KERNEL` macro expands both a kernel source string and a C++ class template; the CPU backend instantiates and executes per data type
 - **Dispatch**: `ACE_KERNEL` in user files generates both a single-threaded execution callback `_ace_cpu_thread_*` and a contiguous-range entry `_ace_cpu_range_*` (`ace_cpu_thread_range_fn_t`); both are forwarded through the core bridge `src/core/engine_cpu.c` to the CPU backend's `src/cpu/cpu_dispatch.c`. The grid/block loops, thread count, and OpenMP scheduling all live in the CPU backend, not in `ace.h`.
 - **Parallelism**: the backend auto-detects OpenMP via CMake (`ACE_CPU_ENABLE_OPENMP` defaults to ON); it runs in parallel when the logical thread count is >= 4096, otherwise serially; the thread count is controlled by standard `OMP_NUM_THREADS`. `GID/LID/BSIZE` are thread-local, so OpenMP parallelism is safe. On 1D grids each worker thread receives a contiguous range and calls the generated range entry, which derives `(bid, lid)` once and advances coordinates incrementally inside the loop, invoking the kernel member directly.
-- **Shared memory/barriers**: supports `ACE_SHARED(type, name, count)` and `BARRIER()`; when a kernel uses these primitives, scheduling switches to block-level mode (each block runs on an OpenMP thread group, default 256KB block shared buffer, tunable via `cfg.shared_mem`). The block barrier is a cache-line-separated generation barrier with x86 `pause` spinning and an adaptive yield policy for oversubscribed teams. This mode requires OpenMP to be enabled at build time.
+- **Shared memory/barriers**: supports `ACE_SHARED(type, name, count)` and `BARRIER()`; when a kernel uses these primitives, scheduling switches to block-level mode (each block runs on an OpenMP thread group, default 256KB block shared buffer, tunable via `cfg.shared_mem`). The block barrier is a cache-line-separated generation barrier with x86 `pause` spinning and an adaptive yield policy for oversubscribed teams. This mode requires OpenMP to be enabled at build time. `ACE_SHARED_ELEMS` derives tile counts from the 256 KB budget; if a fixed-size kernel overflows the block buffer, `ace_cpu_shared_alloc` returns a scratch sentinel and the dispatcher reports `ACE_ERROR_MEM` instead of crashing.
 - **Limitations**: block-level mode spawns `BSIZE` threads per block, so use reasonable block sizes; without OpenMP, shared-memory kernels return `ACE_ERROR_BACKEND`; `GID` is linearized as `x + nx*(y + ny*z)`, consistent with the 1D `GID` convention of GPU backends under 1D launches
 - **Usage**: identical to other backends; source files that define `ACE_KERNEL` must be compiled as C++
 - **Support**: all data types, scalar arguments, memory read/write, and synchronization; `test_kernel`, `test_dtype`, and `test_memory` all run the CPU as a real device
@@ -229,6 +229,29 @@ Each backend contains:
   for regression testing; covered by `Cpu_Isa_Test` / `Cpu_Isa_Force_Base_Test`. Kernel hot-path
   `k_dot4_i8` / `k_vdot4_i8` use header-inline `ace_detail_dot4_i8` instead of cross-DLL dispatch;
   the single-call AVX2 `dot4_i8` variant was removed after A/B measured a 1.39× regression.
+
+## Adaptive Shared Memory Across Backends
+
+Capacity-dependent kernels use `ACE_SHARED_ELEMS(bytes_per_item, max_items)` instead of a fixed
+element count. The formula and macros live in `include/ace.h` (host + CPU) and are stringified by
+`src/core/ace_shared_policy.h` into a single JIT prefix injected by all four GPU backends
+(`src/{cuda,hip,opencl,vulkan}/*_type_utils.c`), so there is no second formula to drift.
+
+| Backend | `ACE_DEVICE_MAX_SHARED_MEMORY` | `ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU` | JIT prefix injection |
+|---|---|---|---|
+| CPU | static 262144 B (256 KB) | same as `ACE_DEVICE_MAX_SHARED_MEMORY` | header macros directly; runtime overflow check in `cpu_dispatch.c` |
+| CUDA | `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK` | `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR` | NVRTC source prefix (`cuda_type_utils.c`) |
+| HIP | `hipDeviceProp_t::sharedMemPerBlock` | `hipDeviceProp_t::sharedMemPerMultiprocessor` | hipRTC source prefix (`hip_type_utils.c`) |
+| OpenCL | `CL_DEVICE_LOCAL_MEM_SIZE` | same as max per work group | `clBuildProgram` source prefix (`opencl_type_utils.c`) |
+| Vulkan | `limits.maxComputeSharedMemorySize` | same as max per work group | GLSL source prefix (`vulkan_type_utils.c`) |
+
+Default `ACE_SHARED_POLICY_BLOCKS_PER_CU = 2` reserves capacity for two resident blocks per CU
+when the device reports a per-CU total larger than the per-block limit; kernels always clamp and
+never emit a JIT `#error`. `ace_shared_plan_1d` (`src/core/engine_shared.c`) returns the identical
+`tile_elems` on the host and rejects only the impossible `bytes_per_item > budget` case with
+`ACE_ERROR_NOT_SUPPORTED`. Verified on CPU/CUDA/OpenCL/Vulkan (2 devices) by
+`Portability_Test`: `shared_adaptive`, `shared_adaptive_cap`, `shared_adaptive_limits`;
+HIP paths are kept in sync statically and were not executable on the current host.
 
 ## Test Status and Verification
 
