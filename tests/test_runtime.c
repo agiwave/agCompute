@@ -386,6 +386,167 @@ static int test_stream_host_func_order(ace_device_t dev, void* user_data) {
     return ACE_TEST_PASS;
 }
 
+/* ============================================================================
+ * 自适应契约：视图异步内核/读写、分配退化与提示型 API 不再要求调用方判断
+ * NOT_SUPPORTED；仅不可模拟的原生互操作通过 ace_runtime_caps 一次性查询。
+ * ============================================================================ */
+
+static int test_adaptive_view_async(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    enum { N = 64, OFF = 16, VIEW = 32 };
+    ace_stream_t stream = NULL;
+    ACE_TEST_CHECK(ace_stream_create(dev, &stream) == ACE_OK);
+
+    ace_buffer_t base = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, N * sizeof(float), &base) == ACE_OK);
+    float host[N];
+    for (int i = 0; i < N; i++) host[i] = -1.0f;
+    ACE_TEST_CHECK(ace_buffer_write(base, host, sizeof(host)) == ACE_OK);
+
+    ace_buffer_t view = NULL;
+    ACE_TEST_CHECK(ace_buffer_offset(base, OFF * sizeof(float), VIEW * sizeof(float),
+                                      &view) == ACE_OK);
+    int n = VIEW;
+    float val = 3.5f;
+    void* args[] = { view, &n, &val };
+    size_t sizes[] = { 0, sizeof(int), sizeof(float) };
+
+    ACE_TEST_CHECK_MSG(ace_kernel_invoke_async(dev, _ace_get_rt_fill(), ACE_DTYPE_FLOAT32,
+                                               VIEW, args, sizes, 3, stream) == ACE_OK,
+                       "invoke_async with view failed");
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(base, host, sizeof(host)) == ACE_OK);
+    for (int i = 0; i < N; i++) {
+        float expected = (i >= OFF && i < OFF + VIEW) ? 3.5f : -1.0f;
+        ACE_TEST_CHECK_MSG(fabsf(host[i] - expected) < 1e-5f,
+                           "invoke_async view wrote wrong region [%d]: %g vs %g",
+                           i, host[i], expected);
+    }
+
+    float val2 = 7.25f;
+    void* args2[] = { view, &n, &val2 };
+    ace_launch_config_t cfg = ace_launch_1d(VIEW, 32);
+    ACE_TEST_CHECK_MSG(ace_kernel_launch_async(dev, _ace_get_rt_fill(), ACE_DTYPE_FLOAT32,
+                                               &cfg, args2, sizes, 3, stream) == ACE_OK,
+                       "launch_async with view failed");
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_read(base, host, sizeof(host)) == ACE_OK);
+    for (int i = 0; i < N; i++) {
+        float expected = (i >= OFF && i < OFF + VIEW) ? 7.25f : -1.0f;
+        ACE_TEST_CHECK_MSG(fabsf(host[i] - expected) < 1e-5f,
+                           "launch_async view wrote wrong region [%d]: %g vs %g",
+                           i, host[i], expected);
+    }
+
+    float pattern[VIEW];
+    for (int i = 0; i < VIEW; i++) pattern[i] = (float)(i + 10);
+    ACE_TEST_CHECK_MSG(ace_buffer_write_async(view, pattern, sizeof(pattern), stream) == ACE_OK,
+                       "write_async with view failed");
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+    float got[VIEW];
+    ACE_TEST_CHECK_MSG(ace_buffer_read_async(view, got, sizeof(got), stream) == ACE_OK,
+                       "read_async with view failed");
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+    for (int i = 0; i < VIEW; i++) {
+        ACE_TEST_CHECK_MSG(fabsf(got[i] - pattern[i]) < 1e-5f,
+                           "view async readback [%d]: %g vs %g", i, got[i], pattern[i]);
+    }
+    ACE_TEST_CHECK(ace_buffer_read(base, host, sizeof(host)) == ACE_OK);
+    for (int i = 0; i < N; i++) {
+        float expected = (i >= OFF && i < OFF + VIEW) ? pattern[i - OFF] : -1.0f;
+        ACE_TEST_CHECK_MSG(fabsf(host[i] - expected) < 1e-5f,
+                           "async view write guard [%d]: %g vs %g", i, host[i], expected);
+    }
+
+    ace_buffer_free(view);
+    ace_buffer_free(base);
+    ace_stream_destroy(stream);
+    return ACE_TEST_PASS;
+}
+
+static void rt_adaptive_cb(void* user_data) {
+    (*(int*)user_data)++;
+}
+
+static int test_adaptive_alloc_and_hints(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    ace_stream_t stream = NULL;
+    ACE_TEST_CHECK(ace_stream_create(dev, &stream) == ACE_OK);
+
+    /* 无统一内存后端自动退化为常规设备分配，语义等价 */
+    ace_buffer_t mb = NULL;
+    ACE_TEST_CHECK_MSG(ace_buffer_alloc_managed(dev, 128, &mb) == ACE_OK,
+                       "alloc_managed failed");
+    ACE_TEST_CHECK(ace_buffer_memset(mb, 0, 0x5A, 128) == ACE_OK);
+    unsigned char tmp[128];
+    ACE_TEST_CHECK(ace_buffer_read(mb, tmp, sizeof(tmp)) == ACE_OK);
+    ACE_TEST_CHECK(tmp[0] == 0x5A && tmp[127] == 0x5A);
+    ACE_TEST_CHECK(ace_buffer_prefetch(mb, dev) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_free_async(mb, stream) == ACE_OK);
+
+    /* 无流序分配后端自动退化为同步分配/释放 */
+    ace_buffer_t ab = NULL;
+    ACE_TEST_CHECK_MSG(ace_buffer_alloc_async(dev, 64, &ab, stream) == ACE_OK,
+                       "alloc_async failed");
+    ACE_TEST_CHECK(ace_buffer_memset_async(ab, 0, 0x33, 64, stream) == ACE_OK);
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+    unsigned char tmp2[64];
+    ACE_TEST_CHECK(ace_buffer_read(ab, tmp2, sizeof(tmp2)) == ACE_OK);
+    ACE_TEST_CHECK(tmp2[0] == 0x33 && tmp2[63] == 0x33);
+    ACE_TEST_CHECK(ace_buffer_free_async(ab, stream) == ACE_OK);
+
+    /* 基础查询/宿主回调在缺少原生入口时等价降级 */
+    int capturing = -1;
+    ACE_TEST_CHECK(ace_stream_is_capturing(stream, &capturing) == ACE_OK);
+    ACE_TEST_CHECK(capturing == 0);
+    ACE_TEST_CHECK(ace_stream_query(stream) == ACE_OK);
+    int called = 0;
+    ACE_TEST_CHECK(ace_stream_launch_host_func(stream, rt_adaptive_cb, &called) == ACE_OK);
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
+    ACE_TEST_CHECK_MSG(called == 1, "host func fallback did not execute");
+    (void)tmp; (void)tmp2;
+
+    ace_stream_destroy(stream);
+    return ACE_TEST_PASS;
+}
+
+static int test_runtime_caps_contract(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    uint64_t caps = ace_runtime_caps(dev);
+    ace_device_props_t props;
+    ACE_TEST_CHECK(ace_device_props(dev, &props) == ACE_OK);
+
+    /* CPU 后端已实现主机可见地址的 value wait */
+    if (props.type == ACE_DEVICE_CPU) {
+        ACE_TEST_CHECK((caps & ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT) != 0);
+        uint32_t val = 1;
+        ace_stream_t stream = NULL;
+        ACE_TEST_CHECK(ace_stream_create(dev, &stream) == ACE_OK);
+        ACE_TEST_CHECK(ace_stream_wait_value32(stream, &val, 1,
+                                               ACE_STREAM_WAIT_VALUE_GEQ) == ACE_OK);
+        ace_stream_destroy(stream);
+    }
+    /* 能力位是只读自报：未置位的原生互操作必然返回 NOT_SUPPORTED */
+    if ((caps & ACE_RUNTIME_CAP_IPC_HANDLE) == 0) {
+        ace_buffer_t buf = NULL;
+        ACE_TEST_CHECK(ace_buffer_alloc(dev, 64, &buf) == ACE_OK);
+        void* handle = NULL;
+        ACE_TEST_CHECK(ace_buffer_export_mem_handle(buf, &handle)
+                       == ACE_ERROR_NOT_SUPPORTED);
+        ace_buffer_free(buf);
+    }
+    ace_stream_t gstream = NULL;
+    ACE_TEST_CHECK(ace_stream_create(dev, &gstream) == ACE_OK);
+    if ((caps & ACE_RUNTIME_CAP_GRAPH_CAPTURE) == 0) {
+        ACE_TEST_CHECK(ace_graph_begin_capture(gstream) == ACE_ERROR_NOT_SUPPORTED);
+    } else {
+        ACE_TEST_CHECK(ace_graph_begin_capture(gstream) == ACE_OK);
+        ACE_TEST_CHECK(ace_graph_cancel_capture(gstream) == ACE_OK);
+    }
+    ace_stream_destroy(gstream);
+    return ACE_TEST_PASS;
+}
+
 int main(void) {
     ace_test_case_t cases[] = {
         {"device_props_contract", test_device_props_contract, NULL},
@@ -395,6 +556,9 @@ int main(void) {
         {"stream_host_func", test_stream_host_func, NULL},
         {"stream_host_func_order", test_stream_host_func_order, NULL},
         {"wrap_native_ownership", test_wrap_native_ownership, NULL},
+        {"adaptive_view_async", test_adaptive_view_async, NULL},
+        {"adaptive_alloc_and_hints", test_adaptive_alloc_and_hints, NULL},
+        {"runtime_caps_contract", test_runtime_caps_contract, NULL},
     };
     return ace_test_run_devices("Runtime Contract Tests", cases,
                                 sizeof(cases) / sizeof(cases[0]));
