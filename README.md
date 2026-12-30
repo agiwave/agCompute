@@ -132,8 +132,8 @@ Tests are split into the following core executables by responsibility (plus manu
 The current host (CPU + NVIDIA CUDA + OpenCL + Vulkan ×2, 5 devices) passes all 25 CTest
 entries; per-test results, verified architectures/devices and historical baselines are
 maintained in [docs/DEVICES.md](docs/DEVICES.md). For per-phase cross-backend performance
-analysis see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) and the tuning tracker
-[`docs/PERFORMANCE_MECHANISMS_RESEARCH.md`](docs/PERFORMANCE_MECHANISMS_RESEARCH.md);
+analysis, the per-technique tracker and the optimization roadmap see
+[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md);
 for deep kernel tuning, use the `ace_kernel_profile_set` callback mechanism (see `docs/API.md`).
 
 ## Example Programs
@@ -223,8 +223,7 @@ See [Backend Status](docs/BACKEND_STATUS.md) for details.
 - [Devices](docs/DEVICES.md) - Supported architectures/runtimes, verified devices, capability queries
 - [API Reference](docs/API.md) - Complete API documentation
 - [LLM Kernel Development Guide](docs/LLM_GUIDE.md) - Common LLM kernel patterns, multi-device data movement, and limitations
-- [Performance](docs/PERFORMANCE.md) - Cross-backend measurements and internal tuning mechanisms
-- [Performance Tracker](docs/PERFORMANCE_MECHANISMS_RESEARCH.md) - Per-technique implementation status (single source of truth)
+- [Performance](docs/PERFORMANCE.md) - Single performance guide: baselines, internal mechanisms, per-device headroom, technique tracker, industry research and Strata reference analysis
 - [Roadmap](docs/ROADMAP.md) - Future plans for LLM inference and multi-device support
 - [Backend Status](docs/BACKEND_STATUS.md) - Implementation status per backend
 

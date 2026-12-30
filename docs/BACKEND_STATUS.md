@@ -288,8 +288,8 @@ statically and was not executable on the current host.
 
 Supported architectures/runtimes, verified devices, test-suite coverage and historical
 baselines are maintained in [`DEVICES.md`](DEVICES.md). Performance measurements and
-internal tuning mechanisms are in [`PERFORMANCE.md`](PERFORMANCE.md); per-technique status is in
-[`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md).
+internal tuning mechanisms and per-technique status are in
+[`PERFORMANCE.md`](PERFORMANCE.md).
 
 Current host (2026-12-30, CPU + CUDA GTX 1050 Ti + OpenCL UHD 630 + Vulkan ×2): full `ctest`
 **26/26 passed** (including `AB_Harness_Test`). Linux 8-device baseline (M3): **22/22 passed**.
@@ -301,7 +301,7 @@ capability bitmask discovery (OPT-T04), JIT-injected arch guard macros (OPT-C04)
 dispatch (OPT-T09), internal launch-geometry auto-tuning (OPT-O10 / partial OPT-B16), portable
 async global→shared copy (OPT-M08), internal device buffer reuse pool (OPT-M09), Vulkan descriptor
 cache + stream batching (OPT-O11), lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast
-indexing (§3.5 of `PERFORMANCE.md`), optional JIT resource reporting (`ACE_JIT_REPORT=1`, CUDA),
+indexing (§2.8.5 of `PERFORMANCE.md`), optional JIT resource reporting (`ACE_JIT_REPORT=1`, CUDA),
 and the optional profiling callback `ace_kernel_profile_set`. Reproducible A/B comparisons with
 restart-per-arm, median of N and a bit-exact output-equality gate live in `tests/lib/ace_ab.h`
 (`AB_Harness_Test`, test-only). `bench_backends`, `bench_launch_floor`, `bench_launch_geometry`

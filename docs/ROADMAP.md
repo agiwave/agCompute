@@ -4,8 +4,8 @@ Goal: let LLM inference projects (e.g. Qwen-series MoE models) develop with one 
 
 ## Completed (performance tuning track)
 
-Device-agnostic mechanism track driven by [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md)
-(Vol II tracker; single source of truth for per-item status, evidence and the prioritized backlog).
+Device-agnostic mechanism track driven by [`PERFORMANCE.md`](PERFORMANCE.md) §5–§6
+(per-item status, evidence and the prioritized backlog; single source of truth).
 Principle: callers and kernel authors never see device/vendor/ISA differences — the framework
 internalizes dispatch. Every item is verified by `ctest` before commit.
 
@@ -73,7 +73,47 @@ internalizes dispatch. Every item is verified by `ctest` before commit.
 - Added multi-device interop tests: buffer copy and kernel execution across CPU/CUDA/OpenCL/HIP.
 - Moved CPU dispatch into the CPU backend and enabled OpenMP automatically (backend auto-detection).
 
+## Next Phase: Device Self-Characterization and Large-Gain Optimization (PERFORMANCE.md §3–§4)
+
+Research completed 2026-12-30: [`PERFORMANCE.md`](PERFORMANCE.md) §3–§4
+(per-device headroom, magnitudes and framework-internal mechanisms; tracker IDs in §5–§6).
+Principle unchanged: **callers and kernel authors never distinguish devices**; the framework
+identifies device capabilities and tunes internally. Priority order by magnitude:
+
+1. **P0 — Device self-calibration (OPT-A09)**: init-time micro-probes for subgroup correctness
+   (removes OpenCL env opt-in), effective compute units (Vulkan currently reports 1), CPU
+   physical-core/topology, sustained bandwidth and block-size sweep; cached per device+driver,
+   conservative fallback, env override only for A/B.
+2. **P0 — CPU SIMD/ISA code generation (OPT-B17, T13, C12)**: largest single gap
+   (`fma_peak_est` 5.32 GFLOPS vs ~150–290 GFLOPS AVX2 FMA). Remove per-element thread_local
+   writes in `_ACE_CPU_RANGE_BODY`, compile ISA-targeted variants selected by
+   `ace_cpu_isa_caps()`, inject SIMD/restrict hints, add CPU matrix-engine lowering
+   (AVX2/AVX-512 FMA, VNNI, AMX, NEON).
+3. **P0 — Internal autotuner (OPT-O12)**: hotspot-triggered launch/compile-config search
+   (block/grid/unroll/tile/vector width) with per-kernel×device×shape cache; heuristic default
+   from calibrated properties; never changes host-only public profiling semantics.
+4. **P0 — Transparent submission batching / auto-graph mode (OPT-O13)**: merge async
+   submissions on all backends (Vulkan already batches 32), optional documented auto-capture of
+   repeated launch sequences; sync API semantics unchanged by default.
+5. **P1 — Matrix-engine forms and fallback chain (OPT-T02, T05, T06, B01)**: parameterized
+   `k_mma_tile` lowering to CUDA mma/WGMMA/TMA/tcgen05 → HIP MFMA/WMMA → Vulkan cooperative
+   matrix → CPU vector/VNNI/AMX → scalar reference; init-time correctness probe for driver safety.
+6. **P1 — Pinned staging + async DMA (OPT-M14)**: internal pinned staging for blocking
+   `buffer_read/write` (CUDA/OpenCL/Vulkan use pageable blocking copies today); overlap with compute.
+7. **P1 — Persistent compiled-artifact cache (OPT-C11)**: NVRTC/hipRTC/OpenCL binary/SPIR-V +
+   `VkPipelineCache` on disk keyed by source+config+device+driver; cold start 10–100× lower.
+8. **P1 — CPU topology-aware scheduling (OPT-B19)** and **P2 — multi-device P2P/overlap
+   (OPT-S01/S02/S07)**.
+
+Validation: every item goes through `tests/lib/ace_ab.h` (restart-per-arm, median, bit-exact
+gate) and adds tests per `PERFORMANCE.md` §4.9. HIP/ROCm, CUDA sm_80+, Vulkan
+cooperative matrix and Metal remain unverifiable on the current host and stay code-aligned until
+target hardware is available.
+
 ## Next Phase: Advanced Kernel Capabilities and Performance Optimization
+
+> Superseded in priority by the headroom phase above where they overlap; items below remain
+> valid background and are kept for continuity.
 
 1. **Block-level reductions and GEMM basics**
    - Use `ACE_SHARED`/`BARRIER()` to add reusable block-level reduction patterns and rewrite row-parallel RMSNorm/softmax versions.

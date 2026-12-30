@@ -2,8 +2,8 @@
 
 > Scope: kernel-layer case study (Qwen4-style quantized GEMV, attention, MoE, GDN kernels) and the
 > backend mechanism fixes it required. Device inventory/verification: [`DEVICES.md`](DEVICES.md);
-> framework-level tuning status and measurements: [`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md),
-> [`PERFORMANCE.md`](PERFORMANCE.md). Kernel-layer gaps listed here are inputs to the tracker, not
+> framework-level tuning status and measurements: [`PERFORMANCE.md`](PERFORMANCE.md).
+> Kernel-layer gaps listed here are inputs to the tracker, not
 > framework built-in kernels (ACE remains primitives + user kernels).
 
 ## Conclusion

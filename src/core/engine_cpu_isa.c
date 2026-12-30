@@ -45,7 +45,7 @@ static int dot4_i8_portable(int a, int b, int c) {
     return ace_detail_dot4_i8(a, b, c);
 }
 
-/* 单次标量 dot4 的 AVX2 分派已移除：A/B 实测（OPT-A06 / PERFORMANCE.md §3.11）
+/* 单次标量 dot4 的 AVX2 分派已移除：A/B 实测（OPT-A06 / PERFORMANCE.md §2.8.11）
  * 其四 lane 展开开销高于可移植标量路径（0.8002 vs 0.5766 ms，1.39× 回退），
  * 且内核热路径 k_dot4_i8 / k_vdot4_i8 已改为 ace.h 内联，不再跨 DLL 调用。
  * 能力位探测与分派表保留，供未来真正适合 SIMD 的打包/多 lane 原语使用。 */

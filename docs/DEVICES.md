@@ -2,8 +2,7 @@
 
 This is the **single source of truth** for what AgCompute (ACE) supports, which architecture and
 runtime combinations have been verified, and how to query capabilities at runtime. Performance
-numbers live in [`PERFORMANCE.md`](PERFORMANCE.md); per-item tuning status lives in
-[`PERFORMANCE_MECHANISMS_RESEARCH.md`](PERFORMANCE_MECHANISMS_RESEARCH.md).
+numbers, mechanisms and per-item tuning status live in [`PERFORMANCE.md`](PERFORMANCE.md).
 
 ## Support model: architecture + capability + runtime version, not device model
 
@@ -120,14 +119,14 @@ verifies host/kernel identity and round-trip correctness on all devices above.
 
 ## 4. Historical Verification Environments
 
-These environments produced the measurements referenced in `PERFORMANCE.md` §3.1–§3.4. They are
+These environments produced the measurements referenced in `PERFORMANCE.md` §2.8.1–§2.8.4. They are
 recorded for traceability; re-run the commands on the current host for up-to-date numbers.
 
 | ID | Environment | Architecture/runtime combinations verified |
 |---|---|---|
-| M1 | Windows, 8 logical cores, OpenMP; MSYS2/Ninja | CPU x86-64; CUDA `sm_61` (NVRTC 12.9); OpenCL Intel UHD 630 — historical `bench_backends` baseline (`PERFORMANCE.md` §2–§3) |
-| M2 | Windows, MSYS2/Ninja, VS 2022 CMake | CPU x86-64; CUDA `sm_50` (NVRTC 11.8); OpenCL NVIDIA CUDA ICD; Vulkan 1.1+ on Intel Gen9-class + NVIDIA Maxwell — 5 devices, `ctest` 25/25 (`PERFORMANCE.md` §3.2–§3.4) |
-| M3 | Linux, Intel Core Ultra 7 265K (20 threads, AVX2) | CPU x86-64 AVX2; CUDA RTX A3000 (CUDA 13.1); OpenCL; HIP `gfx906` wave64 (ROCm 9.0); Vulkan ×4 (Intel ARL, RADV VEGA20, RTX A3000, llvmpipe) — 8 devices, `ctest` 22/22 (`PERFORMANCE.md` §3.1) |
+| M1 | Windows, 8 logical cores, OpenMP; MSYS2/Ninja | CPU x86-64; CUDA `sm_61` (NVRTC 12.9); OpenCL Intel UHD 630 — historical `bench_backends` baseline (`PERFORMANCE.md` §2) |
+| M2 | Windows, MSYS2/Ninja, VS 2022 CMake | CPU x86-64; CUDA `sm_50` (NVRTC 11.8); OpenCL NVIDIA CUDA ICD; Vulkan 1.1+ on Intel Gen9-class + NVIDIA Maxwell — 5 devices, `ctest` 25/25 (`PERFORMANCE.md` §2.8.2–§2.8.4) |
+| M3 | Linux, Intel Core Ultra 7 265K (20 threads, AVX2) | CPU x86-64 AVX2; CUDA RTX A3000 (CUDA 13.1); OpenCL; HIP `gfx906` wave64 (ROCm 9.0); Vulkan ×4 (Intel ARL, RADV VEGA20, RTX A3000, llvmpipe) — 8 devices, `ctest` 22/22 (`PERFORMANCE.md` §2.8.1) |
 
 ---
 
@@ -138,7 +137,9 @@ recorded for traceability; re-run the commands on the current host for up-to-dat
 | HIP / ROCm (AMD `gfx906`/wave64) | Not built (no ROCm toolchain) | Backend disabled at configure time; code paths kept in sync, verified on M3 historically |
 | Metal | Not implemented | `ace_device_count(ACE_DEVICE_METAL)` returns 0 |
 | CUDA `cp.async` (`sm_80+`) | Not executable on `sm_61` | `ACE_ASYNC_COPY*` falls back to documented work-group scalar copy + barrier; results identical |
-| CUDA graphs (`ace_graph_*`) | Supported (CUDA 12.9) | Small 32-node graph replay is slower than batched async submission (`PERFORMANCE.md` §3.1) |
+| CUDA graphs (`ace_graph_*`) | Supported (CUDA 12.9) | Small 32-node graph replay is slower than batched async submission (`PERFORMANCE.md` §2.8.1) |
 | OpenCL native subgroups | Opt-in (`ACE_OCL_SUBGROUPS=1`) | Default `warp_size=1` fallback; tree reductions used |
 | Vulkan graph capture | Not supported | `ace_graph_*` returns `ACE_ERROR_NOT_SUPPORTED` |
 | Dynamic shared memory > 48 KB | Device-dependent (`sm_61` / Vulkan Intel report 48 KB / 32 KB) | CUDA/HIP opt-in path exists and is applied automatically when device allows |
+| Vulkan `compute_units` | Reported as 1 on most GPUs | Derived from `maxComputeWorkGroupInvocations / maxComputeWorkGroupSize[0]` (`src/vulkan/vulkan_device.c`), not a hardware CU count; do not use it for performance decisions. Runtime self-calibration of effective parallelism is planned in OPT-A09 (`PERFORMANCE.md` §4.1) |
+| CPU `compute_units` | Reported as logical processors (e.g. 8 on 4C/8T) | Physical-core/topology detection and topology-aware team sizing are planned in OPT-A09/OPT-B19 |
