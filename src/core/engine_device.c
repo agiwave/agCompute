@@ -145,8 +145,8 @@ int ace_kernel_needs_block(ace_kernel_t kernel) {
 /* 设备无关的默认 1D 启动几何（OPT-O10/B16，内部机制）。
  *
  * 策略只依赖通用 ace_device_props_t，不出现厂商/后端名称：
- *  - 有硬件 subgroup（warp_size > 1）的 GPU：保持 256 线程块，避免
- *    改变既有 warp 级归约/占用率行为；
+ *  - 有硬件 subgroup（warp_size > 1）的 GPU：以 256 线程块为基准，按 wave
+ *    宽度对齐并受 max_threads 与 max_threads_per_cu 约束；
  *  - CPU 软件 SIMT 的块级内核：块级屏障要求全部 BSIZE 逻辑线程同时在场，
  *    CPU 后端 OpenMP team 规模 = BSIZE，且每个 block 结束后有一次全队屏障。
  *    若 team 超过硬件并发，超订阅会显著放大屏障风暴（实测 8 核 CPU 上
@@ -170,6 +170,18 @@ ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t ker
         block = b;
     } else if (has_props && needs_block && p.warp_size <= 1) {
         block = 32;
+    } else if (has_props && p.warp_size > 1) {
+        /* 硬件 wave 设备：以 256 为基准，按 wave 宽度对齐并受单块上限与
+         * 每 CU 可驻留线程上限约束（无实测占用率信息时选保守的 256，既
+         * 保留既有 warp 归约行为又不会在低并发设备上超出单块资源）。 */
+        size_t wave = p.warp_size;
+        size_t target = 256;
+        if (p.max_threads > 0 && target > p.max_threads) target = p.max_threads;
+        if (p.max_threads_per_cu > 0 && target > (size_t)p.max_threads_per_cu)
+            target = (size_t)p.max_threads_per_cu;
+        target = (target / wave) * wave;
+        if (target == 0) target = wave;
+        block = target;
     }
     if (has_props && p.max_threads > 0 && block > p.max_threads)
         block = p.max_threads;

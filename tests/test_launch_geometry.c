@@ -143,9 +143,101 @@ static int test_auto_geometry(ace_device_t dev, void* user_data) {
     return ACE_TEST_PASS;
 }
 
+/* ACE_1D(n) 自动配置哨兵通过 ace_kernel_launch 路径生效：同一内核用
+ * ACE_1D(n) 启动与 ace_kernel_invoke 自动推导得到相同 block/grid 与结果；
+ * 显式 ACE_1D_BLOCK(n,b) 仍严格被尊重。 */
+static int test_launch_auto_config(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+    const int n = 1000;
+    size_t max_blocks = (size_t)(n + 3) / 4;
+    float* hout = (float*)calloc(max_blocks, sizeof(float));
+    ACE_TEST_CHECK(hout != NULL);
+    ace_buffer_t bout = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, max_blocks * sizeof(float), &bout) == ACE_OK);
+
+    /* 1) 块级内核：ACE_1D(n) 解析出的几何必须与 invoke 自动几何一致 */
+    ace_launch_config_t incfg = ACE_1D(n);
+    ACE_TEST_CHECK_MSG(incfg.block[0] == 0 && incfg.grid[0] == (size_t)n,
+                       "ACE_1D sentinel malformed: block=%zu grid=%zu",
+                       incfg.block[0], incfg.grid[0]);
+    memset(&g_probe, 0, sizeof(g_probe));
+    ace_kernel_profile_set(lg_on_profile, ACE_PROFILE_HOST, NULL);
+    int arg_n = n;
+    void* args[] = {&arg_n, bout};
+    size_t sizes[] = {sizeof(int), 0};
+    ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_lg_block_sum(), ACE_DTYPE_FLOAT32,
+                                     &incfg, args, sizes, 2) == ACE_OK);
+    ace_kernel_profile_set(NULL, 0, NULL);
+    ACE_TEST_CHECK(g_probe.valid && g_probe.count == 1);
+    ACE_TEST_CHECK(g_probe.block >= 1 && g_probe.block <= p.max_threads);
+    ACE_TEST_CHECK(g_probe.grid == ((size_t)n + g_probe.block - 1) / g_probe.block);
+
+    /* 与既有自动策略的预期 block 一致 */
+    size_t expected;
+    if (p.type == ACE_DEVICE_CPU && p.compute_units > 0) {
+        expected = 4;
+        while (expected < 64 && expected * 2 < (size_t)p.compute_units) expected <<= 1;
+        if (p.max_threads > 0 && expected > p.max_threads) expected = p.max_threads;
+    } else if (p.warp_size <= 1) {
+        expected = 32;
+    } else {
+        size_t wave = p.warp_size;
+        size_t target = 256;
+        if (p.max_threads > 0 && target > p.max_threads) target = p.max_threads;
+        if (p.max_threads_per_cu > 0 && target > (size_t)p.max_threads_per_cu)
+            target = (size_t)p.max_threads_per_cu;
+        target = (target / wave) * wave;
+        expected = target ? target : wave;
+    }
+    ACE_TEST_CHECK_MSG(g_probe.block == expected,
+                       "ACE_1D auto block=%zu expected=%zu (wave=%zu max_threads=%zu tpc=%d)",
+                       g_probe.block, expected, p.warp_size, p.max_threads,
+                       p.max_threads_per_cu);
+
+    ACE_TEST_CHECK(ace_buffer_read(bout, hout, g_probe.grid * sizeof(float)) == ACE_OK);
+    for (size_t b = 0; b < g_probe.grid; b++) {
+        float want = 0.0f;
+        size_t begin = b * g_probe.block;
+        size_t end = begin + g_probe.block;
+        if (end > (size_t)n) end = (size_t)n;
+        for (size_t k = begin; k < end; k++) want += (float)(k + 1);
+        ACE_TEST_NEAR(hout[b], want, 1e-3f);
+    }
+
+    /* 2) 显式 ACE_1D_BLOCK(n, 64)：块大小严格保持 64 */
+    ace_buffer_t bx = NULL;
+    float* hx = (float*)malloc((size_t)n * sizeof(float));
+    ACE_TEST_CHECK(hx != NULL);
+    for (int i = 0; i < n; i++) hx[i] = (float)i * 0.25f;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)n * sizeof(float), &bx) == ACE_OK);
+    ACE_TEST_CHECK(ace_buffer_write(bx, hx, (size_t)n * sizeof(float)) == ACE_OK);
+    ace_launch_config_t ecfg = ACE_1D_BLOCK(n, 64);
+    ACE_TEST_CHECK(ecfg.block[0] == 64 && ecfg.grid[0] == (size_t)((n + 63) / 64));
+    memset(&g_probe, 0, sizeof(g_probe));
+    ace_kernel_profile_set(lg_on_profile, ACE_PROFILE_HOST, NULL);
+    void* sargs[] = {&arg_n, bx};
+    size_t ssize[] = {sizeof(int), 0};
+    ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_lg_scale(), ACE_DTYPE_FLOAT32,
+                                     &ecfg, sargs, ssize, 2) == ACE_OK);
+    ace_kernel_profile_set(NULL, 0, NULL);
+    ACE_TEST_CHECK(g_probe.valid && g_probe.block == 64);
+    ACE_TEST_CHECK(g_probe.grid == (size_t)((n + 63) / 64));
+    ACE_TEST_CHECK(ace_buffer_read(bx, hx, (size_t)n * sizeof(float)) == ACE_OK);
+    for (int i = 0; i < n; i++) ACE_TEST_NEAR(hx[i], (float)i * 0.5f, 1e-4f);
+
+    ace_buffer_free(bout);
+    ace_buffer_free(bx);
+    free(hout);
+    free(hx);
+    return ACE_TEST_PASS;
+}
+
 int main(void) {
     ace_test_case_t cases[] = {
         {"auto_launch_geometry", test_auto_geometry, NULL},
+        {"launch_auto_config", test_launch_auto_config, NULL},
     };
-    return ace_test_run_devices("Launch_Geometry_Test", cases, 1);
+    return ace_test_run_devices("Launch_Geometry_Test", cases, 2);
 }

@@ -800,8 +800,8 @@ ace_launch_config_t ace_launch_2d(size_t nx, size_t ny, size_t bx, size_t by);
 ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
                                    size_t bx, size_t by, size_t bz);
 
-/* Shorthand macros */
-#define ACE_1D(n) ace_launch_1d(n, 256)
+/* Shorthand macros (device-agnostic) */
+#define ACE_1D(n) ace_launch_1d(n, 0)
 #define ACE_1D_BLOCK(n, b) ace_launch_1d(n, b)
 
 /* Adaptive shared-memory planning (host side) */
@@ -817,6 +817,14 @@ ace_error_t ace_shared_plan_1d(ace_device_t dev, ace_kernel_t kernel,
                                size_t n, size_t bytes_per_item,
                                size_t max_items, ace_shared_plan_t* plan);
 ```
+
+`ace_launch_1d(n, 0)` (and the `ACE_1D(n)` macro) is the **automatic work-group
+size** form: `grid[0]` temporarily carries the element count `n` and
+`ace_kernel_launch` resolves block/grid from the target device's generic
+properties (wave width, max threads per block/per CU, block-level kernel
+detection). Callers write the same launch code on every device;
+`ACE_1D_BLOCK(n, b)` (or explicit `ace_launch_1d(n, b)`) always pins the
+requested block size.
 
 `ace_shared_plan_1d` returns `ACE_ERROR_INVALID` for `dev == NULL`, `plan == NULL`, or
 `bytes_per_item == 0`, and `ACE_ERROR_NOT_SUPPORTED` when `bytes_per_item` exceeds the

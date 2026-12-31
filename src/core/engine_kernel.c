@@ -213,6 +213,16 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
 
     ace_launch_config_t default_cfg = ace_launch_1d(1, 1);
     ace_launch_config_t* launch_cfg = config ? config : &default_cfg;
+    /* block[0]==0 自动几何哨兵（ACE_1D(n) 产生）：grid[0] 携带元素总数 n，
+     * 按实际设备与内核形态解析为具体 block/grid；显式配置始终优先。 */
+    ace_launch_config_t auto_cfg;
+    if (launch_cfg->block[0] == 0) {
+        auto_cfg = ace_device_auto_launch_1d(actual_dev, kernel,
+                                             launch_cfg->grid[0] ? launch_cfg->grid[0] : 1);
+        auto_cfg.shared_mem = launch_cfg->shared_mem;
+        auto_cfg.dtype2 = launch_cfg->dtype2;
+        launch_cfg = &auto_cfg;
+    }
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, launch_cfg, NULL, &pc);
     /* 有视图参数（offset>0）时必须走 kernel_launch_ex；后端不支持时报 NOT_SUPPORTED

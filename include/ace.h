@@ -435,13 +435,20 @@ struct ace_launch_config_ {
 typedef struct ace_launch_config_ ace_launch_config_t;
 
 /* 调度配置辅助函数 */
+/* 1D 启动配置。block_threads == 0 表示“自动工作组大小”：此时 grid[0] 暂存
+ * 元素总数 n，由内核启动层按设备属性（wave 宽度 / 单块与每 CU 线程上限 /
+ * 内核是否块级）解析为具体 block/grid，调用方无需了解设备；显式
+ * block_threads > 0 保持 ceil(n/block) 语义（ACE_1D_BLOCK 使用此路径）。 */
 static inline ace_launch_config_t ace_launch_1d(size_t n, size_t block) {
     ace_launch_config_t cfg = { 
-        .grid = {(n + block - 1) / block, 1, 1}, 
-        .block = {block, 1, 1},
+        .grid = { n, 1, 1 }, 
+        .block = { block, 1, 1 },
         .shared_mem = 0,
         .dtype2 = ACE_DTYPE_AUTO
     };
+    if (block > 0) {
+        cfg.grid[0] = (n + block - 1) / block;
+    }
     return cfg;
 }
 
@@ -466,9 +473,10 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
     return cfg;
 }
 
-/* 简化宏 */
-#define ACE_1D(n) ace_launch_1d(n, 256)
-#define ACE_1D_BLOCK(n, b) ace_launch_1d(n, b)
+/* 简化宏：ACE_1D(n) 让框架按设备与内核形态自动选择工作组大小（同一份代码
+ * 在所有设备上获得合适的 block/grid）；ACE_1D_BLOCK(n, b) 显式指定 block。 */
+#define ACE_1D(n) ace_launch_1d((size_t)(n), 0)
+#define ACE_1D_BLOCK(n, b) ace_launch_1d((size_t)(n), (size_t)(b))
 
 /* 设备能力编译宏规范：GPU 后端按设备实际值注入并参与 JIT 编译，
  * 内核可用 #if ACE_DEVICE_MAX_SHARED_MEMORY >= ... 选择 tile/缓冲形态。
