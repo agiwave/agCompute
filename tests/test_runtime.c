@@ -499,6 +499,10 @@ static int test_adaptive_alloc_and_hints(ace_device_t dev, void* user_data) {
     int capturing = -1;
     ACE_TEST_CHECK(ace_stream_is_capturing(stream, &capturing) == ACE_OK);
     ACE_TEST_CHECK(capturing == 0);
+    /* 流序异步释放后，非阻塞 query 允许返回 NOT_READY；同步完成后须为 ACE_OK。 */
+    ace_error_t query_err = ace_stream_query(stream);
+    ACE_TEST_CHECK(query_err == ACE_OK || query_err == ACE_ERROR_NOT_READY);
+    ACE_TEST_CHECK(ace_stream_sync(stream) == ACE_OK);
     ACE_TEST_CHECK(ace_stream_query(stream) == ACE_OK);
     int called = 0;
     ACE_TEST_CHECK(ace_stream_launch_host_func(stream, rt_adaptive_cb, &called) == ACE_OK);
