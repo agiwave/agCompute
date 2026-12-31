@@ -319,9 +319,16 @@ initialization time so callers never need per-call trial-and-error.
   `max_threads` / `compute_units` / `max_shared_memory` are valid on all backends;
   `warp_size` gives a definite wave width (`1` for backends without cross-thread shuffles or on degraded paths, never `0`).
   Unknown optional fields are `0` or an empty string.
-- **Device capability compile macros** (`ACE_DEVICE_MAX_SHARED_MEMORY` / `ACE_DEVICE_MAX_THREADS` /
-  `ACE_DEVICE_COMPUTE_UNITS` / `ACE_DEVICE_WARP_SIZE`): GPU backends inject actual device values,
-  consistent with `ace_device_props`; the CPU is compiled statically, where `ACE_DEVICE_COMPUTE_UNITS` is a conservative lower bound (`1`).
+- **Device capability compile macros** (unified across all JIT backends via `src/ace_backend_api.h`
+  `ace_device_prelude`, single source with `ace_device_props`; CPU static path uses the defaults in
+  `include/ace.h`): `ACE_DEVICE_MAX_SHARED_MEMORY` / `ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU` /
+  `ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN` / `ACE_DEVICE_MAX_THREADS` /
+  `ACE_DEVICE_MAX_THREADS_PER_CU` / `ACE_DEVICE_COMPUTE_UNITS` / `ACE_DEVICE_WARP_SIZE` /
+  `ACE_DEVICE_WAVES_PER_CU` (= `max(1, MAX_THREADS_PER_CU / WARP_SIZE)`).
+  GPU backends inject actual device values from `ace_device_props` and kernel definitions can use
+  them in `#if` to pick tile/unroll/shared shapes without knowing vendor or backend;
+  unknown fields degrade to documented conservative values (`MAX_THREADS_PER_CU` falls back to
+  `MAX_THREADS`, `WAVES_PER_CU` to `1`, CPU `COMPUTE_UNITS` is a lower bound `1`).
 - **Streams and events**: `ace_stream_*` and `ace_event_*` (`create` / `record` / `sync` / `query`)
   work on all backends. An event's completion point means "all stream work enqueued before `record`
   has completed", so `ace_event_sync` is a real GPU completion wait; `ace_event_query` returns

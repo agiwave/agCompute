@@ -110,6 +110,76 @@ ace_error_t vk_device_count(int* count) {
     return ACE_OK;
 }
 
+/* 查询物理设备是否声明某设备扩展（仅查支持性，无需在 VkDevice 上启用）。 */
+static int vk_pd_has_extension(VkPhysicalDevice pd, const char* name) {
+    uint32_t n = 0;
+    if (vkEnumerateDeviceExtensionProperties(pd, NULL, &n, NULL) != VK_SUCCESS || n == 0)
+        return 0;
+    VkExtensionProperties* exts =
+        (VkExtensionProperties*)malloc((size_t)n * sizeof(*exts));
+    if (!exts) return 0;
+    int found = 0;
+    if (vkEnumerateDeviceExtensionProperties(pd, NULL, &n, exts) == VK_SUCCESS) {
+        for (uint32_t i = 0; i < n; i++) {
+            if (strcmp(exts[i].extensionName, name) == 0) { found = 1; break; }
+        }
+    }
+    free(exts);
+    return found;
+}
+
+/* 探测物理计算单元数与每 CU 线程上限（OPT-A09 元数据部分）：
+ * Vulkan 核心 API 不暴露 CU 数，过去的 limits 相除在多数 GPU 上恒为 1；
+ * 这里优先使用厂商属性扩展读取真实值，无扩展时保持 0（未知，由调用方
+ * 保守回退），不再把错误的 1 当作设备事实。 */
+static void vk_probe_core_properties(VkPhysicalDevice pd, int subgroup_size,
+                                     int* out_cu, int* out_threads_per_cu) {
+    int cu = 0, tpc = 0;
+#ifdef VK_AMD_shader_core_properties
+    if (vk_pd_has_extension(pd, VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME)) {
+        VkPhysicalDeviceShaderCorePropertiesAMD p = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_AMD
+        };
+        VkPhysicalDeviceProperties2 p2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &p
+        };
+        vkGetPhysicalDeviceProperties2(pd, &p2);
+        long long c = (long long)p.shaderEngineCount *
+                      (long long)p.shaderArraysPerEngineCount *
+                      (long long)p.computeUnitsPerShaderArray;
+        if (c > 0 && c < 100000) cu = (int)c;
+        if (p.simdPerComputeUnit > 0 && p.wavefrontsPerSimd > 0 && p.wavefrontSize > 0) {
+            long long t = (long long)p.simdPerComputeUnit *
+                          (long long)p.wavefrontsPerSimd *
+                          (long long)p.wavefrontSize;
+            if (t > 0 && t < 100000) tpc = (int)t;
+        }
+    }
+#endif
+#ifdef VK_NV_shader_sm_builtins
+    if (vk_pd_has_extension(pd, VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME)) {
+        VkPhysicalDeviceShaderSMBuiltinsPropertiesNV p = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV
+        };
+        VkPhysicalDeviceProperties2 p2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &p
+        };
+        vkGetPhysicalDeviceProperties2(pd, &p2);
+        if (p.shaderSMCount > 0 && p.shaderSMCount < 100000) cu = (int)p.shaderSMCount;
+        if (p.shaderWarpsPerSM > 0) {
+            int w = subgroup_size > 0 ? subgroup_size : 32;
+            long long t = (long long)p.shaderWarpsPerSM * w;
+            if (t > 0 && t < 100000) tpc = (int)t;
+        }
+    }
+#endif
+    (void)pd; (void)subgroup_size;
+    *out_cu = cu;
+    *out_threads_per_cu = tpc;
+}
+
 ace_error_t vk_device_get(int idx, void** dev) {
     if (!g_vk_initialized) return ACE_ERROR_DEVICE;
 
@@ -140,6 +210,8 @@ ace_error_t vk_device_get(int idx, void** dev) {
         vkGetPhysicalDeviceProperties2(d->dev->physical_device, &props2);
         d->dev->subgroup_size = sg_props.subgroupSize ? sg_props.subgroupSize : 1;
     }
+    vk_probe_core_properties(d->dev->physical_device, (int)d->dev->subgroup_size,
+                             &d->dev->shader_core_count, &d->dev->max_threads_per_cu);
 
     /* 检测设备特性并初始化类型表 */
     vk_device_features_t features;
@@ -408,13 +480,19 @@ ace_error_t vk_device_props(void* dev, void* props) {
     }
     p->total_memory = d->dev->mem_props.memoryHeaps[0].size;
     p->max_threads = d->dev->props.limits.maxComputeWorkGroupSize[0];
-    /* 使用 maxComputeWorkGroupInvocations 估算 compute units */
-    p->compute_units = (int)(d->dev->props.limits.maxComputeWorkGroupInvocations / 
-                             d->dev->props.limits.maxComputeWorkGroupSize[0]);
-    if (p->compute_units < 1) p->compute_units = 1;
+    /* 优先使用厂商属性扩展探测的真实 CU 数；无扩展时按 limits 保守估算
+     * （多数驱动得到 1，仅作为下界而非硬件事实）。 */
+    if (d->dev->shader_core_count > 0) {
+        p->compute_units = d->dev->shader_core_count;
+    } else {
+        p->compute_units = (int)(d->dev->props.limits.maxComputeWorkGroupInvocations /
+                                 d->dev->props.limits.maxComputeWorkGroupSize[0]);
+        if (p->compute_units < 1) p->compute_units = 1;
+    }
     p->max_shared_memory = (size_t)d->dev->props.limits.maxComputeSharedMemorySize;
     p->max_shared_memory_optin = p->max_shared_memory;
     p->max_shared_memory_per_cu = p->max_shared_memory;
+    p->max_threads_per_cu = d->dev->max_threads_per_cu;
     p->warp_size = (size_t)(d->dev->subgroup_size ? d->dev->subgroup_size : 0);
     /* 能力位掩码（OPT-T04）：与 JIT 前奏注入的 ACE_DEVICE_CAPS 同源。
      * Vulkan 无 MMA/DP4A/XMX 类专用张量指令的中立等价物，

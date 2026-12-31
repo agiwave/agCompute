@@ -5,6 +5,9 @@
  * CPU 后端不做动态编译。内核定义时通过 ACE_KERNEL 注册 CPU 静态函数，
  * 内核启动时按线程 ID 循环调用该函数。
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE  /* CPU_SET / sched_getaffinity（拓扑探测） */
+#endif
 #include "ace.h"
 #include "../ace_backend_api.h"
 #include "cpu_dispatch.h"
@@ -22,6 +25,7 @@
     #include <time.h>
     #ifdef __linux__
         #include <sys/sysinfo.h>
+        #include <sched.h>
     #endif
 #endif
 
@@ -68,6 +72,47 @@ static int cpu_compute_units(void) {
 #endif
 }
 
+/* 物理核心数（OPT-A09 拓扑探测的最小实现）：软件 SIMT 的块级屏障要求
+ * team 内线程同时在场，超订阅的 SMT 兄弟线程会拉长屏障等待；CPU 设备
+ * 报告的 compute_units 用于推导 team 与持久化 grid，应取物理核心而非
+ * 逻辑处理器数。探测失败时回退到逻辑核数（保守不夸大）。 */
+static int cpu_physical_cores(void) {
+    int logical = cpu_compute_units();
+#if defined(__linux__)
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+        unsigned long long keys[4096];
+        int nkeys = 0;
+        for (int cpu = 0; cpu < CPU_SETSIZE && cpu < 4096; cpu++) {
+            if (!CPU_ISSET(cpu, &set)) continue;
+            char path[160];
+            int pkg = 0, core = 0;
+            snprintf(path, sizeof(path),
+                     "/sys/devices/system/cpu/cpu%d/topology/physical_package_id", cpu);
+            FILE* f = fopen(path, "r");
+            if (!f) { nkeys = 0; break; }
+            if (fscanf(f, "%d", &pkg) != 1) pkg = 0;
+            fclose(f);
+            snprintf(path, sizeof(path),
+                     "/sys/devices/system/cpu/cpu%d/topology/core_id", cpu);
+            f = fopen(path, "r");
+            if (!f) { nkeys = 0; break; }
+            if (fscanf(f, "%d", &core) != 1) core = cpu;
+            fclose(f);
+            unsigned long long key = ((unsigned long long)(unsigned)pkg << 32) |
+                                     (unsigned long long)(unsigned)core;
+            int dup = 0;
+            for (int i = 0; i < nkeys; i++) {
+                if (keys[i] == key) { dup = 1; break; }
+            }
+            if (!dup && nkeys < 4096) keys[nkeys++] = key;
+        }
+        if (nkeys > 0) return nkeys;
+    }
+#endif
+    return logical;
+}
+
 static void cpu_barrier_impl(void) {
 #ifdef ACE_CPU_USE_OPENMP
     cpu_block_barrier_t* b = cpu_dispatch_barrier_ctx();
@@ -111,7 +156,7 @@ static ace_error_t cpu_device_get(int idx, void** dev) {
     strcpy(d->props.arch, "cpu");
     d->props.type = ACE_DEVICE_CPU;
     d->props.total_memory = cpu_total_memory();
-    d->props.compute_units = cpu_compute_units();
+    d->props.compute_units = cpu_physical_cores();
     d->props.max_threads = 256;
     d->props.max_shared_memory = 256u * 1024u;
     d->props.max_shared_memory_optin = d->props.max_shared_memory;

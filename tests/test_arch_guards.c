@@ -8,7 +8,10 @@
  *  2. ACE_ARCH_IS(x) 恰有一个分层命中（UNKNOWN 时全 0），与 TIER 自洽；
  *  3. ACE_ARCH_AT_LEAST(MODERN) 与 TIER 单调关系一致；
  *  4. ACE_WAVE_SIZE 与 props.warp_size 一致（未知时为 1）；
- *  5. 同一份内核源码在全部后端编译通过且语义一致（本用例即编译冒烟）。
+ *  5. 同一份内核源码在全部后端编译通过且语义一致（本用例即编译冒烟）；
+ *  6. 设备资源参数宏（MAX_THREADS / COMPUTE_UNITS / MAX_THREADS_PER_CU /
+ *     WAVES_PER_CU / MAX_SHARED_MEMORY*）与宿主 props 同源，未知字段按
+ *     文档约定的保守值回退，内核可据此写设备自适应分块而无需感知厂商。
  */
 #include "ace_test.h"
 #include "../src/ace_backend_api.h"
@@ -28,12 +31,19 @@ ACE_KERNEL(arch_probe,
             else if (i == 5) out[5] = ACE_WAVE_SIZE;
             else if (i == 6) out[6] = (int)(ACE_DEVICE_CAPS & ACE_DEVICE_CAP_ALL);
             else if (i == 7) out[7] = ACE_HAS_NATIVE_F16;
+            else if (i == 8) out[8] = ACE_DEVICE_MAX_THREADS;
+            else if (i == 9) out[9] = ACE_DEVICE_COMPUTE_UNITS;
+            else if (i == 10) out[10] = ACE_DEVICE_MAX_THREADS_PER_CU;
+            else if (i == 11) out[11] = ACE_DEVICE_WAVES_PER_CU;
+            else if (i == 12) out[12] = (int)ACE_DEVICE_MAX_SHARED_MEMORY;
+            else if (i == 13) out[13] = (int)ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU;
+            else if (i == 14) out[14] = (int)ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN;
             else             out[i] = -1;
         }
     }
 )
 
-enum { PROBE_N = 8 };
+enum { PROBE_N = 15 };
 
 static int test_arch_guards(ace_device_t dev, void* user_data) {
     (void)user_data;
@@ -86,6 +96,45 @@ static int test_arch_guards(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK_MSG(vals[7] == ((p.capabilities & ACE_DEVICE_CAP_NATIVE_F16) ? 1 : 0),
                        "ACE_HAS_NATIVE_F16 inconsistent with props.capabilities=0xllx",
                        (unsigned long long)p.capabilities);
+
+    /* 6. 设备资源参数宏与宿主 props 同源（内核按设备资源自适应分块的基础）：
+     *  - MAX_THREADS / MAX_SHARED* 精确一致；
+     *  - MAX_THREADS_PER_CU 在设备未上报(0)时按 max_threads 保守回退；
+     *  - WAVES_PER_CU = max(1, threads_per_cu / wave)；
+     *  - CPU 静态编译的 COMPUTE_UNITS 是保守下界（默认 1），GPU 等于 props。 */
+    ACE_TEST_CHECK_MSG(vals[8] > 0 && (size_t)vals[8] == p.max_threads,
+                       "ACE_DEVICE_MAX_THREADS=%d != props.max_threads=%zu",
+                       vals[8], p.max_threads);
+    if (p.type == ACE_DEVICE_CPU) {
+        ACE_TEST_CHECK_MSG(vals[9] >= 1 && vals[9] <= p.compute_units,
+                           "CPU ACE_DEVICE_COMPUTE_UNITS=%d not in [1,%d]",
+                           vals[9], p.compute_units);
+    } else {
+        ACE_TEST_CHECK_MSG(vals[9] >= 1 && vals[9] == p.compute_units,
+                           "ACE_DEVICE_COMPUTE_UNITS=%d != props.compute_units=%d",
+                           vals[9], p.compute_units);
+    }
+    int expected_tpc = p.max_threads_per_cu > 0 ? p.max_threads_per_cu : (int)p.max_threads;
+    ACE_TEST_CHECK_MSG(vals[10] == expected_tpc,
+                       "ACE_DEVICE_MAX_THREADS_PER_CU=%d expected=%d (props=%d)",
+                       vals[10], expected_tpc, p.max_threads_per_cu);
+    int expected_waves = expected_tpc / expected_wave;
+    if (expected_waves < 1) expected_waves = 1;
+    ACE_TEST_CHECK_MSG(vals[11] == expected_waves,
+                       "ACE_DEVICE_WAVES_PER_CU=%d expected=%d", vals[11], expected_waves);
+    size_t optin = p.max_shared_memory_optin > 0 ? p.max_shared_memory_optin
+                                                 : p.max_shared_memory;
+    ACE_TEST_CHECK_MSG(vals[12] > 0 && (size_t)vals[12] == p.max_shared_memory,
+                       "ACE_DEVICE_MAX_SHARED_MEMORY=%d != props=%zu",
+                       vals[12], p.max_shared_memory);
+    size_t per_cu = p.max_shared_memory_per_cu > 0 ? p.max_shared_memory_per_cu
+                                                   : p.max_shared_memory;
+    ACE_TEST_CHECK_MSG((size_t)vals[13] == per_cu,
+                       "ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU=%d != props=%zu",
+                       vals[13], per_cu);
+    ACE_TEST_CHECK_MSG((size_t)vals[14] == optin,
+                       "ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN=%d != props=%zu",
+                       vals[14], optin);
     return ACE_TEST_PASS;
 }
 

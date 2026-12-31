@@ -30,6 +30,13 @@ typedef struct {
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem_props;
     uint32_t subgroup_size;
+    /* 计算核心属性（厂商属性扩展探测；0=未知，由通用 limits 保守回退）：
+     *  - shader_core_count: 物理 CU/SM 数（AMD shader_core_properties /
+     *    NVIDIA shader_sm_builtins）
+     *  - max_threads_per_cu: 每 CU 可驻留线程上限（NVIDIA warps/SM × wave，
+     *    AMD SIMD×wavefronts×wave） */
+    int shader_core_count;
+    int max_threads_per_cu;
 
     /* ---- Runtime extension (vulkan_runtime_ext.c) ---- */
     VkCommandPool stream_pool;            /* transient pool for streams */

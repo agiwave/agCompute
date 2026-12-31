@@ -179,18 +179,66 @@ static inline int ace_arch_tier_for(const char* arch, int compute_major, int com
     return ACE_ARCH_TIER_UNKNOWN;
 }
 
-/* 生成设备守卫宏前奏文本（C/CUDA/HIP/OpenCL/GLSL 通用子集：仅 #define/#ifndef）。
- * 包含两部分（OPT-C04 架构守卫 + OPT-T04 能力位掩码）：
- *  - ACE_DEVICE_ARCH_TIER / ACE_ARCH_IS / ACE_ARCH_AT_LEAST / ACE_WAVE_SIZE
- *  - ACE_DEVICE_CAPS / ACE_DEVICE_CAP_* / ACE_HAS_*（能力位，见 ace.h）
- * 所有宏带 #ifndef 保护：后端命令行已注入同名 -D 时不冲突。
- * 常量须与 include/ace.h 的定义保持一致（JIT 源码不包含 ace.h，
- * 故前奏自带定义）。ACE_HAS_* 用三元式返回 int（GLSL bool 不能隐式赋
- * int）；能力位值域限定在 int32 内（GLSL 无 64 位整数字面量）。 */
-static inline void ace_device_guards_prelude(int tier, int warp_size,
-                                             unsigned int caps, char* buf, size_t cap) {
+/* 设备编译期参数：内核 JIT 编译时由后端按目标设备填充。
+ * 所有字段均为通用设备属性（与 ace_device_props_t 同源），不出现厂商/后端名。 */
+typedef struct {
+    unsigned int arch_tier;             /* ACE_ARCH_TIER_* */
+    unsigned int caps;                  /* ACE_DEVICE_CAP_* 位掩码 */
+    unsigned int warp_size;             /* 有效 wave 宽度（0/1 = 无跨线程 shuffle） */
+    unsigned int compute_units;         /* 计算单元数（未知时 0，由 prelude 钳到 1） */
+    unsigned int max_threads;           /* 每工作组最大线程数 */
+    unsigned int max_threads_per_cu;    /* 每 CU 可驻留线程上限；0=未知 */
+    unsigned long long max_shared_memory;        /* 每工作组共享内存上限（字节） */
+    unsigned long long max_shared_memory_per_cu; /* 每 CU 共享内存总量（字节） */
+    unsigned long long max_shared_memory_optin;  /* 每工作组可扩展共享内存上限；0=同 max */
+} ace_kernel_device_env_t;
+
+static inline ace_kernel_device_env_t ace_kernel_device_env_default(void) {
+    ace_kernel_device_env_t e;
+    memset(&e, 0, sizeof(e));
+    e.arch_tier = ACE_ARCH_TIER_BASE;
+    e.caps = 0;
+    e.warp_size = 1;
+    e.compute_units = 1;
+    e.max_threads = 256;
+    e.max_threads_per_cu = 256;
+    e.max_shared_memory = 262144;
+    e.max_shared_memory_per_cu = 262144;
+    e.max_shared_memory_optin = 262144;
+    return e;
+}
+
+/* 生成完整的设备参数 + 守卫宏前奏（C/CUDA/HIP/OpenCL/GLSL 预处理公共子集：
+ * 仅 #ifndef/#define，单行整型常量表达式，无续行、无 64 位字面量后缀）。
+ *
+ * 五端统一由本函数生成，取代过去「HIP/CUDA/OpenCL 用 -D、Vulkan 手拼」的
+ * 两套路径，保证同名宏在所有后端逐位一致：
+ *  - 资源上限：ACE_DEVICE_MAX_SHARED_MEMORY / _PER_CU / _OPTIN、
+ *    ACE_DEVICE_MAX_THREADS / _PER_CU、ACE_DEVICE_COMPUTE_UNITS、
+ *    ACE_DEVICE_WARP_SIZE、ACE_DEVICE_WAVES_PER_CU
+ *  - 架构与能力守卫（OPT-C04/T04）：ACE_DEVICE_ARCH_TIER、ACE_ARCH_IS/
+ *    AT_LEAST、ACE_WAVE_SIZE、ACE_DEVICE_CAPS、ACE_HAS_*
+ *  - 可移植索引助手（OPT-M05）：k_swizzle_xor、k_lds_pad
+ * 所有宏带 #ifndef 保护：编译命令行显式 -D 时优先。未知/0 值按保守默认钳制，
+ * 不产生除零或零规模常量。 */
+static inline void ace_device_prelude(const ace_kernel_device_env_t* env,
+                                      char* buf, size_t cap) {
+    unsigned long long max_shared = env->max_shared_memory ? env->max_shared_memory
+                                                           : 262144ull;
+    unsigned long long per_cu = env->max_shared_memory_per_cu ? env->max_shared_memory_per_cu
+                                                               : max_shared;
+    unsigned long long optin = env->max_shared_memory_optin
+                                   ? (env->max_shared_memory_optin > max_shared
+                                          ? env->max_shared_memory_optin : max_shared)
+                                   : max_shared;
+    unsigned int max_threads = env->max_threads ? env->max_threads : 256u;
+    unsigned int warp = env->warp_size ? env->warp_size : 1u;
+    unsigned int tpc = env->max_threads_per_cu ? env->max_threads_per_cu : max_threads;
+    unsigned int cu = env->compute_units ? env->compute_units : 1u;
+    unsigned int tier = env->arch_tier ? env->arch_tier : ACE_ARCH_TIER_BASE;
+
     snprintf(buf, cap,
-        "/* ACE device guards (JIT-injected, device-independent; do not edit) */\n"
+        "/* ACE device environment (JIT-injected, device-independent; do not edit) */\n"
         "#ifndef ACE_ARCH_TIER_UNKNOWN\n"
         "#define ACE_ARCH_TIER_UNKNOWN 0\n"
         "#define ACE_ARCH_TIER_BASE 1\n"
@@ -206,14 +254,38 @@ static inline void ace_device_guards_prelude(int tier, int warp_size,
         "#define ACE_DEVICE_CAP_NATIVE_F16 32\n"
         "#define ACE_DEVICE_CAP_ALL 63\n"
         "#endif\n"
+        "#ifndef ACE_DEVICE_MAX_SHARED_MEMORY\n"
+        "#define ACE_DEVICE_MAX_SHARED_MEMORY %llu\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU\n"
+        "#define ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU %llu\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN\n"
+        "#define ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN %llu\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_MAX_THREADS\n"
+        "#define ACE_DEVICE_MAX_THREADS %u\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_MAX_THREADS_PER_CU\n"
+        "#define ACE_DEVICE_MAX_THREADS_PER_CU %u\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_COMPUTE_UNITS\n"
+        "#define ACE_DEVICE_COMPUTE_UNITS %u\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_WARP_SIZE\n"
+        "#define ACE_DEVICE_WARP_SIZE %u\n"
+        "#endif\n"
+        "#ifndef ACE_DEVICE_WAVES_PER_CU\n"
+        "#define ACE_DEVICE_WAVES_PER_CU ((ACE_DEVICE_MAX_THREADS_PER_CU) / (ACE_DEVICE_WARP_SIZE) > 0 ? ((ACE_DEVICE_MAX_THREADS_PER_CU) / (ACE_DEVICE_WARP_SIZE)) : 1)\n"
+        "#endif\n"
         "#ifndef ACE_DEVICE_ARCH_TIER\n"
-        "#define ACE_DEVICE_ARCH_TIER %d\n"
+        "#define ACE_DEVICE_ARCH_TIER %u\n"
         "#endif\n"
         "#ifndef ACE_DEVICE_CAPS\n"
         "#define ACE_DEVICE_CAPS %u\n"
         "#endif\n"
         "#ifndef ACE_WAVE_SIZE\n"
-        "#define ACE_WAVE_SIZE %d\n"
+        "#define ACE_WAVE_SIZE %u\n"
         "#endif\n"
         "#ifndef ACE_ARCH_IS\n"
         "#define ACE_ARCH_IS(x) ((ACE_DEVICE_ARCH_TIER == (x)) ? 1 : 0)\n"
@@ -232,16 +304,14 @@ static inline void ace_device_guards_prelude(int tier, int warp_size,
          *   k_swizzle_xor(i, s)         索引 s 位 XOR 折叠，打散 bank 访问
          *   k_lds_pad(row, stride, pad) 带 padding 的行偏移（stride+pad）
          * 两者均为可逆/线性变换，配合内核自身映射保持数据可还原。 */
-        /* 注意：本前奏四后端共用，不得引入单一语言特有类型名/转换
-         * （GLSL 无 unsigned 转换语法、无 void 构造）。索引语义上非负，
-         * 直接用 int 位运算即可，五端逐位一致。 */
         "#ifndef k_swizzle_xor\n"
         "#define k_swizzle_xor(i, s) ((i) ^ ((i) >> (s)))\n"
         "#endif\n"
         "#ifndef k_lds_pad\n"
         "#define k_lds_pad(row, stride, pad) ((row) * ((stride) + (pad)))\n"
         "#endif\n",
-        tier, caps, warp_size > 0 ? warp_size : 1);
+        max_shared, per_cu, optin, max_threads, tpc, cu, warp, tier,
+        env->caps, warp);
 }
 
 /* ============================================================================

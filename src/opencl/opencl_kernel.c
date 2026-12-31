@@ -48,16 +48,25 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
         char* translated = ocl_translate_code(d, kernel_def->name, kernel_def->src, dtype, dtype2);
         if (!translated) return ACE_ERROR_MEM;
 
-        /* 设备守卫前奏（OPT-C04 架构分层 + OPT-T04 能力位）：注入设备无关的
-         * ACE_ARCH_* / ACE_HAS_* 宏，内核源码按中立能力词汇特化 */
+        /* 设备参数与守卫前奏（统一由 ace_device_prelude 生成，五端同源） */
         {
-            char prelude[2048];
+            ace_kernel_device_env_t env;
+            memset(&env, 0, sizeof(env));
             unsigned caps = 0;
             if (d->dtype_table.exts.has_fp16) caps |= ACE_DEVICE_CAP_NATIVE_F16;
             if (d->dtype_table.exts.has_dot_product) caps |= ACE_DEVICE_CAP_DP4A;
-            ace_device_guards_prelude(ace_arch_tier_for(d->arch, 0, 0),
-                                      ocl_effective_warp_size(d), caps,
-                                      prelude, sizeof(prelude));
+            env.arch_tier = (unsigned)ace_arch_tier_for(d->arch, 0, 0);
+            env.caps = caps;
+            env.warp_size = (unsigned)ocl_effective_warp_size(d);
+            env.compute_units = (unsigned)(d->compute_units > 0 ? d->compute_units : 1);
+            env.max_threads = (unsigned)(d->max_threads > 0 ? d->max_threads : 256);
+            env.max_threads_per_cu = 0; /* OpenCL 无标准查询：前奏退回 max_threads */
+            env.max_shared_memory = (unsigned long long)(d->max_shared_memory
+                                                             ? d->max_shared_memory : 32768);
+            env.max_shared_memory_per_cu = env.max_shared_memory;
+            env.max_shared_memory_optin = env.max_shared_memory;
+            char prelude[4096];
+            ace_device_prelude(&env, prelude, sizeof(prelude));
             size_t plen = strlen(prelude), slen = strlen(translated);
             char* with_guards = (char*)malloc(plen + slen + 1);
             if (with_guards) {
@@ -85,17 +94,6 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
 
         char build_opts[512];
         ace_ocl_build_options(kernel_def, build_opts, sizeof(build_opts));
-        {
-            size_t used = strlen(build_opts);
-            snprintf(build_opts + used, sizeof(build_opts) - used,
-                     " -DACE_DEVICE_MAX_SHARED_MEMORY=%zu -DACE_DEVICE_MAX_SHARED_MEMORY_PER_CU=%zu"
-                     " -DACE_DEVICE_MAX_THREADS=%d -DACE_DEVICE_COMPUTE_UNITS=%d -DACE_DEVICE_WARP_SIZE=%d",
-                     d->max_shared_memory ? d->max_shared_memory : (size_t)32768,
-                     d->max_shared_memory ? d->max_shared_memory : (size_t)32768,
-                     d->max_threads > 0 ? d->max_threads : 256,
-                     d->compute_units > 0 ? d->compute_units : 1,
-                     ocl_effective_warp_size(d));
-        }
         const char* opts_ptr = build_opts[0] ? build_opts : NULL;
         err = clBuildProgram(prog, 1, &d->device, opts_ptr, NULL, NULL);
         if (err != CL_SUCCESS) {

@@ -481,11 +481,24 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 #ifndef ACE_DEVICE_MAX_THREADS
 #define ACE_DEVICE_MAX_THREADS 256
 #endif
+/* 每计算单元可驻留线程上限（CUDA/HIP: maxThreadsPerMultiProcessor；
+ * Vulkan: 由厂商属性扩展探测；OpenCL 未知时由后端按保守值注入）。
+ * 内核可据此推导每个 CU 的常驻 wave 数，做持久化 grid / 寄存器预算。 */
+#ifndef ACE_DEVICE_MAX_THREADS_PER_CU
+#define ACE_DEVICE_MAX_THREADS_PER_CU ACE_DEVICE_MAX_THREADS
+#endif
 #ifndef ACE_DEVICE_COMPUTE_UNITS
 #define ACE_DEVICE_COMPUTE_UNITS 1
 #endif
 #ifndef ACE_DEVICE_WARP_SIZE
 #define ACE_DEVICE_WARP_SIZE 1
+#endif
+/* 每 CU 同时驻留的 wave/子组数（= MAX_THREADS_PER_CU / WARP_SIZE，至少 1）。
+ * 单行三元式：GLSL 预处理与 C 预处理共同子集。 */
+#ifndef ACE_DEVICE_WAVES_PER_CU
+#define ACE_DEVICE_WAVES_PER_CU \
+    ((ACE_DEVICE_MAX_THREADS_PER_CU) / (ACE_DEVICE_WARP_SIZE) > 0 \
+        ? ((ACE_DEVICE_MAX_THREADS_PER_CU) / (ACE_DEVICE_WARP_SIZE)) : 1)
 #endif
 
 /* ---- 共享内存容量自适应策略（宿主与内核同源的单一公式） ----
@@ -505,6 +518,10 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 #endif
 #ifndef ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU
 #define ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU ACE_DEVICE_MAX_SHARED_MEMORY
+#endif
+/* 每工作组可 opt-in 扩展的共享内存上限（>= MAX_SHARED_MEMORY；设备无扩展能力时相等）。 */
+#ifndef ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN
+#define ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN ACE_DEVICE_MAX_SHARED_MEMORY
 #endif
 #define ACE_SHARED_POLICY_BUDGET(max_shared, per_cu, bpcu) \
     (((per_cu) > (max_shared)) \

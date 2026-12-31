@@ -1600,35 +1600,33 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
     /* 全局设备函数库的公共 helper（已在上方翻译为 GLSL） */
     const char* helpers_glsl = glsl_helpers ? glsl_helpers : "";
 
-    /* 设备能力编译宏：动态编译时注入实际设备资源上限，供内核按设备特化 */
-    char device_macros[2304];
-    snprintf(device_macros, sizeof(device_macros),
-             "#define ACE_DEVICE_MAX_SHARED_MEMORY %u\n"
-             "#define ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU %u\n"
-             "#define ACE_DEVICE_MAX_THREADS %u\n"
-             "#define ACE_DEVICE_COMPUTE_UNITS %u\n"
-             "#define ACE_DEVICE_WARP_SIZE %u\n",
-             (unsigned)dev->dev->props.limits.maxComputeSharedMemorySize,
-             (unsigned)dev->dev->props.limits.maxComputeSharedMemorySize,
-             (unsigned)dev->dev->props.limits.maxComputeWorkGroupSize[0],
-             (unsigned)(dev->dev->props.limits.maxComputeWorkGroupInvocations /
-                        (dev->dev->props.limits.maxComputeWorkGroupSize[0] ?
-                         dev->dev->props.limits.maxComputeWorkGroupSize[0] : 1)),
-             (unsigned)(dev->dev->subgroup_size ? dev->dev->subgroup_size : 0));
-    /* 架构守卫前奏（OPT-C04）：设备无关 ACE_ARCH_* 宏，按中立分层特化。
-     * Vulkan 不暴露微架构型号：CPU 类设备（llvmpipe 等）-> "cpu"，
-     * GPU 类设备按通用标识保守分层 */
+    /* 设备参数与守卫前奏（统一由 ace_device_prelude 生成，五端同源） */
+    char device_macros[4096];
     {
-        char guards[1600];
+        ace_kernel_device_env_t env;
+        memset(&env, 0, sizeof(env));
         const char* vk_arch =
             (dev->dev->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ? "cpu" : "vulkan";
-        /* 能力位（OPT-T04）：Vulkan 特性位 -> 中立能力词汇，映射规则与
-         * vulkan_device.c 的 props.capabilities 同源 */
         unsigned int vk_caps =
             dev->dtype_table.features.has_float16 ? ACE_DEVICE_CAP_NATIVE_F16 : 0;
-        ace_device_guards_prelude(ace_arch_tier_for(vk_arch, 0, 0),
-                                  dev->dev->subgroup_size, vk_caps, guards, sizeof(guards));
-        strncat(device_macros, guards, sizeof(device_macros) - strlen(device_macros) - 1);
+        const VkPhysicalDeviceLimits* lim = &dev->dev->props.limits;
+        unsigned int cu = (unsigned int)(dev->dev->shader_core_count > 0
+                                             ? dev->dev->shader_core_count
+                                             : (lim->maxComputeWorkGroupInvocations /
+                                                (lim->maxComputeWorkGroupSize[0]
+                                                     ? lim->maxComputeWorkGroupSize[0] : 1)));
+        if (cu < 1) cu = 1;
+        env.arch_tier = (unsigned)ace_arch_tier_for(vk_arch, 0, 0);
+        env.caps = vk_caps;
+        env.warp_size = (unsigned)dev->dev->subgroup_size;
+        env.compute_units = cu;
+        env.max_threads = (unsigned)(lim->maxComputeWorkGroupSize[0] ? lim->maxComputeWorkGroupSize[0] : 256);
+        env.max_threads_per_cu = (unsigned)(dev->dev->max_threads_per_cu > 0
+                                                ? dev->dev->max_threads_per_cu : 0);
+        env.max_shared_memory = (unsigned long long)lim->maxComputeSharedMemorySize;
+        env.max_shared_memory_per_cu = env.max_shared_memory;
+        env.max_shared_memory_optin = env.max_shared_memory;
+        ace_device_prelude(&env, device_macros, sizeof(device_macros));
     }
 
     const char* sg_reduce = (dtype == ACE_DTYPE_FLOAT32 || dtype == ACE_DTYPE_INT32)

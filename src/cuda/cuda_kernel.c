@@ -43,15 +43,40 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     char* cuda_src = cuda_translate_code(d, kernel_def->name, kernel_def->src, dtype, dtype2,
                                          (const ace_compile_config_t*)kernel_def->config);
     
-    /* 设备守卫前奏（OPT-C04 架构分层 + OPT-T04 能力位）：注入设备无关的
-     * ACE_ARCH_* / ACE_HAS_* 宏，内核源码按中立能力词汇特化，不见厂商指令名 */
+    /* 设备参数与守卫前奏（统一由 ace_device_prelude 生成，五端同源）：
+     * 注入资源上限、架构分层与能力位，内核按中立词汇做编译期特化 */
     {
-        char prelude[2048];
+        ace_kernel_device_env_t env;
+        memset(&env, 0, sizeof(env));
         int major = d->compute_major, minor = d->compute_minor;
-        ace_device_guards_prelude(ace_arch_tier_for(NULL, major, minor),
-                                  d->warp_size,
-                                  (unsigned)cuda_compute_caps(major, minor),
-                                  prelude, sizeof(prelude));
+        env.arch_tier = (unsigned)ace_arch_tier_for(NULL, major, minor);
+        env.caps = (unsigned)cuda_compute_caps(major, minor);
+        env.warp_size = (unsigned)(d->warp_size > 0 ? d->warp_size : 32);
+        env.compute_units = (unsigned)(d->sm_count > 0 ? d->sm_count : 1);
+        env.max_threads = (unsigned)(d->max_threads > 0 ? d->max_threads : 256);
+        int v = 0;
+        if (cuDeviceGetAttribute(&v, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR,
+                                 d->device) == CUDA_SUCCESS && v > 0)
+            env.max_threads_per_cu = (unsigned)v;
+        env.max_shared_memory = (unsigned long long)(d->max_shared_memory
+                                                         ? d->max_shared_memory : 32768);
+        int per_cu_shared = 0;
+        if (cuDeviceGetAttribute(&per_cu_shared,
+                                 CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR,
+                                 d->device) != CUDA_SUCCESS || per_cu_shared <= 0) {
+            per_cu_shared = (int)env.max_shared_memory;
+        }
+        env.max_shared_memory_per_cu = (unsigned long long)per_cu_shared;
+        int optin_shared = 0;
+        if (cuDeviceGetAttribute(&optin_shared,
+                                 CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN,
+                                 d->device) == CUDA_SUCCESS && optin_shared > 0) {
+            env.max_shared_memory_optin = (unsigned long long)optin_shared;
+        } else {
+            env.max_shared_memory_optin = env.max_shared_memory;
+        }
+        char prelude[4096];
+        ace_device_prelude(&env, prelude, sizeof(prelude));
         size_t plen = strlen(prelude), slen = strlen(cuda_src);
         char* with_guards = (char*)malloc(plen + slen + 1);
         if (with_guards) {
@@ -92,30 +117,6 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     opts[1] = "-default-device";
     opts[2] = "--std=c++11";
     opts[3] = include_opt;
-    /* 设备能力编译宏：动态编译时注入实际设备资源上限，供内核按设备特化 */
-    char dev_shared_opt[96], dev_shared_per_cu_opt[96], dev_threads_opt[96];
-    char dev_cu_opt[64], dev_warp_opt[64];
-    snprintf(dev_shared_opt, sizeof(dev_shared_opt), "-DACE_DEVICE_MAX_SHARED_MEMORY=%zu",
-             d->max_shared_memory ? d->max_shared_memory : (size_t)32768);
-    int per_cu_shared = 0;
-    if (cuDeviceGetAttribute(&per_cu_shared,
-                             CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR,
-                             d->device) != CUDA_SUCCESS || per_cu_shared <= 0) {
-        per_cu_shared = (int)(d->max_shared_memory ? d->max_shared_memory : 32768);
-    }
-    snprintf(dev_shared_per_cu_opt, sizeof(dev_shared_per_cu_opt),
-             "-DACE_DEVICE_MAX_SHARED_MEMORY_PER_CU=%zu", (size_t)per_cu_shared);
-    snprintf(dev_threads_opt, sizeof(dev_threads_opt), "-DACE_DEVICE_MAX_THREADS=%d",
-             d->max_threads > 0 ? d->max_threads : 256);
-    snprintf(dev_cu_opt, sizeof(dev_cu_opt), "-DACE_DEVICE_COMPUTE_UNITS=%d",
-             d->sm_count > 0 ? d->sm_count : 1);
-    snprintf(dev_warp_opt, sizeof(dev_warp_opt), "-DACE_DEVICE_WARP_SIZE=%d",
-             d->warp_size > 0 ? d->warp_size : 32);
-    opts[opt_count++] = dev_shared_opt;
-    opts[opt_count++] = dev_shared_per_cu_opt;
-    opts[opt_count++] = dev_threads_opt;
-    opts[opt_count++] = dev_cu_opt;
-    opts[opt_count++] = dev_warp_opt;
 
     /* 每核编译配置：fast-math / 循环展开 / tile 特化宏 / 寄存器上限 */
     char unroll_opt[128], tile_opt[128], rreg_opt[64];
