@@ -51,10 +51,6 @@
 #include <string.h>
 #include <stdint.h>
 
-#ifdef __unix__
-#include <unistd.h>
-#endif
-
 /* ============================================================================
  * Stream object
  * ============================================================================ */
@@ -490,51 +486,12 @@ static ace_error_t vk_enable_peer(void* dev, void* peer) {
     return ACE_OK;
 }
 
-/* Export a buffer's memory as an fd (VK_KHR_external_memory_fd) for
- * cross-process sharing. *handle = int fd cast to pointer; release the handle
- * with ace_buffer_release_mem_handle (closes the fd). */
-static ace_error_t vk_export_mem_handle(void* dev, void* buf_ptr, void** handle) {
-    vk_device_internal_t* d = (vk_device_internal_t*)dev;
-    vk_buffer_t* buf = (vk_buffer_t*)buf_ptr;
-    if (!d || !d->dev || !buf || !handle) return ACE_ERROR_DEVICE;
-    if (!d->dev->has_external_memory || !d->dev->pfn_mem_fd)
-        return ACE_ERROR_NOT_SUPPORTED;
-
-    int fd = -1;
-    VkMemoryGetFdInfoKHR gi = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
-        .memory = buf->memory,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
-    };
-    if (d->dev->pfn_mem_fd(d->dev->device, &gi, &fd) != VK_SUCCESS || fd < 0)
-        return ACE_ERROR_IO;
-    *handle = (void*)(intptr_t)fd;
-    return ACE_OK;
-}
-
-/* Import: full alias-buffer import needs the original allocation size and
- * layout, which a bare fd does not carry. Report NOT_SUPPORTED until the
- * buffer-memory-extension work lands; callers fall back to host staging. */
-static ace_error_t vk_import_mem_handle(void* dev, const void* handle,
-                                        void** ptr, size_t* size) {
-    (void)dev; (void)handle; (void)ptr; (void)size;
-    return ACE_ERROR_NOT_SUPPORTED;
-}
-
-static void vk_release_mem_handle(void* dev, void* handle) {
-    (void)dev;
-#ifdef __unix__
-    if (handle && (int)(intptr_t)handle >= 0) close((int)(intptr_t)handle);
-#else
-    (void)handle;
-#endif
-}
-
-/* Import is not supported yet, so no mapped pointer can exist to release. */
-static ace_error_t vk_release_mapped_ptr(void* dev, void* ptr) {
-    (void)dev; (void)ptr;
-    return ACE_ERROR_NOT_SUPPORTED;
-}
+/* Vulkan does not advertise ACE_RUNTIME_CAP_IPC_HANDLE: full cross-process
+ * import needs the original allocation size/layout metadata that a bare fd
+ * cannot carry. By the capability contract an unset bit guarantees
+ * ACE_ERROR_NOT_SUPPORTED for the whole IPC family, so none of the export /
+ * import / release entries are registered here even when
+ * VK_KHR_external_memory_fd is present. */
 
 /* ============================================================================
  * Managed memory
@@ -670,10 +627,6 @@ static const ace_mem_ext_ops_t g_vk_mem_ext_ops = {
     .copy_async           = vk_copy_async,
     .can_access_peer      = vk_can_access_peer,
     .enable_peer          = vk_enable_peer,
-    .export_mem_handle    = vk_export_mem_handle,
-    .import_mem_handle    = vk_import_mem_handle,
-    .release_mem_handle   = vk_release_mem_handle,
-    .release_mapped_ptr   = vk_release_mapped_ptr,
     .alloc_managed        = vk_alloc_managed,
     .prefetch             = vk_prefetch,
     .device_native_handle = vk_device_native_handle,
