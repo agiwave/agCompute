@@ -513,16 +513,23 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
  * 不同设备的每工作组共享内存上限不同，内核不应写死 ACE_SHARED 元素数。
  * ACE_SHARED_ELEMS(bytes_per_item, max_items) 是纯整型常量表达式，按当前
  * 设备能力派生 tile 元素数（恒 >= 1，不产生编译期超限失败）：
- *   budget = (per_cu > max_shared) ? min(max_shared, per_cu / blocks_per_cu)
+ *   raw    = (per_cu > max_shared) ? min(max_shared, per_cu / blocks_per_cu)
  *                                  : max_shared
- *   tile   = min(budget / bytes_per_item, max_items)   // max_items==0 表示不限
+ *   budget = raw > reserve ? raw - reserve : raw   // 为编译器/驱动保留开销
+ *   tile   = min(budget / bytes_per_item, max_items) // max_items==0 表示不限
  * bytes_per_item 是该 tile 内所有 ACE_SHARED 数组的每元素总字节数；
  * max_items 是算法自身上界（如寄存器/循环变量约束），不是设备上限。
+ * reserve 留出少量共享内存给静态数组对齐与后端隐式占用（如 NVIDIA OpenCL
+ * 的 ptxas 会额外计 16 字节），避免静态 ACE_SHARED 贴顶导致编译失败。
  * 该公式同时用于 CPU/宿主与五端 JIT 前缀，与 ace_shared_plan_1d 恒等。
  * 可在编译时通过 -DACE_SHARED_POLICY_BLOCKS_PER_CU=1 调整目标驻留块数
- * （必须 >= 1；值越小单块可用共享越多、驻留块越少）。 */
+ * （必须 >= 1；值越小单块可用共享越多、驻留块越少），
+ * 或通过 -DACE_SHARED_POLICY_RESERVE=N 调整预留字节数。 */
 #ifndef ACE_SHARED_POLICY_BLOCKS_PER_CU
 #define ACE_SHARED_POLICY_BLOCKS_PER_CU 2
+#endif
+#ifndef ACE_SHARED_POLICY_RESERVE
+#define ACE_SHARED_POLICY_RESERVE 256
 #endif
 #ifndef ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU
 #define ACE_DEVICE_MAX_SHARED_MEMORY_PER_CU ACE_DEVICE_MAX_SHARED_MEMORY
@@ -531,10 +538,14 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
 #ifndef ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN
 #define ACE_DEVICE_MAX_SHARED_MEMORY_OPTIN ACE_DEVICE_MAX_SHARED_MEMORY
 #endif
-#define ACE_SHARED_POLICY_BUDGET(max_shared, per_cu, bpcu) \
+#define ACE_SHARED_POLICY_BUDGET_RAW(max_shared, per_cu, bpcu) \
     (((per_cu) > (max_shared)) \
         ? (((max_shared) < ((per_cu) / (bpcu))) ? (max_shared) : ((per_cu) / (bpcu))) \
         : (max_shared))
+#define ACE_SHARED_POLICY_BUDGET(max_shared, per_cu, bpcu) \
+    ((ACE_SHARED_POLICY_BUDGET_RAW(max_shared, per_cu, bpcu) > (ACE_SHARED_POLICY_RESERVE)) \
+        ? (ACE_SHARED_POLICY_BUDGET_RAW(max_shared, per_cu, bpcu) - (ACE_SHARED_POLICY_RESERVE)) \
+        : (ACE_SHARED_POLICY_BUDGET_RAW(max_shared, per_cu, bpcu)))
 #define ACE_SHARED_POLICY_ELEMS(budget, bytes_per_item, max_items) \
     (((max_items) > 0 && ((budget) / (bytes_per_item)) > (max_items)) \
         ? (max_items) \
