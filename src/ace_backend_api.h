@@ -20,6 +20,30 @@ extern "C" {
 #endif
 
 /* ============================================================================
+ * OPT-C11: 跨进程持久化编译产物缓存（内部机制，非公共 API）
+ *
+ * 各后端用 (namespace, 内容哈希 key) 读写 JIT 产物（PTX / code object /
+ * 程序二进制 / SPIR-V）。核心层负责目录解析、完整性校验与 LRU 淘汰；
+ * 后端只用下面三个哈希更新 + get/put，调用方无感知、无调优开关。
+ * ============================================================================ */
+typedef struct {
+    unsigned long long h1;
+    unsigned long long h2;
+} ace_cache_hash_t;
+
+ACE_API void ace_cache_hash_init(ace_cache_hash_t* h);
+ACE_API void ace_cache_hash_update(ace_cache_hash_t* h, const void* data, size_t len);
+ACE_API void ace_cache_hash_update_str(ace_cache_hash_t* h, const char* s);
+ACE_API void ace_cache_hash_update_u64(ace_cache_hash_t* h, unsigned long long v);
+ACE_API void ace_cache_hash_bytes(const ace_cache_hash_t* h, unsigned char out[16]);
+/* 返回 1 命中（*out_data 由 malloc 分配，调用方 free），0 未命中/禁用 */
+ACE_API int ace_cache_get(const char* ns, const ace_cache_hash_t* key,
+                          void** out_data, size_t* out_size);
+/* 返回 1 写入成功，0 跳过/失败（不影响编译结果） */
+ACE_API int ace_cache_put(const char* ns, const ace_cache_hash_t* key,
+                          const void* data, size_t size);
+
+/* ============================================================================
  * 内核源码函数切分（支持单份源码内多个函数：辅助函数 + 入口函数）
  *
  * ACE_KERNEL 的源码可以写成：

@@ -131,10 +131,45 @@ static ace_error_t build_shader_module(vk_device_internal_t* d,
     uint32_t* spirv = NULL;
     size_t spirv_size = 0;
 #ifdef SHADERC_AVAILABLE
-    ace_error_t err = compile_spirv(glsl_src, &spirv, &spirv_size, kernel_def);
-    if (err != ACE_OK) {
-        free(glsl_src);
-        return ACE_ERROR_COMPILE;
+    /* OPT-C11：跨进程 SPIR-V 缓存。键含最终 GLSL（内含设备前奏/类型/工作组
+     * 大小）、编译配置宏、设备名/厂商/设备号/驱动版本与框架版本；命中直接
+     * 创建 Shader Module，省去 shaderc 编译。损坏/不兼容由重新编译兜底。 */
+    ace_cache_hash_t ckey;
+    ace_cache_hash_init(&ckey);
+    ace_cache_hash_update_str(&ckey, "vulkan.spv");
+    ace_cache_hash_update_str(&ckey, ACE_VERSION);
+    ace_cache_hash_update_str(&ckey, d->dev->props.deviceName);
+    ace_cache_hash_update_u64(&ckey, (unsigned long long)d->dev->props.vendorID);
+    ace_cache_hash_update_u64(&ckey, (unsigned long long)d->dev->props.deviceID);
+    ace_cache_hash_update_u64(&ckey, (unsigned long long)d->dev->props.driverVersion);
+    ace_cache_hash_update_u64(&ckey, (unsigned long long)d->dev->props.apiVersion);
+    if (kernel_def->config) {
+        const ace_compile_config_t* cc = (const ace_compile_config_t*)kernel_def->config;
+        ace_cache_hash_update_u64(&ckey, (unsigned long long)cc->fast_math);
+        ace_cache_hash_update_u64(&ckey, (unsigned long long)cc->unroll);
+        ace_cache_hash_update_u64(&ckey, (unsigned long long)cc->tile_size);
+    }
+    ace_cache_hash_update_str(&ckey, glsl_src);
+
+    void* cached_spv = NULL;
+    size_t cached_len = 0;
+    if (ace_cache_get("vulkan.spv", &ckey, &cached_spv, &cached_len) &&
+        cached_spv && cached_len >= 4 && (cached_len % 4) == 0) {
+        spirv = (uint32_t*)cached_spv;
+        spirv_size = cached_len;
+        if (spirv[0] != 0x07230203) {
+            free(spirv);
+            spirv = NULL;
+            spirv_size = 0;
+        }
+    }
+    if (!spirv) {
+        ace_error_t err = compile_spirv(glsl_src, &spirv, &spirv_size, kernel_def);
+        if (err != ACE_OK) {
+            free(glsl_src);
+            return ACE_ERROR_COMPILE;
+        }
+        ace_cache_put("vulkan.spv", &ckey, spirv, spirv_size);
     }
 
     /* 保存 SPIR-V 到文件用于调试 */

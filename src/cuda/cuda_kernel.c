@@ -92,13 +92,6 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
         printf("[CUDA] Generated code for %s:\n---\n%s\n---\n", kernel_def->name, cuda_src);
     }
 
-    nvrtcProgram prog;
-    nvrtcResult res = nvrtcCreateProgram(&prog, cuda_src, kernel_def->name, 0, NULL, NULL);
-    if (res != NVRTC_SUCCESS) {
-        free(cuda_src);
-        return ACE_ERROR_COMPILE;
-    }
-
     char arch_opt[64];
     snprintf(arch_opt, sizeof(arch_opt), "-arch=compute_%d%d", d->compute_major, d->compute_minor);
 
@@ -154,26 +147,62 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
         }
     }
 
-    res = nvrtcCompileProgram(prog, opt_count, opts);
-    if (res != NVRTC_SUCCESS) {
-        size_t log_size;
-        nvrtcGetProgramLogSize(prog, &log_size);
-        char* log = (char*)malloc(log_size);
-        nvrtcGetProgramLog(prog, log);
-        printf("[CUDA] Compile error for %s (%s):\n%s\n", kernel_def->name,
-               cuda_get_type_name(d, dtype), log);
-        free(log);
+    /* OPT-C11：跨进程编译产物缓存。键覆盖最终源码（含设备前奏/类型/配置
+     * 宏）、全部编译选项、设备架构名与驱动版本；命中直接加载 PTX，跳过
+     * NVRTC 编译。失败/损坏由 ace_cache_get 内部校验后自动回退重新编译。 */
+    ace_cache_hash_t ckey;
+    ace_cache_hash_init(&ckey);
+    ace_cache_hash_update_str(&ckey, "cuda.ptx");
+    ace_cache_hash_update_str(&ckey, ACE_VERSION);
+    ace_cache_hash_update_str(&ckey, d->name);
+    ace_cache_hash_update_u64(&ckey, (unsigned long long)(d->compute_major * 100 + d->compute_minor));
+    int drv = 0;
+    if (cuDriverGetVersion(&drv) == CUDA_SUCCESS)
+        ace_cache_hash_update_u64(&ckey, (unsigned long long)drv);
+    ace_cache_hash_update_str(&ckey, kernel_def->name);
+    ace_cache_hash_update_str(&ckey, cuda_src);
+    for (int oi = 0; oi < opt_count; oi++)
+        ace_cache_hash_update_str(&ckey, opts[oi]);
+
+    char* ptx = NULL;
+    size_t ptx_size = 0;
+    void* cached_ptx = NULL;
+    if (ace_cache_get("cuda_ptx", &ckey, &cached_ptx, &ptx_size) && cached_ptx) {
+        ptx = (char*)cached_ptx;
+        free(cuda_src);
+    } else {
+        nvrtcProgram prog;
+        nvrtcResult res = nvrtcCreateProgram(&prog, cuda_src, kernel_def->name, 0, NULL, NULL);
+        if (res != NVRTC_SUCCESS) {
+            free(cuda_src);
+            return ACE_ERROR_COMPILE;
+        }
+        res = nvrtcCompileProgram(prog, opt_count, opts);
+        if (res != NVRTC_SUCCESS) {
+            size_t log_size;
+            nvrtcGetProgramLogSize(prog, &log_size);
+            char* log = (char*)malloc(log_size);
+            nvrtcGetProgramLog(prog, log);
+            printf("[CUDA] Compile error for %s (%s):\n%s\n", kernel_def->name,
+                   cuda_get_type_name(d, dtype), log);
+            free(log);
+            nvrtcDestroyProgram(&prog);
+            free(cuda_src);
+            return ACE_ERROR_COMPILE;
+        }
+
+        nvrtcGetPTXSize(prog, &ptx_size);
+        ptx = (char*)malloc(ptx_size);
+        if (!ptx) {
+            nvrtcDestroyProgram(&prog);
+            free(cuda_src);
+            return ACE_ERROR_MEM;
+        }
+        nvrtcGetPTX(prog, ptx);
         nvrtcDestroyProgram(&prog);
         free(cuda_src);
-        return ACE_ERROR_COMPILE;
+        ace_cache_put("cuda_ptx", &ckey, ptx, ptx_size);
     }
-
-    size_t ptx_size;
-    nvrtcGetPTXSize(prog, &ptx_size);
-    char* ptx = (char*)malloc(ptx_size);
-    nvrtcGetPTX(prog, ptx);
-    nvrtcDestroyProgram(&prog);
-    free(cuda_src);
 
     cuda_kernel_t* k = (cuda_kernel_t*)calloc(1, sizeof(*k));
     if (!k) {

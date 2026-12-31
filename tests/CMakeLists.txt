@@ -50,6 +50,7 @@ set_source_files_properties(
     test_ab_harness.c
     test_cpu_isa_tiers.c
     test_device_calibration.c
+    test_compile_cache.c
     PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}"
 )
 
@@ -222,6 +223,17 @@ else()
 endif()
 add_test(NAME Device_Calibration_Test COMMAND test_device_calibration)
 set_tests_properties(Device_Calibration_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+
+# OPT-C11: persistent cross-process compiled-artifact cache (CUDA/HIP/OpenCL/
+# Vulkan): cold store, warm hit, corrupt fallback, ACE_CACHE=0, key isolation.
+add_executable(test_compile_cache test_compile_cache.c)
+if(WIN32)
+    target_link_libraries(test_compile_cache PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_compile_cache PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Compile_Cache_Test COMMAND test_compile_cache)
+set_tests_properties(Compile_Cache_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 180)
 
 # OPT-O03/M04/M05: portable perf primitives — device-derived persistent grid
 # suggestion (ace_device_suggest_grid), non-temporal load / prefetch

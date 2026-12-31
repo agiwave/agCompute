@@ -62,15 +62,6 @@ static ace_error_t compile_and_cache_kernel(hip_device_t* d, ace_kernel_def_t* k
         if (df) { fputs(hip_src, df); fclose(df); }
     }
 
-    hiprtcProgram prog;
-    hiprtcResult res = hiprtcCreateProgram(&prog, hip_src, kernel_def->name, 0, NULL, NULL);
-    if (res != HIPRTC_SUCCESS) {
-        printf("[HIP] hiprtcCreateProgram failed for %s: %s\n",
-               kernel_def->name, hiprtcGetErrorString(res));
-        free(hip_src);
-        return ACE_ERROR_COMPILE;
-    }
-
     char arch_opt[320];
     snprintf(arch_opt, sizeof(arch_opt), "--offload-arch=%s",
              d->gcn_arch[0] ? d->gcn_arch : "native");
@@ -107,48 +98,78 @@ static ace_error_t compile_and_cache_kernel(hip_device_t* d, ace_kernel_def_t* k
         }
     }
 
-    res = hiprtcCompileProgram(prog, opt_count, opts);
-    if (res != HIPRTC_SUCCESS) {
-        size_t log_size = 0;
-        hiprtcGetProgramLogSize(prog, &log_size);
-        if (log_size > 1) {
-            char* log = (char*)malloc(log_size);
-            if (log) {
-                hiprtcGetProgramLog(prog, log);
-                printf("[HIP] Compile error for %s (%s):\n%s\n", kernel_def->name,
-                       hip_get_type_name(d, dtype), log);
-                free(log);
-            }
-        }
-        hiprtcDestroyProgram(&prog);
-        free(hip_src);
-        return ACE_ERROR_COMPILE;
+    /* OPT-C11：跨进程编译产物缓存（键含最终源码、编译选项、gfx 架构、
+     * 驱动/运行时版本）；命中直接加载 code object，跳过 hipRTC 编译。 */
+    ace_cache_hash_t ckey;
+    ace_cache_hash_init(&ckey);
+    ace_cache_hash_update_str(&ckey, "hip.code");
+    ace_cache_hash_update_str(&ckey, ACE_VERSION);
+    ace_cache_hash_update_str(&ckey, d->gcn_arch);
+    {
+        int drv = 0;
+        if (hipDriverGetVersion(&drv) == hipSuccess)
+            ace_cache_hash_update_u64(&ckey, (unsigned long long)drv);
     }
+    ace_cache_hash_update_str(&ckey, kernel_def->name);
+    ace_cache_hash_update_str(&ckey, hip_src);
+    for (int oi = 0; oi < opt_count; oi++)
+        ace_cache_hash_update_str(&ckey, opts[oi]);
 
+    char* code = NULL;
     size_t code_size = 0;
-    res = hiprtcGetCodeSize(prog, &code_size);
-    if (res != HIPRTC_SUCCESS || code_size == 0) {
-        printf("[HIP] hiprtcGetCodeSize failed for %s: %s\n",
-               kernel_def->name, hiprtcGetErrorString(res));
+    void* cached_code = NULL;
+    if (ace_cache_get("hip_code", &ckey, &cached_code, &code_size) && cached_code) {
+        code = (char*)cached_code;
+        free(hip_src);
+    } else {
+        hiprtcProgram prog;
+        hiprtcResult res = hiprtcCreateProgram(&prog, hip_src, kernel_def->name, 0, NULL, NULL);
+        if (res != HIPRTC_SUCCESS) {
+            printf("[HIP] hiprtcCreateProgram failed for %s: %s\n",
+                   kernel_def->name, hiprtcGetErrorString(res));
+            free(hip_src);
+            return ACE_ERROR_COMPILE;
+        }
+        res = hiprtcCompileProgram(prog, opt_count, opts);
+        if (res != HIPRTC_SUCCESS) {
+            size_t log_size = 0;
+            hiprtcGetProgramLogSize(prog, &log_size);
+            if (log_size > 1) {
+                char* log = (char*)malloc(log_size);
+                if (log) {
+                    hiprtcGetProgramLog(prog, log);
+                    printf("[HIP] Compile error for %s (%s):\n%s\n", kernel_def->name,
+                           hip_get_type_name(d, dtype), log);
+                    free(log);
+                }
+            }
+            hiprtcDestroyProgram(&prog);
+            free(hip_src);
+            return ACE_ERROR_COMPILE;
+        }
+        res = hiprtcGetCodeSize(prog, &code_size);
+        if (res != HIPRTC_SUCCESS || code_size == 0) {
+            printf("[HIP] hiprtcGetCodeSize failed for %s: %s\n",
+                   kernel_def->name, hiprtcGetErrorString(res));
+            hiprtcDestroyProgram(&prog);
+            free(hip_src);
+            return ACE_ERROR_COMPILE;
+        }
+        code = (char*)malloc(code_size);
+        if (!code) {
+            hiprtcDestroyProgram(&prog);
+            free(hip_src);
+            return ACE_ERROR_MEM;
+        }
+        res = hiprtcGetCode(prog, code);
         hiprtcDestroyProgram(&prog);
         free(hip_src);
-        return ACE_ERROR_COMPILE;
-    }
-
-    char* code = (char*)malloc(code_size);
-    if (!code) {
-        hiprtcDestroyProgram(&prog);
-        free(hip_src);
-        return ACE_ERROR_MEM;
-    }
-    res = hiprtcGetCode(prog, code);
-    hiprtcDestroyProgram(&prog);
-    free(hip_src);
-    if (res != HIPRTC_SUCCESS) {
-        printf("[HIP] hiprtcGetCode failed for %s: %s\n",
-               kernel_def->name, hiprtcGetErrorString(res));
-        free(code);
-        return ACE_ERROR_COMPILE;
+        if (res != HIPRTC_SUCCESS) {
+            printf("[HIP] hiprtcGetCode failed for %s: %s\n", kernel_def->name, hiprtcGetErrorString(res));
+            free(code);
+            return ACE_ERROR_COMPILE;
+        }
+        ace_cache_put("hip_code", &ckey, code, code_size);
     }
 
     hip_kernel_t* k = (hip_kernel_t*)calloc(1, sizeof(*k));

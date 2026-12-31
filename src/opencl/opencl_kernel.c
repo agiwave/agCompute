@@ -82,41 +82,91 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
             printf("[OpenCL] Generated code for %s:\n---\n%s\n---\n", kernel_def->name, translated);
         }
 
-        cl_int err;
-        const char* srcs[1] = { translated };
-        size_t lens[1] = { strlen(translated) };
-
-        cl_program prog = clCreateProgramWithSource(d->context, 1, srcs, lens, &err);
-        if (err != CL_SUCCESS) {
-            free(translated);
-            return ACE_ERROR_COMPILE;
-        }
-
         char build_opts[512];
         ace_ocl_build_options(kernel_def, build_opts, sizeof(build_opts));
-        const char* opts_ptr = build_opts[0] ? build_opts : NULL;
-        err = clBuildProgram(prog, 1, &d->device, opts_ptr, NULL, NULL);
-        if (err != CL_SUCCESS) {
-            size_t log_size = 0;
-            clGetProgramBuildInfo(prog, d->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_size);
-            char* log = NULL;
-            if (log_size > 0) {
-                log = (char*)malloc(log_size);
+
+        /* OPT-C11：跨进程编译产物缓存（程序二进制）。键覆盖最终源码、构建
+         * 选项、设备/驱动版本与框架版本；命中并以二进制重建程序后直接
+         * 建核，省去 clBuildProgram。二进制损坏/不兼容时自动回退源码编译。 */
+        ace_cache_hash_t ckey;
+        ace_cache_hash_init(&ckey);
+        ace_cache_hash_update_str(&ckey, "opencl.bin");
+        ace_cache_hash_update_str(&ckey, ACE_VERSION);
+        ace_cache_hash_update_str(&ckey, d->name);
+        ace_cache_hash_update_str(&ckey, d->vendor);
+        {
+            char dv[256] = {0};
+            clGetDeviceInfo(d->device, CL_DRIVER_VERSION, sizeof(dv), dv, NULL);
+            ace_cache_hash_update_str(&ckey, dv);
+            char devver[128] = {0};
+            clGetDeviceInfo(d->device, CL_DEVICE_VERSION, sizeof(devver), devver, NULL);
+            ace_cache_hash_update_str(&ckey, devver);
+        }
+        ace_cache_hash_update_str(&ckey, kernel_def->name);
+        ace_cache_hash_update_str(&ckey, translated);
+        ace_cache_hash_update_str(&ckey, build_opts);
+
+        cl_int err = CL_SUCCESS;
+        cl_program prog = NULL;
+        void* cached_bin = NULL;
+        size_t cached_len = 0;
+        if (ace_cache_get("opencl.bin", &ckey, &cached_bin, &cached_len) &&
+            cached_bin && cached_len > 0) {
+            const unsigned char* bin = (const unsigned char*)cached_bin;
+            size_t blen = cached_len;
+            cl_int bstatus = CL_SUCCESS;
+            prog = clCreateProgramWithBinary(d->context, 1, &d->device, &blen, &bin,
+                                             &bstatus, &err);
+            if (!prog || err != CL_SUCCESS || bstatus != CL_SUCCESS ||
+                clBuildProgram(prog, 1, &d->device, NULL, NULL, NULL) != CL_SUCCESS) {
+                if (prog) clReleaseProgram(prog);
+                prog = NULL;
             }
-            if (log) {
-                clGetProgramBuildInfo(prog, d->device, CL_PROGRAM_BUILD_LOG, log_size, log, NULL);
+            free(cached_bin);
+        }
+        if (!prog) {
+            const char* srcs[1] = { translated };
+            size_t lens[1] = { strlen(translated) };
+            prog = clCreateProgramWithSource(d->context, 1, srcs, lens, &err);
+            if (err != CL_SUCCESS || !prog) {
+                free(translated);
+                return ACE_ERROR_COMPILE;
             }
-            printf("[OpenCL] Compile error for %s (%s):\n%s\n", kernel_def->name,
-                   ocl_get_type_name(d, dtype), log ? log : "(no log)");
-            free(log);
-            clReleaseProgram(prog);
-            free(translated);
-            return ACE_ERROR_COMPILE;
+            const char* opts_ptr = build_opts[0] ? build_opts : NULL;
+            err = clBuildProgram(prog, 1, &d->device, opts_ptr, NULL, NULL);
+            if (err != CL_SUCCESS) {
+                size_t log_size = 0;
+                clGetProgramBuildInfo(prog, d->device, CL_PROGRAM_BUILD_LOG, 0, NULL, &log_size);
+                char* log = NULL;
+                if (log_size > 0) {
+                    log = (char*)malloc(log_size);
+                }
+                if (log) {
+                    clGetProgramBuildInfo(prog, d->device, CL_PROGRAM_BUILD_LOG, log_size, log, NULL);
+                }
+                printf("[OpenCL] Compile error for %s (%s):\n%s\n", kernel_def->name,
+                       ocl_get_type_name(d, dtype), log ? log : "(no log)");
+                free(log);
+                clReleaseProgram(prog);
+                free(translated);
+                return ACE_ERROR_COMPILE;
+            }
+            /* 编译成功：取程序二进制写入跨进程缓存（失败不影响本次运行） */
+            size_t bsize = 0;
+            if (clGetProgramInfo(prog, CL_PROGRAM_BINARY_SIZES, sizeof(size_t), &bsize, NULL) == CL_SUCCESS &&
+                bsize > 0) {
+                unsigned char* bin = (unsigned char*)malloc(bsize);
+                if (bin) {
+                    unsigned char* bins[1] = { bin };
+                    if (clGetProgramInfo(prog, CL_PROGRAM_BINARIES, sizeof(bins), bins, NULL) == CL_SUCCESS)
+                        ace_cache_put("opencl.bin", &ckey, bin, bsize);
+                    free(bin);
+                }
+            }
         }
 
         cl_kernel krn = clCreateKernel(prog, kernel_def->name, &err);
         free(translated);
-
         if (err != CL_SUCCESS) {
             clReleaseProgram(prog);
             return ACE_ERROR_COMPILE;

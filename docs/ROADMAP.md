@@ -102,8 +102,10 @@ identifies device capabilities and tunes internally. Priority order by magnitude
    matrix → CPU vector/VNNI/AMX → scalar reference; init-time correctness probe for driver safety.
 6. **P1 — Pinned staging + async DMA (OPT-M14)**: internal pinned staging for blocking
    `buffer_read/write` (CUDA/OpenCL/Vulkan use pageable blocking copies today); overlap with compute.
-7. **P1 — Persistent compiled-artifact cache (OPT-C11)**: NVRTC/hipRTC/OpenCL binary/SPIR-V +
-   `VkPipelineCache` on disk keyed by source+config+device+driver; cold start 10–100× lower.
+7. **P1 — Persistent compiled-artifact cache (OPT-C11, landed 2026-12-31)**: NVRTC PTX/hipRTC
+   code object/OpenCL binary/Vulkan SPIR-V on disk keyed by final source+config+device+driver,
+   integrity checked with LRU trim; cold start ~10–40× lower (CUDA/HIP/OpenCL/Vulkan verified).
+   Remaining refinement: `VkPipelineCache` persistence.
 8. **P1 — CPU topology-aware scheduling (OPT-B19)** and **P2 — multi-device P2P/overlap
    (OPT-S01/S02/S07)**.
 
