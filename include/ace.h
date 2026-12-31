@@ -1190,23 +1190,23 @@ extern "C" {
 /* 单 ISA 版本的 CPU 单类型内核实现：ISASUF 为空（基线）或 _avx2（AVX2+FMA 特化）。
  * 两版共享同一份用户内核源码，仅编译目标与 k_fma 实现不同；运行期按
  * ace_cpu_isa_caps() 选择（ace::cpu::use_avx2_tier()），结果逐位一致。 */
-#define _ACE_CPU_KERNEL_DEF_ONE(name, code, ISASUF, MEMBERS) \
+#define _ACE_CPU_KERNEL_DEF_ONE(name, code, ISASUF, MEMBERS, ATTR) \
     template <typename ACE_T> \
     struct _AceKernel##ISASUF##_##name { \
         using ACE_T2 = ACE_T; \
         MEMBERS \
-        code \
+        ATTR code \
     }; \
     template <typename ACE_T> \
-    static void _ace_cpu_thread##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
+    ATTR static void _ace_cpu_thread##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
         _ACE_CPU_THREAD_BODY(_AceKernel##ISASUF##_##name, name, ACE_T) \
     } \
     template <typename ACE_T> \
-    static void _ace_cpu_range##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
+    ATTR static void _ace_cpu_range##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
         _ACE_CPU_RANGE_BODY(_AceKernel##ISASUF##_##name, name, ACE_T) \
     } \
     template <typename ACE_T> \
-    static ace_error_t _ace_cpu_dispatch##ISASUF##_##name(const ace_launch_config_t* cfg, void** args) { \
+    ATTR static ace_error_t _ace_cpu_dispatch##ISASUF##_##name(const ace_launch_config_t* cfg, void** args) { \
         _AceKernel##ISASUF##_##name<ACE_T> obj; \
         return ace_cpu_dispatch_range(cfg, &obj, args, \
             &_ace_cpu_thread##ISASUF##_##name<ACE_T>, \
@@ -1231,32 +1231,27 @@ extern "C" {
 
 /* CPU 侧单类型内核实现：基线版本恒生成；平台支持时追加 AVX2+FMA 特化版本。 */
 #if defined(ACE_CPU_HAVE_AVX2_TIER)
-/* AVX2+FMA 特化区间同时关闭浮点收缩（fp-contract=off）：保证用户源码中的
- * a*b+c 在基线与 AVX2 两个版本中生成相同的乘加序列、结果逐位一致（需要硬件
- * 单次舍入 FMA 时用户显式使用 k_fma，其在 AVX2 版本中仍生成 vfmadd）。 */
+/* AVX2+FMA 特化通过函数属性（而非行导向 pragma）实现：
+ * GCC/Clang 的 deferred/attribute pragma 是行导向的，在宏展开中会吞掉
+ * 同一逻辑行后续的声明/函数定义（宏展开没有换行 token），导致 ACE_KERNEL
+ * 生成的工厂函数丢失。函数属性精确附着在每个生成函数上，无此问题。
+ * GCC 额外通过 optimize("fp-contract=off") 保证 a*b+c 在基线与 AVX2 两个
+ * 版本中生成相同的乘加序列、结果逐位一致（需要硬件单次舍入 FMA 时用户
+ * 显式使用 k_fma，其在特化版本中仍生成 vfmadd）。 */
 #if defined(ACE_CPU_AVX2_TIER_GCC)
-#define _ACE_CPU_AVX2_PUSH_OPTIONS \
-    _Pragma("GCC push_options") \
-    _Pragma("GCC optimize(\"fp-contract=off\")") \
-    _Pragma("GCC target(\"avx2,fma\")")
-#define _ACE_CPU_AVX2_POP_OPTIONS  _Pragma("GCC pop_options")
+#define _ACE_CPU_AVX2_ATTR \
+    __attribute__((target("avx2,fma"), optimize("fp-contract=off")))
 #elif defined(ACE_CPU_AVX2_TIER_CLANG)
-/* Clang 没有 GCC 的 push_options/target pragma：用 attribute pragma 把
- * target("avx2,fma") 施加到区间内生成的全部函数/成员函数/函数模板，
- * 并用 fp contract(off) 保持与基线版本逐位一致（需硬件 FMA 时用户显式
- * 调 k_fma，其在特化版本里编译为 vfmadd）。 */
-#define _ACE_CPU_AVX2_PUSH_OPTIONS \
-    _Pragma("clang attribute push (__attribute__((target(\"avx2,fma\"))), apply_to = function)") \
-    _Pragma("clang fp contract(off)")
-#define _ACE_CPU_AVX2_POP_OPTIONS \
-    _Pragma("clang fp contract(on)") \
-    _Pragma("clang attribute pop")
+#define _ACE_CPU_AVX2_ATTR \
+    __attribute__((target("avx2,fma")))
+#else
+#define _ACE_CPU_AVX2_ATTR
 #endif
+#define _ACE_CPU_AVX2_PUSH_OPTIONS
+#define _ACE_CPU_AVX2_POP_OPTIONS
 #define _ACE_CPU_KERNEL_DEF(name, code) \
-    _ACE_CPU_KERNEL_DEF_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
-    _ACE_CPU_AVX2_PUSH_OPTIONS \
-    _ACE_CPU_KERNEL_DEF_ONE(name, code, _avx2, _ACE_CPU_KERNEL_MEMBERS_AVX2) \
-    _ACE_CPU_AVX2_POP_OPTIONS \
+    _ACE_CPU_KERNEL_DEF_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS, ) \
+    _ACE_CPU_KERNEL_DEF_ONE(name, code, _avx2, _ACE_CPU_KERNEL_MEMBERS_AVX2, _ACE_CPU_AVX2_ATTR) \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
         (void)sizes; \
@@ -1269,10 +1264,11 @@ extern "C" {
         return k_##name; \
     }
 #else
+#define _ACE_CPU_AVX2_ATTR
 #define _ACE_CPU_AVX2_PUSH_OPTIONS
 #define _ACE_CPU_AVX2_POP_OPTIONS
 #define _ACE_CPU_KERNEL_DEF(name, code) \
-    _ACE_CPU_KERNEL_DEF_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
+    _ACE_CPU_KERNEL_DEF_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS, ) \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
         (void)sizes; \
@@ -1286,22 +1282,22 @@ extern "C" {
 #endif
 
 /* CPU 侧双类型内核实现：单 ISA 版本生成辅助（ISASUF 为空或 _avx2） */
-#define _ACE_CPU_KERNEL_MIXED_ONE(name, code, ISASUF, MEMBERS) \
+#define _ACE_CPU_KERNEL_MIXED_ONE(name, code, ISASUF, MEMBERS, ATTR) \
     template <typename ACE_T, typename ACE_T2> \
     struct _AceKernel##ISASUF##_##name { \
         MEMBERS \
-        code \
+        ATTR code \
     }; \
     template <typename ACE_T, typename ACE_T2> \
-    static void _ace_cpu_thread##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
+    ATTR static void _ace_cpu_thread##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* info) { \
         _ACE_CPU_THREAD_BODY(_AceKernel##ISASUF##_##name, name, ACE_T, ACE_T2) \
     } \
     template <typename ACE_T, typename ACE_T2> \
-    static void _ace_cpu_range##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
+    ATTR static void _ace_cpu_range##ISASUF##_##name(void* ctx, void** args, const ace_cpu_thread_info_t* first, size_t count) { \
         _ACE_CPU_RANGE_BODY(_AceKernel##ISASUF##_##name, name, ACE_T, ACE_T2) \
     } \
     template <typename ACE_T, typename ACE_T2> \
-    static ace_error_t _ace_cpu_dispatch##ISASUF##_##name(const ace_launch_config_t* cfg, void** args) { \
+    ATTR static ace_error_t _ace_cpu_dispatch##ISASUF##_##name(const ace_launch_config_t* cfg, void** args) { \
         _AceKernel##ISASUF##_##name<ACE_T, ACE_T2> obj; \
         return ace_cpu_dispatch_range(cfg, &obj, args, \
             &_ace_cpu_thread##ISASUF##_##name<ACE_T, ACE_T2>, \
@@ -1310,10 +1306,8 @@ extern "C" {
 
 #if defined(ACE_CPU_HAVE_AVX2_TIER)
 #define _ACE_CPU_KERNEL_MIXED_DEF(name, code) \
-    _ACE_CPU_KERNEL_MIXED_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
-    _ACE_CPU_AVX2_PUSH_OPTIONS \
-    _ACE_CPU_KERNEL_MIXED_ONE(name, code, _avx2, _ACE_CPU_KERNEL_MEMBERS_AVX2) \
-    _ACE_CPU_AVX2_POP_OPTIONS \
+    _ACE_CPU_KERNEL_MIXED_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS, ) \
+    _ACE_CPU_KERNEL_MIXED_ONE(name, code, _avx2, _ACE_CPU_KERNEL_MEMBERS_AVX2, _ACE_CPU_AVX2_ATTR) \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
         (void)sizes; \
@@ -1329,7 +1323,7 @@ extern "C" {
     }
 #else
 #define _ACE_CPU_KERNEL_MIXED_DEF(name, code) \
-    _ACE_CPU_KERNEL_MIXED_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS) \
+    _ACE_CPU_KERNEL_MIXED_ONE(name, code, , _ACE_CPU_KERNEL_MEMBERS, ) \
     static ace_error_t _ace_cpu_launch_##name(ace_dtype_t dtype, const ace_launch_config_t* cfg, \
                                               void** args, size_t* sizes, int nargs) { \
         (void)sizes; \
