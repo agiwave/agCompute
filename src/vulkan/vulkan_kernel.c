@@ -637,7 +637,7 @@ static ace_error_t vk_kernel_launch_impl(void* dev, ace_kernel_def_t* kernel_def
     VkFence fence = d->fences[cmd_idx];
 
     /* 等待之前的 fence */
-    vkWaitForFences(d->dev->device, 1, &fence, VK_TRUE, UINT64_MAX);
+    vk_wait_fence_fast(d->dev->device, fence);
     vkResetFences(d->dev->device, 1, &fence);
 
     /* 重置命令缓冲 */
@@ -670,7 +670,7 @@ static ace_error_t vk_kernel_launch_impl(void* dev, ace_kernel_def_t* kernel_def
         return ACE_ERROR_LAUNCH;
     }
     /* 当前运行时默认同步，保证 buffer_read 和后续 launch 能看到结果。 */
-    if (vkWaitForFences(d->dev->device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+    if (!vk_wait_fence_fast(d->dev->device, fence)) {
         return ACE_ERROR_LAUNCH;
     }
 

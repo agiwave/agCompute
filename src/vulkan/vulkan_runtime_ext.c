@@ -146,7 +146,7 @@ static void vk_stream_destroy(void* stream) {
     vk_stream_flush(s);
     /* Wait for outstanding work before destroying pool/fence. */
     if (s->in_use) {
-        vkWaitForFences(s->dev->device, 1, &s->fence, VK_TRUE, UINT64_MAX);
+        vk_wait_fence_fast(s->dev->device, s->fence);
         s->in_use = 0;
     }
     vkDestroyFence(s->dev->device, s->fence, NULL);
@@ -161,17 +161,17 @@ ace_error_t vk_stream_sync(void* stream) {
     ace_error_t fe = vk_stream_flush(s);
     if (fe != ACE_OK) return fe;
     if (!s->in_use) return ACE_OK;
-    VkResult r = vkWaitForFences(s->dev->device, 1, &s->fence, VK_TRUE, UINT64_MAX);
+    int ok = vk_wait_fence_fast(s->dev->device, s->fence);
     s->in_use = 0;
-    return (r == VK_SUCCESS) ? ACE_OK : ACE_ERROR_LAUNCH;
+    return ok ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
 /* Wait for the stream's outstanding work (internal; used before re-record). */
 static ace_error_t vk_stream_idle(vk_stream_t* s) {
     if (!s || !s->in_use) return ACE_OK;
-    VkResult r = vkWaitForFences(s->dev->device, 1, &s->fence, VK_TRUE, UINT64_MAX);
+    int ok = vk_wait_fence_fast(s->dev->device, s->fence);
     s->in_use = 0;
-    return (r == VK_SUCCESS) ? ACE_OK : ACE_ERROR_LAUNCH;
+    return ok ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 
 /* Submit a freshly recorded command buffer on the stream. */
@@ -357,7 +357,7 @@ static void vk_event_destroy(void* event) {
     vk_event_box_t* box = (vk_event_box_t*)event;
     if (!box) return;
     /* 先等 GPU 完成再销毁，避免信号量/fence 仍被在飞的提交引用 */
-    vkWaitForFences(box->dev->device, 1, &box->fence, VK_TRUE, UINT64_MAX);
+    vk_wait_fence_fast(box->dev->device, box->fence);
     vkDestroyFence(box->dev->device, box->fence, NULL);
     vkDestroySemaphore(box->dev->device, box->sem, NULL);
     free(box);
@@ -397,7 +397,7 @@ static ace_error_t vk_event_record(void* stream, void* event) {
 static ace_error_t vk_event_sync(void* event) {
     vk_event_box_t* box = (vk_event_box_t*)event;
     if (!box) return ACE_ERROR_INVALID;
-    return (vkWaitForFences(box->dev->device, 1, &box->fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS)
+    return vk_wait_fence_fast(box->dev->device, box->fence)
                ? ACE_OK : ACE_ERROR_LAUNCH;
 }
 

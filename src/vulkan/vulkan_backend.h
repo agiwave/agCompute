@@ -250,6 +250,10 @@ ace_error_t vk_record_dispatch(vk_device_internal_t* d, VkCommandBuffer cmd,
 
 uint32_t vk_find_memory_type(vk_device_t* dev, uint32_t filter, VkMemoryPropertyFlags props);
 
+/* 同步等待：短时间轮询 + 超时退回阻塞等待（见 vulkan_wait.c）。
+ * 返回 1 表示 fence 已信号，0 表示等待失败。 */
+int vk_wait_fence_fast(VkDevice device, VkFence fence);
+
 #endif /* VULKAN_AVAILABLE */
 
 #endif /* VULKAN_BACKEND_H */
