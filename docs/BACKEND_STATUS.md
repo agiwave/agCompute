@@ -15,8 +15,10 @@
 
 `ace_buffer_offset` creates a non-owning view of `[byte_offset, byte_offset + size)` in a
 buffer (nested views accumulate offsets). Offsets are applied internally per backend:
-Vulkan uses `VkDescriptorBufferInfo.offset`, OpenCL uses `clCreateSubBuffer(REGION)`,
-CPU uses data-pointer arithmetic, CUDA/HIP advance the device base pointer in `kernel_launch_ex`.
+Vulkan uses `VkDescriptorBufferInfo.offset`, OpenCL uses `clCreateSubBuffer(REGION)` when
+the offset is aligned to `CL_DEVICE_MEM_BASE_ADDR_ALIGN` and falls back to a temporary
+staging buffer (copy-in / launch / copy-out) for arbitrary byte offsets, CPU uses
+data-pointer arithmetic, CUDA/HIP advance the device base pointer in `kernel_launch_ex`.
 `ace_buffer_read/write/copy/memset/copy_2d`, their async range variants, and both synchronous
 and async kernel launches honor views consistently: when the backend lacks an offset-capable
 async entry, the core drains the stream and takes the equivalent offset-aware path internally.
@@ -256,12 +258,14 @@ element count. The formula and macros live in `include/ace.h` (host + CPU) and a
 | Vulkan | `limits.maxComputeSharedMemorySize` | same as max per work group | GLSL source prefix (`vulkan_type_utils.c`) |
 
 Default `ACE_SHARED_POLICY_BLOCKS_PER_CU = 2` reserves capacity for two resident blocks per CU
-when the device reports a per-CU total larger than the per-block limit; kernels always clamp and
-never emit a JIT `#error`. `ace_shared_plan_1d` (`src/core/engine_shared.c`) returns the identical
+when the device reports a per-CU total larger than the per-block limit, and
+`ACE_SHARED_POLICY_RESERVE = 256` bytes are withheld from the raw budget for static array
+alignment and backend/driver implicit shared-memory overhead (NVIDIA OpenCL `ptxas` adds
+16 bytes to static `__local` usage). Kernels always clamp and never emit a JIT `#error`.
+`ace_shared_plan_1d` (`src/core/engine_shared.c`) returns the identical
 `tile_elems` on the host and rejects only the impossible `bytes_per_item > budget` case with
-`ACE_ERROR_NOT_SUPPORTED`. Verified on CPU/CUDA/OpenCL/Vulkan (2 devices) by
-`Portability_Test`: `shared_adaptive`, `shared_adaptive_cap`, `shared_adaptive_limits`;
-HIP paths are kept in sync statically and were not executable on the current host.
+`ACE_ERROR_NOT_SUPPORTED`. Verified on CPU/CUDA/OpenCL/Vulkan (4 devices)/HIP by
+`Portability_Test`: `shared_adaptive`, `shared_adaptive_cap`, `shared_adaptive_limits`.
 
 ## Adaptive Runtime Contract
 
@@ -289,8 +293,9 @@ conditions):
 | `ACE_RUNTIME_CAP_GRAPH_CAPTURE` | Yes | Yes | — | — | — | `graph_begin/end/cancel_capture`, `graph_instantiate`, `graph_launch` |
 
 Verified by `Runtime_Test` (`adaptive_view_async`, `adaptive_alloc_and_hints`,
-`runtime_caps_contract`) on CPU/CUDA/OpenCL/Vulkan (2 devices); HIP is kept in sync
-statically and was not executable on the current host.
+`runtime_caps_contract`) on CPU/CUDA/OpenCL/Vulkan (4 devices)/HIP. `ace_stream_query`
+is non-blocking on backends with a native query (HIP/CUDA/Vulkan) and may return
+`ACE_ERROR_NOT_READY` while asynchronous work such as `hipFreeAsync` is still pending.
 
 ## Test Status and Verification
 

@@ -111,8 +111,9 @@ OpenCL UHD 630, 32 KB on Vulkan UHD 630, 48 KB on Vulkan GTX 1050 Ti. Each GPU b
 from these exact properties; CPU uses its static 256 KB default. Kernel authors do not select a
 shared-memory size per device: `ACE_SHARED_ELEMS(bytes_per_item, max_items)` derives the tile
 element count from a single budget formula (default `ACE_SHARED_POLICY_BLOCKS_PER_CU = 2` for at
-least two resident work groups per CU), and `ace_shared_plan_1d` derives the identical value on
-the host. See `API.md` "Adaptive shared memory" for the formula and usage; `Portability_Test`
+least two resident work groups per CU, minus `ACE_SHARED_POLICY_RESERVE = 256` bytes for
+compiler/driver static shared-memory overhead), and `ace_shared_plan_1d` derives the identical
+value on the host. See `API.md` "Adaptive shared memory" for the formula and usage; `Portability_Test`
 verifies host/kernel identity and round-trip correctness on all devices above.
 
 ---

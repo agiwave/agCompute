@@ -202,8 +202,9 @@ are described in `ace_runtime.h`.
 byte_offset + size)` relative to `buf`'s data region (bounds violations return
 `ACE_ERROR_INVALID`; nested views accumulate offsets). A view behaves like an independent
 buffer on **all five backends** — the engine and backends apply the byte offset internally
-(descriptor offset on Vulkan, sub-buffer on OpenCL, base adjustment on CPU/CUDA/HIP), so
-callers do not need device-specific code. `ace_buffer_read` / `write` / `copy` / `memset` /
+(descriptor offset on Vulkan, sub-buffer on OpenCL when the offset meets
+`CL_DEVICE_MEM_BASE_ADDR_ALIGN` alignment else a temporary staging buffer, base adjustment
+on CPU/CUDA/HIP), so callers do not need device-specific code. `ace_buffer_read` / `write` / `copy` / `memset` /
 `copy_2d`, their async range variants (`copy_async`, `memset_async`, `copy_2d_async`), and
 synchronous `ace_kernel_invoke` / `ace_kernel_launch` all honor the view offset.
 `ace_buffer_free(view)` frees only the view wrapper, leaving the underlying buffer intact.
@@ -460,6 +461,11 @@ tile   = ACE_SHARED_POLICY_ELEMS(budget, bytes_per_item, max_items)
   work groups per compute unit when the device reports a per-CU total larger than the
   per-block limit; override with `-DACE_SHARED_POLICY_BLOCKS_PER_CU=1` to use the full
   per-block limit at the cost of lower occupancy.
+- `ACE_SHARED_POLICY_RESERVE` defaults to `256` bytes subtracted from the raw budget before
+  deriving `tile`, leaving headroom for static array alignment and backend/driver implicit
+  shared-memory overhead (e.g. NVIDIA OpenCL `ptxas` adds 16 bytes to static `__local`
+  usage). Override with `-DACE_SHARED_POLICY_RESERVE=N`; tiny devices with
+  `raw <= reserve` keep `budget = raw`.
 - `bytes_per_item` is the total shared bytes per tile element across all `ACE_SHARED` arrays in
   the kernel; `max_items` is an algorithm upper bound (`0` = unlimited), not a device limit.
 - The formula is a pure integer constant expression that **always clamps** and never emits a
