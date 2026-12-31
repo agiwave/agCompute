@@ -215,69 +215,101 @@ static ace_error_t cpu_dispatch_impl(const ace_launch_config_t* cfg, void* kerne
     if (g_blocked_mode) {
         if (g.bsize == 0 || g.bsize > (size_t)INT_MAX) return ACE_ERROR_INVALID;
         size_t shared_size = cfg->shared_mem ? cfg->shared_mem : (size_t)256 * 1024;
-        void* shared = calloc(1, shared_size);
-        if (!shared) return ACE_ERROR_MEM;
+        if (shared_size == 0) shared_size = 1;
         ace_error_t result = ACE_OK;
 
-        /* 一次创建 bsize 个线程的常驻 team，循环遍历所有 block，
-         * 避免为每个 block 重复 fork/join OpenMP team。
-         * 注意：不能把 team 缩到硬件核数再做软件 SIMT 分批——k_reduce_sum /
-         * k_prefix_scan 等块级归约要求全部 BSIZE 个逻辑线程同时参与障碍同步，
-         * 分批会破坏结果（语义一致性优先于 CPU 端调度开销优化）。
-         * 1D 路径按块线性索引直接推导索引，避免逐块除法/取模。 */
+        /* OPT-B19：块级内核在 CPU 上按块组并发执行。每个块仍拥有完整的
+         * BSIZE 逻辑线程与独立 BARRIER/ACE_SHARED 上下文（语义与 GPU 上
+         * 多个 block 并发一致），但一个 launch 只创建一次 OpenMP 团队：
+         *   groups = clamp(可用硬件线程数 / BSIZE, 1, min(nblocks, 16))
+         * 组内所有线程同步执行同一个 block（屏障只在组内等待），不同组
+         * 处理不同 block（按 block 序号 strided 分配）。过去单团队串行
+         * 遍历所有 block 会在 BSIZE 小于硬件并发时闲置核心；BSIZE 大于
+         * 硬件线程数时 groups=1，保持原有超订阅语义与结果正确性。 */
+        const int hw_threads = cpu_omp_max_threads_cached();
         int bsize_i = (int)g.bsize;
+        size_t groups_sz = 1;
+        if (hw_threads > bsize_i) {
+            groups_sz = (size_t)(hw_threads / bsize_i);
+            if (groups_sz > g.nblocks) groups_sz = g.nblocks;
+            if (groups_sz > 16) groups_sz = 16;
+            /* 共享内存按块组复制：总量超预算时减少并发组，不放大内存占用 */
+            size_t slice_bytes = (shared_size + 63u) & ~(size_t)63u;
+            const size_t max_total = (size_t)64 * 1024 * 1024;
+            if (slice_bytes > 0) {
+                while (groups_sz > 1 && groups_sz > max_total / slice_bytes)
+                    groups_sz--;
+            }
+            if (groups_sz < 1) groups_sz = 1;
+        }
+        int groups_i = (int)groups_sz;
+        int team_threads = bsize_i * groups_i;
+        /* 分组复制的共享内存：每组一个独立切片，保持 64 字节对齐 */
+        size_t slice_bytes = (shared_size + 63u) & ~(size_t)63u;
+        void* shared = calloc(groups_sz, slice_bytes);
+        if (!shared) return ACE_ERROR_MEM;
+        cpu_block_barrier_t barriers[16];
+        if (groups_i > 16) groups_i = 16;
+        for (int gi = 0; gi < groups_i; gi++) {
+            barriers[gi].arrived = 0;
+            barriers[gi].generation = 0;
+            barriers[gi].team_size = bsize_i;
+        }
         int team_ok = 1;
         ace_cpu_shared_reset_overflow();
-        cpu_block_barrier_t barrier;
-        barrier.arrived = 0;
-        barrier.generation = 0;
-        barrier.team_size = bsize_i;
-        #pragma omp parallel num_threads(bsize_i)
+        #pragma omp parallel num_threads(team_threads)
         {
             int tid = omp_get_thread_num();
-            if (omp_get_num_threads() != bsize_i) {
+            if (omp_get_num_threads() != team_threads) {
                 #pragma omp atomic write
                 team_ok = 0;
             } else {
-                g_tls_barrier = &barrier;
-                size_t lx = (size_t)tid % g.bx;
-                size_t rest = (size_t)tid / g.bx;
-                size_t ly = rest % g.by;
-                size_t lz = rest / g.by;
-                if (is_1d) {
-                    for (size_t b = 0; b < g.nblocks; b++) {
-                        size_t idx = b * g.bx + lx;
-                        ace_cpu_thread_info_t info;
-                        cpu_fill_thread_info_1d(&info, idx, b, lx, &g);
-                        info.shared_mem = shared;
-                        info.shared_mem_size = shared_size;
-                        thread_fn(kernel_ctx, args, &info);
-                        cpu_block_barrier_wait(&barrier);
-                    }
-                } else {
-                    for (size_t bz = 0; bz < g.gz; bz++) {
-                        for (size_t by = 0; by < g.gy; by++) {
-                            for (size_t bx = 0; bx < g.gx; bx++) {
-                                size_t x = bx * g.bx + lx;
-                                size_t y = by * g.by + ly;
-                                size_t z = bz * g.bz + lz;
-                                size_t idx = x + g.nx * (y + g.ny * z);
-                                ace_cpu_thread_info_t info;
-                                cpu_fill_thread_info(&info, idx, &g);
-                                info.shared_mem = shared;
-                                info.shared_mem_size = shared_size;
-                                thread_fn(kernel_ctx, args, &info);
-                                cpu_block_barrier_wait(&barrier);
-                            }
+                int group = tid / bsize_i;
+                int lane = tid % bsize_i;
+                if (group < groups_i) {
+                    cpu_block_barrier_t* mybar = &barriers[group];
+                    g_tls_barrier = mybar;
+                    void* my_shared = (unsigned char*)shared + (size_t)group * slice_bytes;
+                    size_t lx = (size_t)lane % g.bx;
+                    size_t rest = (size_t)lane / g.bx;
+                    size_t ly = rest % g.by;
+                    size_t lz = rest / g.by;
+                    if (is_1d) {
+                        for (size_t b = (size_t)group; b < g.nblocks; b += (size_t)groups_i) {
+                            size_t idx = b * g.bx + lx;
+                            ace_cpu_thread_info_t info;
+                            cpu_fill_thread_info_1d(&info, idx, b, lx, &g);
+                            info.shared_mem = my_shared;
+                            info.shared_mem_size = shared_size;
+                            thread_fn(kernel_ctx, args, &info);
+                            cpu_block_barrier_wait(mybar);
+                        }
+                    } else {
+                        for (size_t bi = (size_t)group; bi < g.nblocks; bi += (size_t)groups_i) {
+                            size_t bx = bi % g.gx;
+                            size_t t = bi / g.gx;
+                            size_t by = t % g.gy;
+                            size_t bz = t / g.gy;
+                            size_t x = bx * g.bx + lx;
+                            size_t y = by * g.by + ly;
+                            size_t z = bz * g.bz + lz;
+                            size_t idx = x + g.nx * (y + g.ny * z);
+                            ace_cpu_thread_info_t info;
+                            cpu_fill_thread_info(&info, idx, &g);
+                            info.shared_mem = my_shared;
+                            info.shared_mem_size = shared_size;
+                            thread_fn(kernel_ctx, args, &info);
+                            cpu_block_barrier_wait(mybar);
                         }
                     }
+                    g_tls_barrier = NULL;
                 }
-                g_tls_barrier = NULL;
             }
         }
         if (!team_ok) result = ACE_ERROR_LAUNCH;
         else if (ace_cpu_shared_overflow()) result = ACE_ERROR_MEM;
         free(shared);
+        (void)slice_bytes;
         return result;
     }
 #else

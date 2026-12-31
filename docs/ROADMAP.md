@@ -106,8 +106,10 @@ identifies device capabilities and tunes internally. Priority order by magnitude
    code object/OpenCL binary/Vulkan SPIR-V on disk keyed by final source+config+device+driver,
    integrity checked with LRU trim; cold start ~10–40× lower (CUDA/HIP/OpenCL/Vulkan verified).
    Remaining refinement: `VkPipelineCache` persistence.
-8. **P1 — CPU topology-aware scheduling (OPT-B19)** and **P2 — multi-device P2P/overlap
-   (OPT-S01/S02/S07)**.
+8. **P1 — CPU topology-aware scheduling (OPT-B19, partial 2026-12-31)**: physical-core
+   `compute_units`, concurrent block groups inside one OpenMP team with per-group barrier/shared
+   memory, large-input auto block=4; remaining P/E-core affinity and NUMA/SMT policy.
+   **P2 — multi-device P2P/overlap (OPT-S01/S02/S07)**.
 
 Validation: every item goes through `tests/lib/ace_ab.h` (restart-per-arm, median, bit-exact
 gate) and adds tests per `PERFORMANCE.md` §4.9. HIP/ROCm, CUDA sm_80+, Vulkan

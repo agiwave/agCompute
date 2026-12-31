@@ -143,6 +143,56 @@ static int test_auto_geometry(ace_device_t dev, void* user_data) {
     return ACE_TEST_PASS;
 }
 
+/* OPT-B19：CPU 块组并发（小 block 铺满非 2 幂核心数）在大量块下必须保持
+ * 每块独立的共享内存/屏障语义；高规模输入下 CPU 自动启动应选择 block=4，
+ * 其余设备维持各自自适应块大小。 */
+static int test_concurrent_block_groups(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+    size_t n = 8192;
+    if (p.type == ACE_DEVICE_CPU && p.compute_units > 0) {
+        size_t need = (size_t)p.compute_units * 256u;
+        if (n < need) n = need;
+    }
+    size_t max_blocks = (n + 3) / 4;
+    float* hout = (float*)calloc(max_blocks, sizeof(float));
+    ACE_TEST_CHECK(hout != NULL);
+    ace_buffer_t bout = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, max_blocks * sizeof(float), &bout) == ACE_OK);
+    int arg_n = (int)n;
+    void* args[] = { &arg_n, bout };
+    size_t sizes[] = { sizeof(int), 0 };
+
+    /* 自动几何在大量块场景下执行；CPU 应选 block=4 让多组并发铺满核心 */
+    memset(&g_probe, 0, sizeof(g_probe));
+    ace_kernel_profile_set(lg_on_profile, ACE_PROFILE_HOST, NULL);
+    ace_launch_config_t bigcfg = ACE_1D(n);
+    ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_lg_block_sum(), ACE_DTYPE_FLOAT32,
+                                     &bigcfg, args, sizes, 2) == ACE_OK);
+    ace_kernel_profile_set(NULL, 0, NULL);
+    ACE_TEST_CHECK(g_probe.valid && g_probe.block >= 1);
+    if (p.type == ACE_DEVICE_CPU && p.compute_units > 0) {
+        size_t expected = 4;
+        if (p.max_threads > 0 && expected > p.max_threads) expected = p.max_threads;
+        ACE_TEST_CHECK_MSG(g_probe.block == expected,
+                           "large-n CPU auto block=%zu, expected=%zu", g_probe.block, expected);
+    }
+    ACE_TEST_CHECK(g_probe.grid == (n + g_probe.block - 1) / g_probe.block);
+    ACE_TEST_CHECK(ace_buffer_read(bout, hout, g_probe.grid * sizeof(float)) == ACE_OK);
+    for (size_t b = 0; b < g_probe.grid; b++) {
+        float want = 0.0f;
+        size_t begin = b * g_probe.block;
+        size_t end = begin + g_probe.block;
+        if (end > n) end = n;
+        for (size_t k = begin; k < end; k++) want += (float)(k + 1);
+        ACE_TEST_NEAR(hout[b], want, 1e-1f);
+    }
+    ace_buffer_free(bout);
+    free(hout);
+    return ACE_TEST_PASS;
+}
+
 /* ACE_1D(n) 自动配置哨兵通过 ace_kernel_launch 路径生效：同一内核用
  * ACE_1D(n) 启动与 ace_kernel_invoke 自动推导得到相同 block/grid 与结果；
  * 显式 ACE_1D_BLOCK(n,b) 仍严格被尊重。 */
@@ -238,6 +288,7 @@ int main(void) {
     ace_test_case_t cases[] = {
         {"auto_launch_geometry", test_auto_geometry, NULL},
         {"launch_auto_config", test_launch_auto_config, NULL},
+        {"concurrent_block_groups", test_concurrent_block_groups, NULL},
     };
-    return ace_test_run_devices("Launch_Geometry_Test", cases, 2);
+    return ace_test_run_devices("Launch_Geometry_Test", cases, 3);
 }

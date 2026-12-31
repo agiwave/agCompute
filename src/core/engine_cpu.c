@@ -21,9 +21,10 @@ static ace_cpu_barrier_impl_t g_cpu_barrier_impl = NULL;
 static ACE_CORE_THREAD_LOCAL unsigned char* g_shared_base = NULL;
 static ACE_CORE_THREAD_LOCAL size_t g_shared_offset = 0;
 static ACE_CORE_THREAD_LOCAL size_t g_shared_capacity = 0;
-/* 溢出标记按共享缓冲基址识别：任一 OpenMP 线程溢出都须被调度线程观察到，
- * 同时避免并发宿主启动互相污染溢出状态。 */
-static volatile const void* g_shared_overflow_base = NULL;
+/* 溢出标记：任一 OpenMP 线程越界都须被调度线程观察到。使用进程级原子标志
+ * 而不是按缓冲基址比较——并发块调度下同一 launch 内各块组基址不同，主线程
+ * TLS 的基址只对应其所在块组，会漏报其它组的溢出。 */
+static volatile int g_shared_overflow_flag = 0;
 /* 越界时的哨兵区：避免旧有固定尺寸内核直接解引用 NULL 崩溃；
  * 调度器在 team 结束后据 ace_cpu_shared_overflow() 返回 ACE_ERROR_MEM。 */
 static unsigned char g_shared_overflow_scratch[4096];
@@ -35,14 +36,14 @@ void ace_cpu_shared_begin(void* base, size_t capacity) {
 }
 
 void ace_cpu_shared_reset_overflow(void) {
-    g_shared_overflow_base = NULL;
+    __atomic_store_n(&g_shared_overflow_flag, 0, __ATOMIC_RELEASE);
 }
 
 void* ace_cpu_shared_alloc(size_t bytes) {
     size_t aligned = (g_shared_offset + 15u) & ~(size_t)15u;
     if (!g_shared_base || aligned > g_shared_capacity ||
         bytes > g_shared_capacity - aligned) {
-        g_shared_overflow_base = g_shared_base;
+        __atomic_store_n(&g_shared_overflow_flag, 1, __ATOMIC_RELEASE);
         return (void*)g_shared_overflow_scratch;
     }
     void* p = (void*)(g_shared_base + aligned);
@@ -51,7 +52,7 @@ void* ace_cpu_shared_alloc(size_t bytes) {
 }
 
 int ace_cpu_shared_overflow(void) {
-    return g_shared_base != NULL && g_shared_overflow_base == g_shared_base;
+    return __atomic_load_n(&g_shared_overflow_flag, __ATOMIC_ACQUIRE) != 0;
 }
 
 void ace_cpu_set_dispatch(ace_cpu_dispatch_impl_t fn) {
