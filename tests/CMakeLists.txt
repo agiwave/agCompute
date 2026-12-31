@@ -49,6 +49,7 @@ set_source_files_properties(
     bench_backends.c
     test_ab_harness.c
     test_cpu_isa_tiers.c
+    test_device_calibration.c
     PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}"
 )
 
@@ -210,6 +211,17 @@ else()
 endif()
 add_test(NAME Arch_Guards_Test COMMAND test_arch_guards)
 set_tests_properties(Arch_Guards_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+
+# OPT-A09: internal device self-calibration consistency (subgroup self-probe
+# view matches kernel wave macros; shuffle reduce semantics; env override).
+add_executable(test_device_calibration test_device_calibration.c)
+if(WIN32)
+    target_link_libraries(test_device_calibration PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_device_calibration PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Device_Calibration_Test COMMAND test_device_calibration)
+set_tests_properties(Device_Calibration_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
 
 # OPT-O03/M04/M05: portable perf primitives — device-derived persistent grid
 # suggestion (ace_device_suggest_grid), non-temporal load / prefetch

@@ -68,7 +68,8 @@ typedef struct {
     int max_threads;
     size_t max_shared_memory;
     int clock_rate_khz;      /* 计算单元最高时钟（kHz）；0=未知 */
-    int subgroup_size;       /* 设备最大子组宽度；无子组能力时 1 */
+    int subgroup_size;       /* 校准得到的子组宽度；无子组能力/自检失败时 1 */
+    int subgroup_ok;         /* OPT-A09: 1=native subgroup 经自检可用（或显式强制） */
     ocl_mutex_t arg_mutex;   /* clSetKernelArg + 参数缓存保护（OpenCL 要求同一 kernel 串行设参） */
     ocl_kernel_cache_t kernel_cache;
     ocl_dtype_table_t dtype_table;  /* 设备级别的类型表 */

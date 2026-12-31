@@ -22,7 +22,117 @@ cl_platform_id g_opencl_platform;
 /* 与 opencl_type_utils.c 中的 use_subgroups 判定保持一致 */
 int ocl_use_subgroups(const ocl_device_t* dev) {
     if (!dev) return 0;
-    return dev->dtype_table.exts.has_subgroups && getenv("ACE_OCL_SUBGROUPS") != NULL;
+    return dev->subgroup_ok != 0;
+}
+
+/* OPT-A09：子组正确性自检微探针（设备无关的内部校准，无调用方开关）。
+ * 部分驱动（如 Intel UHD 630）声明 cl_khr_subgroups 但 builtin 结果错误或
+ * 编译崩溃，另一些设备声明了却需要显式开启；这里在首次获取设备时编译并
+ * 运行一个极小的内核——故意使用 native 子组路径实际依赖的那组内建
+ * （sub_group_get_size / get_sub_group_local_id / sub_group_shuffle /
+ * sub_group_ballot），与宿主按子组划分计算的标量结果逐元素比对：
+ *   - 通过：自动启用 native 子组，并以探测到的真实宽度更新 subgroup_size；
+ *   - 编译/运行失败或结果不符：保守回退到 workgroup 模拟（wave=1），语义
+ *     仍正确，不会让损坏的驱动影响数值。
+ * 环境变量仅作调试/回归覆盖：ACE_OCL_SUBGROUPS=0 强制关闭并跳过探针；
+ * 非 0 强制启用（跳过探针，保留旧行为）。 */
+static const char* OCL_SG_PROBE_SRC =
+    "#pragma OPENCL EXTENSION cl_khr_subgroups : enable\n"
+    "typedef unsigned long ace_u64;\n"
+    "__kernel void ace_sg_probe(__global int* out) {\n"
+    "  int lid = (int)get_local_id(0);\n"
+    "  int sgl = (int)get_sub_group_local_id();\n"
+    "  int s = (int)sub_group_get_size(max_size_t(1));\n"
+    "  int v = lid * 3 + 1;\n"
+    "  int sh = sub_group_shuffle(v, 0);\n"
+    "  ace_u64 mask = (ace_u64)sub_group_ballot(1);\n"
+    "  out[lid * 6 + 0] = s;\n"
+    "  out[lid * 6 + 1] = sgl;\n"
+    "  out[lid * 6 + 2] = sh;\n"
+    "  out[lid * 6 + 3] = (int)(mask & 0xffffffffull);\n"
+    "  out[lid * 6 + 4] = (int)(mask >> 32);\n"
+    "  out[lid * 6 + 5] = v;\n"
+    "}\n";
+
+static int ocl_calibrate_subgroups(ocl_device_t* d) {
+    d->subgroup_ok = 0;
+    const char* env = getenv("ACE_OCL_SUBGROUPS");
+    if (!d->dtype_table.exts.has_subgroups) return 0;
+    if (env) {
+        d->subgroup_ok = (env[0] != '0') ? 1 : 0;
+        return d->subgroup_ok;
+    }
+    if (!d->context || !d->queue) return 0;
+
+    size_t local = (size_t)(d->subgroup_size > 1 ? d->subgroup_size : 32);
+    if (d->max_threads > 0 && local > (size_t)d->max_threads) local = (size_t)d->max_threads;
+    if (local < 2) return 0;
+    size_t global = local * 2;
+    const size_t nints = global * 6;
+    const size_t nbytes = nints * sizeof(int);
+
+    cl_int err = CL_SUCCESS;
+    cl_program prog = clCreateProgramWithSource(d->context, 1, &OCL_SG_PROBE_SRC, NULL, &err);
+    if (err != CL_SUCCESS || !prog) return 0;
+
+    cl_int berr = clBuildProgram(prog, 1, &d->device, "", NULL, NULL);
+    if (berr != CL_SUCCESS) {
+        /* 某些实现要求显式 OpenCL 2.0 标准才开放子组内建 */
+        berr = clBuildProgram(prog, 1, &d->device, "-cl-std=CL2.0", NULL, NULL);
+    }
+    if (berr != CL_SUCCESS) { clReleaseProgram(prog); return 0; }
+
+    cl_kernel k = clCreateKernel(prog, "ace_sg_probe", &err);
+    if (err != CL_SUCCESS || !k) { clReleaseProgram(prog); return 0; }
+
+    cl_mem buf = clCreateBuffer(d->context, CL_MEM_READ_WRITE, nbytes, NULL, &err);
+    int ok = 0;
+    if (err == CL_SUCCESS && buf) {
+        err = clSetKernelArg(k, 0, sizeof(cl_mem), &buf);
+        if (err == CL_SUCCESS) {
+            err = clEnqueueNDRangeKernel(d->queue, k, 1, NULL, &global, &local, 0, NULL, NULL);
+        }
+        if (err == CL_SUCCESS) err = clFinish(d->queue);
+        int* out = (int*)malloc(nbytes);
+        if (err == CL_SUCCESS && out) {
+            err = clEnqueueReadBuffer(d->queue, buf, CL_TRUE, 0, nbytes, out, 0, NULL, NULL);
+        }
+        if (err == CL_SUCCESS && out) {
+            int S = out[0];
+            if (S >= 2 && (size_t)S <= local && (local % (size_t)S) == 0) {
+                ok = 1;
+                for (size_t g = 0; g < 2 && ok; g++) {
+                    for (size_t i = 0; i < local && ok; i++) {
+                        size_t idx = g * local + i;
+                        size_t chunk = (i / (size_t)S) * (size_t)S;
+                        int first = (int)(chunk * 3 + 1);
+                        unsigned int exp_lo, exp_hi;
+                        if (S >= 64) { exp_lo = 0xffffffffu; exp_hi = 0xffffffffu; }
+                        else if (S == 32) { exp_lo = 0xffffffffu; exp_hi = 0; }
+                        else { exp_lo = (1u << S) - 1u; exp_hi = 0; }
+                        /* 64 宽子组的高 32 位 ballot 允许实现只返回低 32 位 */
+                        int hi_ok = (S >= 64) ? 1
+                                              : ((unsigned int)out[idx * 6 + 4] == exp_hi);
+                        if (out[idx * 6 + 0] != S ||
+                            out[idx * 6 + 1] != (int)(i % (size_t)S) ||
+                            out[idx * 6 + 2] != first ||
+                            (unsigned int)out[idx * 6 + 3] != exp_lo ||
+                            !hi_ok ||
+                            out[idx * 6 + 5] != (int)(idx * 3 + 1)) {
+                            ok = 0;
+                        }
+                    }
+                }
+                if (ok) d->subgroup_size = S;
+            }
+        }
+        free(out);
+    }
+    if (buf) clReleaseMemObject(buf);
+    clReleaseKernel(k);
+    clReleaseProgram(prog);
+    d->subgroup_ok = ok;
+    return ok;
 }
 
 int ocl_effective_warp_size(const ocl_device_t* dev) {
@@ -202,6 +312,9 @@ ace_error_t ocl_device_get(int idx, void** dev) {
             if (best > 0) d->subgroup_size = (int)best;
         }
     }
+
+    /* OPT-A09：子组正确性自检（设备首次获取时一次；失败保守回退 wave=1） */
+    ocl_calibrate_subgroups(d);
 
     /* 初始化内核缓存与设参锁 */
     memset(&d->kernel_cache, 0, sizeof(d->kernel_cache));

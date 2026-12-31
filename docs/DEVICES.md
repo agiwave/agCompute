@@ -32,7 +32,7 @@ capability bits and device properties, not on model names.
 | CPU | x86-64 (SSE2 baseline; runtime AVX / AVX2 / AVX-512F / VNNI tiers) and ARM64 (NEON) | C++20 compiler; OpenMP (libomp) optional but required for block-level `ACE_SHARED`/`BARRIER`; ISA override `ACE_FORCE_CPU_ISA` | Software SIMT; runtime ISA dispatch (`OPT-T09`); kernels compile as C++ |
 | CUDA | NVIDIA GPUs, `sm_50`+ baseline path; `sm_53+` native FP16, `sm_61+` DP4A, `sm_80+` `cp.async` async copy, `sm_80+` `mma.sync` FP16 tile | NVRTC / CUDA 11.8, 12.9, 13.1 (verified); graph instantiate uses `cuGraphInstantiateWithFlags` on CUDA 11+ | Compute capability 6.0+ recommended; below `sm_80`, `ACE_ASYNC_COPY*` degrades to documented work-group scalar copy + barrier with identical results |
 | HIP | AMD GCN / CDNA / RDNA via hipRTC; wave64 (e.g. `gfx906`) and wave32 handled internally (`k_lane_id` 32-lane subgroup contract, auto `__launch_bounds__`) | ROCm 9.0 on `gfx906` (verified on M3 historically) | Build-gated on ROCm/HIP SDK; not testable on the current host |
-| OpenCL | OpenCL 1.2+ devices; FP16 via `cl_khr_fp16`; subgroups opt-in via `ACE_OCL_SUBGROUPS=1` (default `warp_size=1` tree fallback) | Intel OpenCL runtime and NVIDIA CUDA ICD (verified) | FP16/BF16 via extensions or emulation; `cl_khr_subgroups` built-ins are opt-in due to driver divergence |
+| OpenCL | OpenCL 1.2+ devices; FP16 via `cl_khr_fp16`; subgroups auto-calibrated by a compile-and-run correctness self-probe (falls back to `warp_size=1` tree path; `ACE_OCL_SUBGROUPS=0/1` is debug override only) | Intel OpenCL runtime and NVIDIA CUDA ICD (verified) | FP16/BF16 via extensions or emulation; `cl_khr_subgroups` is enabled only after the self-probe passes, due to driver divergence |
 | Vulkan | Vulkan 1.1+; optional `shaderFloat16`, `shaderInt8/16/64`, 8/16-bit storage, `shaderFloat64`, buffer float atomics; timeline/external-memory/BDA queried at runtime | LunarG Vulkan SDK 1.4.370.0 + shaderc (verified on Intel ANV, NVIDIA, RADV, llvmpipe) | Non-conformant Mesa Dozen D3D12 bridge ICDs filtered internally; graph capture returns `ACE_ERROR_NOT_SUPPORTED` |
 | Metal | Reserved | — | `ACE_DEVICE_METAL` reserved, device count is 0 |
 
@@ -50,7 +50,7 @@ threads), 32 GB RAM, Windows, Ninja + clang 17 (llvm-mingw 17.0.6), Release buil
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | CPU | Intel Core i5-8300H (reported as `CPU`) | `cpu`, x86-64, 8 logical threads | static templates, OpenMP libomp | 8 | 1 (no shuffle) | 256 | 256 KB | none |
 | 1 | CUDA | NVIDIA GeForce GTX 1050 Ti (4 GB) | `sm_61` (Pascal), 1620 MHz, 6 SM, L2 1 MB | NVRTC 12.9 / CUDA 12.9 | 6 | 32 | 1024 (2048/SM) | 48 KB | `DP4A` + `NATIVE_F16` (`0x22`) |
-| 2 | OpenCL | Intel(R) UHD Graphics 630 | `opencl`, 23 EU, 1000 MHz, L2 512 KB, integrated | Intel OpenCL runtime | 23 | 1 by default (subgroups reported, opt-in) | 256 | 64 KB | `NATIVE_F16` (`0x20`) |
+| 2 | OpenCL | Intel(R) UHD Graphics 630 | `opencl`, 23 EU, 1000 MHz, L2 512 KB, integrated | Intel OpenCL runtime | 23 | self-probe result (fallback 1 if built-ins fail) | 256 | 64 KB | `NATIVE_F16` (`0x20`) |
 | 3 | Vulkan | Intel(R) UHD Graphics 630 | `vulkan_1_1` (Gen9-class), integrated | SDK 1.4.370.0 + shaderc | 1 (reported) | 32 | 1024 | 32 KB | `NATIVE_F16` (`0x20`) |
 | 4 | Vulkan | NVIDIA GeForce GTX 1050 Ti | `vulkan_1_4`, `sm_61`-class hardware | SDK 1.4.370.0 + shaderc | 1 (reported) | 32 | 1536 | 48 KB | none reported |
 
@@ -138,7 +138,7 @@ recorded for traceability; re-run the commands on the current host for up-to-dat
 | Metal | Not implemented | `ace_device_count(ACE_DEVICE_METAL)` returns 0 |
 | CUDA `cp.async` (`sm_80+`) | Not executable on `sm_61` | `ACE_ASYNC_COPY*` falls back to documented work-group scalar copy + barrier; results identical |
 | CUDA graphs (`ace_graph_*`) | Supported (CUDA 12.9) | Small 32-node graph replay is slower than batched async submission (`PERFORMANCE.md` §2.8.1) |
-| OpenCL native subgroups | Opt-in (`ACE_OCL_SUBGROUPS=1`) | Default `warp_size=1` fallback; tree reductions used. Confirmed on the M1 UHD 630 (2026-12-30): enabling the env var makes `test_portability` segfault (exit 139), so opt-in remains required and the default fallback stays |
+| OpenCL native subgroups | Auto self-probe at first device acquisition (compile + run a tiny kernel, compare with scalar; `ACE_OCL_SUBGROUPS=0/1` overrides for debugging) | On probe failure or mismatched results falls back to `warp_size=1` tree reductions; width comes from the probed `get_sub_group_size()` |
 | Vulkan graph capture | Not supported | `ace_graph_*` returns `ACE_ERROR_NOT_SUPPORTED` |
 | Dynamic shared memory > 48 KB | Device-dependent (`sm_61` / Vulkan Intel report 48 KB / 32 KB) | CUDA/HIP opt-in path exists and is applied automatically when device allows |
 | Vulkan `compute_units` | Probed from vendor property extensions (`VK_AMD_shader_core_properties`, `VK_NV_shader_sm_builtins`); e.g. RADV VEGA20 = 60, NVIDIA RTX A3000 = 32 | When neither extension is exposed (e.g. Intel ANV, llvmpipe) falls back to the limits-derived lower bound `1`; treat `1` as unknown for sizing. `max_threads_per_cu` is also probed from the same extensions (AMD SIMD×wavefronts×wave, NVIDIA warps/SM × wave) |

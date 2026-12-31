@@ -367,9 +367,10 @@ char* ocl_translate_code(const ocl_device_t* dev, const char* name, const char* 
     const dtype_info_t* type = ocl_dtype_info(&dev->dtype_table, dtype);
     const dtype_info_t* type2 = ocl_dtype_info(&dev->dtype_table, dtype2);
 
-    /* 部分实现（如 Intel UHD 630 的 cl_khr_subgroups）声明支持扩展，但其
-     * sub_group_* 内建在 clBuildProgram 时触发驱动段错误。默认使用可移植的
-     * workgroup fallback（wave=1，语义正确），ACE_OCL_SUBGROUPS=1 可强制启用。
+    /* 子组能力由设备首次获取时的正确性自检探针决定（OPT-A09，见
+     * opencl_device.c 的 ocl_calibrate_subgroups）：探针编译并运行极小内核
+     * 与标量结果比对，通过才启用 native 子组，失败回退 workgroup 模拟
+     * （wave=1，语义正确）。ACE_OCL_SUBGROUPS 仅作调试覆盖（0 关/非 0 强开）。
      * 判定与 ocl_effective_warp_size / ACE_DEVICE_WARP_SIZE 共用同一 helper。 */
     int use_subgroups = ocl_use_subgroups(dev);
     const char* sg_macros = use_subgroups ? OCL_SUBGROUP_REDUCE_NATIVE
