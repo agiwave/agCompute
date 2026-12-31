@@ -215,16 +215,30 @@ static ace_error_t hip_launch_kernel_internal(hip_device_t* d, ace_kernel_def_t*
     if (!d || !kernel_def || !cfg) return ACE_ERROR_DEVICE;
     hipSetDevice(d->device_id);
 
-    /* 自动以实际启动线程数生成 __launch_bounds__：在 gfx906 上缺省上限 1024
-     * 会把 VGPR 压到 64 导致大量私有段溢出；调用方显式配置 max_threads 时优先，
-     * 不同线程数的编译产物按缓存键自然区分。 */
+    /* 自动生成 __launch_bounds__：在 gfx906 上缺省上限 1024 会把 VGPR 压到
+     * 64 导致大量私有段溢出；调用方显式配置 max_threads 时优先，不同线程数
+     * 的编译产物按缓存键自然区分。
+     * 另一方面，若只取实际 block 线程数，小工作组（如 64 线程）几乎不设寄存器
+     * 上限，编译器会把 VGPR 膨胀到 128 以上：gfx906 (wave64) 每个 SIMD 的
+     * 16384 VGPR 文件在 128 VGPR 时尚可驻留 2 个 wave，超过后只剩 1 个，
+     * 小网格内核因此直接掉一半占用率。这里按设备 wave 宽度把上限抬升到至少
+     * 2 wave/SIMD（8 wave/CU）的占用率目标，并受设备单块上限约束；设备未上报
+     * wave 宽度或大块启动时保持原行为，编译产物仍按缓存键区分。 */
     ace_kernel_def_t eff_def = *kernel_def;
     ace_compile_config_t auto_cfg;
     const ace_compile_config_t* given_cfg = (const ace_compile_config_t*)kernel_def->config;
     const int launch_threads = (int)(cfg->block[0] * cfg->block[1] * cfg->block[2]);
     if (launch_threads > 0 && (!given_cfg || given_cfg->max_threads <= 0)) {
         auto_cfg = given_cfg ? *given_cfg : ace_compile_default();
-        auto_cfg.max_threads = launch_threads;
+        int bound = launch_threads;
+        const unsigned wave = (unsigned)(d->props.warpSize > 0 ? d->props.warpSize : 0);
+        if (wave >= 32u) {
+            int floor_threads = (int)(wave * 8u);
+            if (d->max_threads > 0 && floor_threads > d->max_threads)
+                floor_threads = d->max_threads;
+            if (floor_threads > bound) bound = floor_threads;
+        }
+        auto_cfg.max_threads = bound;
         eff_def.config = &auto_cfg;
     }
 
