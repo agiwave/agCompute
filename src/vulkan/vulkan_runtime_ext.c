@@ -556,23 +556,38 @@ static ace_error_t vk_alloc_managed(void* dev, size_t size, void** ptr) {
     buf->dev = d->dev;
     buf->size = size;
 
-    /* Prefer HOST_VISIBLE|DEVICE_LOCAL (UVM-like); else HOST_VISIBLE|COHERENT. */
-    uint32_t idx = 0;
-    int found = 0;
-    VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    for (uint32_t i = 0; i < d->dev->mem_props.memoryTypeCount; i++) {
-        if ((d->dev->mem_props.memoryTypes[i].propertyFlags & want) == want) {
-            idx = i; found = 1; break;
+    /* 类型选择（与 vk_mem_alloc 同策略，内部自适应）：
+     * 1) 真实大容量堆上的 HOST_VISIBLE|DEVICE_LOCAL（UMA/ReBAR，优先带 CACHED）；
+     * 2) 否则退回系统内存中的 HOST_VISIBLE|COHERENT（优先 CACHED），避免落到
+     *    显卡暴露的小容量 BAR 映射窗口或 write-combined 内存。 */
+    const VkPhysicalDeviceMemoryProperties* mp = &d->dev->mem_props;
+    size_t max_local = 0;
+    for (uint32_t i = 0; i < mp->memoryTypeCount; i++) {
+        if (mp->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+            size_t hs = mp->memoryHeaps[mp->memoryTypes[i].heapIndex].size;
+            if (hs > max_local) max_local = hs;
         }
     }
-    if (!found) {
-        want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        for (uint32_t i = 0; i < d->dev->mem_props.memoryTypeCount; i++) {
-            if ((d->dev->mem_props.memoryTypes[i].propertyFlags & want) == want) {
-                idx = i; found = 1; break;
-            }
+    size_t direct_min = max_local / 2;
+    uint32_t idx = 0;
+    int found = 0;
+    static const VkMemoryPropertyFlags pref[] = {
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+            VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+    };
+    for (int p = 0; p < 5 && !found; p++) {
+        size_t min_heap = (p < 2) ? direct_min : 0;
+        for (uint32_t i = 0; i < mp->memoryTypeCount; i++) {
+            if ((mp->memoryTypes[i].propertyFlags & pref[p]) != pref[p]) continue;
+            size_t hs = mp->memoryHeaps[mp->memoryTypes[i].heapIndex].size;
+            if (hs < min_heap) continue;
+            idx = i; found = 1; break;
         }
     }
     if (!found) { free(buf); return ACE_ERROR_MEM; }

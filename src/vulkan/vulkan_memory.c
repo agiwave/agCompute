@@ -50,6 +50,35 @@ static int vk_find_memory_type_idx(vk_device_t* dev, uint32_t filter,
     return -1;
 }
 
+/* 同 vk_find_memory_type_idx，但要求该类型所在堆容量 >= min_heap（避免选到
+ * 小容量 BAR 映射窗口）；min_heap=0 时等价于原函数。 */
+static int vk_find_memory_type_idx_heap(vk_device_t* dev, uint32_t filter,
+                                        VkMemoryPropertyFlags props, size_t min_heap) {
+    for (uint32_t i = 0; i < dev->mem_props.memoryTypeCount; i++) {
+        if (!(filter & (1u << i))) continue;
+        if ((dev->mem_props.memoryTypes[i].propertyFlags & props) != props) continue;
+        size_t hs = dev->mem_props.memoryHeaps[
+            dev->mem_props.memoryTypes[i].heapIndex].size;
+        if (hs >= min_heap) return (int)i;
+    }
+    return -1;
+}
+
+/* 在满足属性的类型中选所在堆最大的一个（多 DEVICE_LOCAL 堆时优先大显存）。 */
+static int vk_find_memory_type_best_heap(vk_device_t* dev, uint32_t filter,
+                                         VkMemoryPropertyFlags props) {
+    int best = -1;
+    size_t best_sz = 0;
+    for (uint32_t i = 0; i < dev->mem_props.memoryTypeCount; i++) {
+        if (!(filter & (1u << i))) continue;
+        if ((dev->mem_props.memoryTypes[i].propertyFlags & props) != props) continue;
+        size_t hs = dev->mem_props.memoryHeaps[
+            dev->mem_props.memoryTypes[i].heapIndex].size;
+        if (best < 0 || hs > best_sz) { best = (int)i; best_sz = hs; }
+    }
+    return best;
+}
+
 /* ============================================================================
  * Staging / one-shot command helpers
  *
@@ -59,12 +88,33 @@ static int vk_find_memory_type_idx(vk_device_t* dev, uint32_t filter,
  * 直接映射路径，无额外拷贝。
  * ============================================================================ */
 
+/* 主机暂存内存的 flush/invalidate（仅非 HOST_COHERENT 内存需要）：
+ * CPU 写入暂存缓冲后、队列拷贝前 flush；队列拷贝完成后、CPU 读取前 invalidate。
+ * 用 offset=0 + VK_WHOLE_SIZE 覆盖整个分配，避免 nonCoherentAtomSize 对齐细节。 */
+static void vk_stage_flush(vk_device_t* d, VkDeviceMemory mem, int coherent) {
+    if (coherent || mem == VK_NULL_HANDLE) return;
+    VkMappedMemoryRange r = {
+        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+        .memory = mem, .offset = 0, .size = VK_WHOLE_SIZE
+    };
+    vkFlushMappedMemoryRanges(d->device, 1, &r);
+}
+static void vk_stage_invalidate(vk_device_t* d, VkDeviceMemory mem, int coherent) {
+    if (coherent || mem == VK_NULL_HANDLE) return;
+    VkMappedMemoryRange r = {
+        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+        .memory = mem, .offset = 0, .size = VK_WHOLE_SIZE
+    };
+    vkInvalidateMappedMemoryRanges(d->device, 1, &r);
+}
+
 static ace_error_t vk_create_host_staging(vk_device_t* d, size_t size,
                                           VkBuffer* out_buf, VkDeviceMemory* out_mem,
-                                          void** out_map) {
+                                          void** out_map, int* out_coherent) {
     *out_buf = VK_NULL_HANDLE;
     *out_mem = VK_NULL_HANDLE;
     *out_map = NULL;
+    if (out_coherent) *out_coherent = 1;
     if (size == 0) return ACE_OK;
 
     VkBufferCreateInfo bi = {
@@ -78,15 +128,22 @@ static ace_error_t vk_create_host_staging(vk_device_t* d, size_t size,
 
     VkMemoryRequirements reqs;
     vkGetBufferMemoryRequirements(d->device, *out_buf, &reqs);
+    /* 暂存内存选择（机制性，覆盖各驱动暴露的合法组合）：
+     *  - 首选 HOST_CACHED + HOST_COHERENT：CPU 读写都快且无需显式同步；
+     *  - 其次 HOST_CACHED（非一致，配合 flush/invalidate）：部分集成 GPU 只把
+     *    DEVICE_LOCAL|HOST_VISIBLE|HOST_CACHED 标为可缓存（不标 COHERENT），
+     *    若退回非缓存的 write-combined 暂存，CPU 读取回传数据会慢一个数量级
+     *    （实测 Intel ANV 0.18 GB/s vs 缓存 27 GB/s）；
+     *  - 再退 HOST_COHERENT、最后任意 HOST_VISIBLE。 */
     int idx = vk_find_memory_type_idx(d, reqs.memoryTypeBits,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
         VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (idx < 0)
         idx = vk_find_memory_type_idx(d, reqs.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (idx < 0)
         idx = vk_find_memory_type_idx(d, reqs.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (idx < 0)
         idx = vk_find_memory_type_idx(d, reqs.memoryTypeBits,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
@@ -114,6 +171,9 @@ static ace_error_t vk_create_host_staging(vk_device_t* d, size_t size,
         *out_map = NULL;
         return ACE_ERROR_MEM;
     }
+    if (out_coherent)
+        *out_coherent = (d->mem_props.memoryTypes[idx].propertyFlags &
+                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ? 1 : 0;
     return ACE_OK;
 }
 
@@ -129,11 +189,12 @@ static void vk_destroy_host_staging(vk_device_t* d, VkBuffer buf, VkDeviceMemory
 /* 获取暂存缓冲：优先复用设备级缓存（≤64MB），忙或过大时一次性分配。 */
 static ace_error_t vk_stage_acquire(vk_device_t* d, size_t size,
                                     VkBuffer* out_buf, VkDeviceMemory* out_mem,
-                                    void** out_map, int* out_pooled) {
+                                    void** out_map, int* out_pooled, int* out_coherent) {
     *out_buf = VK_NULL_HANDLE;
     *out_mem = VK_NULL_HANDLE;
     *out_map = NULL;
     *out_pooled = 0;
+    if (out_coherent) *out_coherent = 1;
     if (size == 0) return ACE_OK;
     if (size <= (size_t)64 * 1024 * 1024 && vk_atomic_try_lock(&d->stage_busy)) {
         if (d->stage_cap < size) {
@@ -147,21 +208,24 @@ static ace_error_t vk_stage_acquire(vk_device_t* d, size_t size,
             d->stage_mem = VK_NULL_HANDLE;
             d->stage_map = NULL;
             d->stage_cap = 0;
+            int coh = 1;
             ace_error_t err = vk_create_host_staging(d, size, &d->stage_buf,
-                                                     &d->stage_mem, &d->stage_map);
+                                                     &d->stage_mem, &d->stage_map, &coh);
             if (err != ACE_OK) {
                 vk_atomic_unlock(&d->stage_busy);
                 return err;
             }
             d->stage_cap = size;
+            d->stage_coherent = coh;
         }
         *out_buf = d->stage_buf;
         *out_mem = d->stage_mem;
         *out_map = d->stage_map;
         *out_pooled = 1;
+        if (out_coherent) *out_coherent = d->stage_coherent;
         return ACE_OK;
     }
-    return vk_create_host_staging(d, size, out_buf, out_mem, out_map);
+    return vk_create_host_staging(d, size, out_buf, out_mem, out_map, out_coherent);
 }
 
 static void vk_stage_release(vk_device_t* d, VkBuffer buf, VkDeviceMemory mem,
@@ -314,10 +378,11 @@ static ace_error_t vk_host_to_device(vk_device_t* d, vk_buffer_t* buf, size_t of
     VkBuffer sb;
     VkDeviceMemory sm;
     void* map;
-    int pooled = 0;
-    ace_error_t err = vk_stage_acquire(d, size, &sb, &sm, &map, &pooled);
+    int pooled = 0, coherent = 1;
+    ace_error_t err = vk_stage_acquire(d, size, &sb, &sm, &map, &pooled, &coherent);
     if (err != ACE_OK) return err;
     memcpy(map, src, size);
+    vk_stage_flush(d, sm, coherent);
     VkBufferCopy region = { .srcOffset = 0, .dstOffset = (VkDeviceSize)offset,
                             .size = (VkDeviceSize)size };
     err = vk_copy_regions_sync(d, sb, buf->buffer, &region, 1);
@@ -339,26 +404,32 @@ static ace_error_t vk_device_to_host(vk_device_t* d, vk_buffer_t* buf, size_t of
         VkBuffer sb;
         VkDeviceMemory sm;
         void* map;
-        int pooled = 0;
-        ace_error_t err = vk_stage_acquire(d, size, &sb, &sm, &map, &pooled);
+        int pooled = 0, coherent = 1;
+        ace_error_t err = vk_stage_acquire(d, size, &sb, &sm, &map, &pooled, &coherent);
         if (err != ACE_OK) return err;
         VkBufferCopy region = { .srcOffset = (VkDeviceSize)offset, .dstOffset = 0,
                                 .size = (VkDeviceSize)size };
         err = vk_copy_regions_sync(d, buf->buffer, sb, &region, 1);
-        if (err == ACE_OK) memcpy(dst, map, size);
+        if (err == ACE_OK) {
+            vk_stage_invalidate(d, sm, coherent);
+            memcpy(dst, map, size);
+        }
         vk_stage_release(d, sb, sm, map, pooled);
         return err;
     }
     VkBuffer sb;
     VkDeviceMemory sm;
     void* map;
-    int pooled = 0;
-    ace_error_t err = vk_stage_acquire(d, size, &sb, &sm, &map, &pooled);
+    int pooled = 0, coherent = 1;
+    ace_error_t err = vk_stage_acquire(d, size, &sb, &sm, &map, &pooled, &coherent);
     if (err != ACE_OK) return err;
     VkBufferCopy region = { .srcOffset = (VkDeviceSize)offset, .dstOffset = 0,
                             .size = (VkDeviceSize)size };
     err = vk_copy_regions_sync(d, buf->buffer, sb, &region, 1);
-    if (err == ACE_OK) memcpy(dst, map, size);
+    if (err == ACE_OK) {
+        vk_stage_invalidate(d, sm, coherent);
+        memcpy(dst, map, size);
+    }
     vk_stage_release(d, sb, sm, map, pooled);
     return err;
 }
@@ -393,19 +464,37 @@ ace_error_t vk_mem_alloc(void* dev, size_t size, void** ptr) {
     vkGetBufferMemoryRequirements(d->dev->device, buf->buffer, &reqs);
 
     /* 内存类型选择（内部自动决策，调用者无感）：
-     * 1) DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT：既可映射又在显存（集成 GPU 常见）；
-     * 2) DEVICE_LOCAL：离散 GPU 的显存，主机传输走暂存拷贝；
-     * 3) HOST_VISIBLE|HOST_COHERENT / HOST_VISIBLE：兜底。 */
+     * 1) 可映射且属于真实显存堆的 DEVICE_LOCAL|HOST_VISIBLE(±CACHED|COHERENT)：
+     *    集成 GPU（UMA）全部显存都可映射，直连 CPU 读写免拷贝（延迟最低）；
+     * 2) 其余情况一律选容量最大的纯 DEVICE_LOCAL 堆：离散 GPU 的显存，
+     *    主机传输走暂存拷贝（OPT-M13）。仅当可映射的 device-local 堆容量
+     *    达到最大本地堆的一半时才走 1)，避免把常规缓冲分配到显卡暴露的
+     *    小容量 BAR 映射窗口（例如 256MB）导致大缓冲分配失败或落错堆；
+     * 3) HOST_VISIBLE 兜底（无 DEVICE_LOCAL 类型时）。 */
+    size_t max_local = 0;
+    for (uint32_t i = 0; i < d->dev->mem_props.memoryTypeCount; i++) {
+        if (d->dev->mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+            size_t hs = d->dev->mem_props.memoryHeaps[
+                d->dev->mem_props.memoryTypes[i].heapIndex].size;
+            if (hs > max_local) max_local = hs;
+        }
+    }
+    size_t direct_min_heap = max_local / 2;
     int host_visible = 1;
-    int idx = vk_find_memory_type_idx(d->dev, reqs.memoryTypeBits,
+    int idx = vk_find_memory_type_idx_heap(d->dev, reqs.memoryTypeBits,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+        direct_min_heap);
     if (idx < 0)
-        idx = vk_find_memory_type_idx(d->dev, reqs.memoryTypeBits,
+        idx = vk_find_memory_type_idx_heap(d->dev, reqs.memoryTypeBits,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, direct_min_heap);
+    if (idx < 0)
+        idx = vk_find_memory_type_idx_heap(d->dev, reqs.memoryTypeBits,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_CACHED_BIT, direct_min_heap);
     if (idx < 0) {
-        idx = vk_find_memory_type_idx(d->dev, reqs.memoryTypeBits,
+        idx = vk_find_memory_type_best_heap(d->dev, reqs.memoryTypeBits,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         if (idx >= 0) host_visible = 0;
     }
@@ -508,10 +597,11 @@ ace_error_t vk_mem_memset(void* dev, void* dst, size_t offset, int value, size_t
     VkBuffer sb;
     VkDeviceMemory sm;
     void* map;
-    int pooled = 0;
-    ace_error_t err = vk_stage_acquire(buf->dev, size, &sb, &sm, &map, &pooled);
+    int pooled = 0, coherent = 1;
+    ace_error_t err = vk_stage_acquire(buf->dev, size, &sb, &sm, &map, &pooled, &coherent);
     if (err != ACE_OK) return err;
     memset(map, value, size);
+    vk_stage_flush(buf->dev, sm, coherent);
     VkBufferCopy region = { .srcOffset = 0, .dstOffset = (VkDeviceSize)offset,
                             .size = (VkDeviceSize)size };
     err = vk_copy_regions_sync(buf->dev, sb, buf->buffer, &region, 1);

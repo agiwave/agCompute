@@ -60,6 +60,7 @@ typedef struct {
     VkDeviceMemory stage_mem;
     void* stage_map;
     size_t stage_cap;
+    int stage_coherent;                   /* 1 = 暂存内存 HOST_COHERENT（无需 flush/invalidate） */
     volatile int stage_busy;
     /* Reusable one-shot command buffer for synchronous staging copies. */
     VkCommandPool mem_cmd_pool;
