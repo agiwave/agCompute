@@ -256,6 +256,37 @@ else()
     target_link_libraries(test_launch_geometry PRIVATE ace_test ace_core m)
 endif()
 add_test(NAME Launch_Geometry_Test COMMAND test_launch_geometry)
+
+# OPT-O12 / OPT-A04：内部自动调优与校准工具测试
+set_source_files_properties(test_autotune.c bench_autotune.c PROPERTIES LANGUAGE CXX)
+add_executable(test_autotune test_autotune.c)
+if(WIN32)
+    target_link_libraries(test_autotune PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_autotune PRIVATE ace_test ace_core m)
+endif()
+target_include_directories(test_autotune PRIVATE
+    ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/core)
+add_test(NAME Autotune_Unit_Test COMMAND test_autotune unit)
+set_tests_properties(Autotune_Unit_Test PROPERTIES
+    ENVIRONMENT "ACE_AUTOTUNE=0;ACE_AUTOTUNE_PERSIST=0")
+add_test(NAME Autotune_Online_Test COMMAND test_autotune online)
+set_tests_properties(Autotune_Online_Test PROPERTIES
+    ENVIRONMENT "ACE_AUTOTUNE=1;ACE_AUTOTUNE_HOT=4;ACE_AUTOTUNE_PERSIST=0;ACE_AUTOTUNE_REPEATS=4")
+add_test(NAME Autotune_Bench_Test COMMAND bench_autotune cpu)
+add_test(NAME Calibration_Tool_Test
+    COMMAND $<TARGET_FILE:ace_tune_configs> --device cpu:0 --kernel at_block_sum
+            --shapes 4096,16384 --repeats 4
+            --out ${CMAKE_BINARY_DIR}/test_calibration_cpu.tbl)
+
+add_executable(bench_autotune bench_autotune.c)
+if(WIN32)
+    target_link_libraries(bench_autotune PRIVATE ace_core)
+else()
+    target_link_libraries(bench_autotune PRIVATE ace_core m)
+endif()
+target_include_directories(bench_autotune PRIVATE
+    ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/core)
 set_tests_properties(Launch_Geometry_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
 
 # OPT-M08: portable async global->shared copy primitive group (five backends).
