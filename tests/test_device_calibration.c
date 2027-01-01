@@ -9,12 +9,21 @@
  *  2. 原生子组路径功能正确：k_shuffle_xor 的成对交换结果与宿主期望逐元素
  *     一致——若自检错误地启用了损坏的驱动子组实现，这里会立刻失败；
  *  3. 调试/回归覆盖开关（ACE_OCL_SUBGROUPS=0）仅作用于 OpenCL：强制关闭时
- *     warp_size 回退为 1 且语义不变，撤销后回到自检结果。
+ *     warp_size 回退为 1 且语义不变，撤销后回到自检结果；
+ *  4. 有效并行度微探针：非 CPU 设备给出有效的 effective_threads，探针不触发
+ *     宿主剖析回调、重复查询幂等；ace_device_suggest_grid 以校准值为下界
+ *     （修正 Vulkan 等后端占位 compute_units=1 的欠订）；
+ *  5. 跨进程持久化（persist_write/persist_read 两种运行模式）：读取命中
+ *     磁盘缓存、校验和损坏时自动丢弃并重测；ACE_CALIBRATION=0 时完全禁用
+ *     并保持原有 suggest_grid 属性推导。
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "ace.h"
+#include "ace_runtime.h"
 #include "ace_test.h"
+#include "engine_calibration.h"
 
 ACE_KERNEL(calib_wave_probe,
     void calib_wave_probe(int n, int* out) {
@@ -140,10 +149,219 @@ static int test_calibration_env_override(ace_device_t dev, void* ud) {
     return ACE_TEST_PASS;
 }
 
-int main(void) {
+/* ---- OPT-A09: effective-parallelism probe + persisted calibration ---- */
+
+typedef struct {
+    int count;
+} cal_profile_sink_t;
+
+static void cal_profile_cb(const ace_kernel_profile_record_t* r, void* ud) {
+    (void)r;
+    cal_profile_sink_t* s = (cal_profile_sink_t*)ud;
+    s->count++;
+}
+
+/* 自校准探针不得触发宿主侧剖析回调；结果幂等；suggest_grid 采用校准下界 */
+static int test_calibration_parallelism(ace_device_t dev, void* ud) {
+    (void)ud;
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+
+    cal_profile_sink_t sink = { 0 };
+    ace_kernel_profile_set(cal_profile_cb, ACE_PROFILE_HOST, &sink);
+    ace_device_calibration_t cal;
+    memset(&cal, 0, sizeof(cal));
+    int got = ace_device_calibration_get(dev, &cal);
+    ace_kernel_profile_set(NULL, 0, NULL);
+    ACE_TEST_CHECK_MSG(sink.count == 0,
+                       "calibration probe leaked %d profile callbacks on %s",
+                       sink.count, p.name);
+
+    if (p.type == ACE_DEVICE_CPU) {
+        /* CPU 物理核数已由拓扑探针校准，无需计时探针 */
+        ACE_TEST_CHECK_MSG(got == 0 && !cal.available,
+                           "CPU calibration should be unavailable");
+        return ACE_TEST_PASS;
+    }
+    ACE_TEST_CHECK_MSG(got == 1 && cal.available,
+                       "no calibration result on %s (%s)", p.name, p.arch);
+    ACE_TEST_CHECK_MSG(cal.effective_threads >= 1,
+                       "effective_threads=%zu on %s", cal.effective_threads, p.name);
+
+    ace_device_calibration_t cal2;
+    memset(&cal2, 0, sizeof(cal2));
+    ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal2) == 1);
+    ACE_TEST_CHECK_MSG(cal2.effective_threads == cal.effective_threads,
+                       "calibration not idempotent on %s: %zu vs %zu",
+                       p.name, cal2.effective_threads, cal.effective_threads);
+
+    size_t block = 256;
+    size_t grid = ace_device_suggest_grid(dev, block);
+    size_t cal_grid = (cal.effective_threads + block - 1) / block;
+    if (cal_grid < 1) cal_grid = 1;
+    ACE_TEST_CHECK_MSG(grid >= cal_grid,
+                       "suggest_grid=%zu < calibrated=%zu (eff=%zu, cu=%d, %s)",
+                       grid, cal_grid, cal.effective_threads, p.compute_units, p.name);
+    if (p.compute_units <= 1 && cal_grid > 1) {
+        ACE_TEST_CHECK_MSG(grid > 1,
+                           "placeholder compute_units=1 not corrected on %s", p.name);
+    }
+    return ACE_TEST_PASS;
+}
+
+/* 重新枚举同一物理设备（新的核心设备对象，用于验证冷路径磁盘读取/重测） */
+static ace_device_t find_fresh_device(ace_device_t ref_dev) {
+    ace_device_props_t rp;
+    if (ace_device_props(ref_dev, &rp) != ACE_OK) return NULL;
+    int total = 0;
+    if (ace_device_count(ACE_DEVICE_ALL, &total) != ACE_OK) return NULL;
+    for (int i = 0; i < total; i++) {
+        ace_device_t d = NULL;
+        if (ace_device_get(ACE_DEVICE_ALL, i, &d) != ACE_OK || !d) continue;
+        ace_device_props_t p;
+        if (ace_device_props(d, &p) == ACE_OK && p.type == rp.type &&
+            strcmp(p.name, rp.name) == 0) {
+            return d;
+        }
+        ace_device_release(d);
+    }
+    return NULL;
+}
+
+static int test_persist_write(ace_device_t dev, void* ud) {
+    (void)ud;
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+    if (p.type == ACE_DEVICE_CPU) {
+        ace_device_calibration_t cal;
+        ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal) == 0);
+        ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0);
+        return ACE_TEST_PASS;
+    }
+
+    char path[1200] = "";
+    ACE_TEST_CHECK_MSG(ace_device_calibration_cache_path(dev, path, sizeof(path)),
+                       "no calibration cache path for %s", p.name);
+    (void)remove(path); /* 保证本次是冷写入 */
+
+    ace_device_calibration_t cal;
+    ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal) == 1);
+    ACE_TEST_CHECK_MSG(cal.available && !cal.from_persisted && cal.effective_threads > 0,
+                       "cold calibration failed on %s (avail=%d persisted=%d eff=%zu)",
+                       p.name, cal.available, cal.from_persisted, cal.effective_threads);
+    FILE* f = fopen(path, "r");
+    ACE_TEST_CHECK_MSG(f != NULL, "calibration cache not written: %s", path);
+    if (f) fclose(f);
+    return ACE_TEST_PASS;
+}
+
+static int test_persist_read(ace_device_t dev, void* ud) {
+    (void)ud;
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+    if (p.type == ACE_DEVICE_CPU) {
+        ace_device_calibration_t cal;
+        ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal) == 0);
+        ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0);
+        return ACE_TEST_PASS;
+    }
+
+    char path[1200] = "";
+    ACE_TEST_CHECK(ace_device_calibration_cache_path(dev, path, sizeof(path)));
+    ace_device_calibration_t cal;
+    ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal) == 1);
+    ACE_TEST_CHECK_MSG(cal.available && cal.from_persisted && cal.effective_threads > 0,
+                       "warm calibration not loaded from disk on %s (avail=%d persisted=%d eff=%zu)",
+                       p.name, cal.available, cal.from_persisted, cal.effective_threads);
+
+    /* 破坏校验和（保留魔数与设备守卫），新设备对象必须拒绝缓存并重测 */
+    char orig[512];
+    size_t len = 0;
+    FILE* rf = fopen(path, "rb");
+    ACE_TEST_CHECK_MSG(rf != NULL, "cannot read calibration cache: %s", path);
+    if (rf) {
+        len = fread(orig, 1, sizeof(orig) - 1, rf);
+        orig[len] = '\0';
+        fclose(rf);
+    }
+    char* ck = strstr(orig, "# checksum=");
+    ACE_TEST_CHECK_MSG(ck != NULL, "cache missing checksum line on %s", p.name);
+    if (!ck) return ACE_TEST_FAIL;
+    char* eol = strchr(ck, '\n');
+    char corrupt[512];
+    size_t prefix = (size_t)(ck - orig) + strlen("# checksum=");
+    snprintf(corrupt, sizeof(corrupt), "%.*s0000000000000000%s",
+             (int)prefix, orig, eol ? eol : "\n");
+    FILE* wf = fopen(path, "w");
+    ACE_TEST_CHECK_MSG(wf != NULL, "cannot corrupt calibration cache: %s", path);
+    if (wf) {
+        fputs(corrupt, wf);
+        fclose(wf);
+    }
+
+    ace_device_t fresh = find_fresh_device(dev);
+    ACE_TEST_CHECK_MSG(fresh != NULL, "cannot re-enumerate device %s", p.name);
+    if (fresh) {
+        ace_device_calibration_t cal2;
+        ACE_TEST_CHECK(ace_device_calibration_get(fresh, &cal2) == 1);
+        ACE_TEST_CHECK_MSG(cal2.available && !cal2.from_persisted && cal2.effective_threads > 0,
+                           "corrupted cache not rejected on %s (avail=%d persisted=%d eff=%zu)",
+                           p.name, cal2.available, cal2.from_persisted, cal2.effective_threads);
+        ace_device_release(fresh);
+    }
+    return ACE_TEST_PASS;
+}
+
+static int test_disabled_case(ace_device_t dev, void* ud) {
+    (void)ud;
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+    ace_device_calibration_t cal;
+    ACE_TEST_CHECK_MSG(ace_device_calibration_get(dev, &cal) == 0,
+                       "ACE_CALIBRATION=0 must disable probe on %s", p.name);
+    ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0);
+
+    size_t block = 256;
+    size_t expect = 1;
+    if (p.compute_units > 0) {
+        size_t per_cu = 1;
+        if (p.max_threads_per_cu > 0)
+            per_cu = ((size_t)p.max_threads_per_cu + block - 1) / block;
+        expect = (size_t)p.compute_units * per_cu;
+    }
+    if (expect < 1) expect = 1;
+    size_t grid = ace_device_suggest_grid(dev, block);
+    ACE_TEST_CHECK_MSG(grid == expect,
+                       "disabled calibration changed suggest_grid on %s: got %zu expect %zu",
+                       p.name, grid, expect);
+    return ACE_TEST_PASS;
+}
+
+int main(int argc, char** argv) {
+    const char* mode = argc > 1 ? argv[1] : "";
+    if (strcmp(mode, "persist_write") == 0) {
+        ace_test_case_t cases[] = {
+            { "calibration_persist_write", test_persist_write, NULL },
+        };
+        return ace_test_run_devices("Calibration_Persist_Write", cases, 1);
+    }
+    if (strcmp(mode, "persist_read") == 0) {
+        ace_test_case_t cases[] = {
+            { "calibration_persist_read", test_persist_read, NULL },
+        };
+        return ace_test_run_devices("Calibration_Persist_Read", cases, 1);
+    }
+    if (strcmp(mode, "disabled") == 0) {
+        ace_test_case_t cases[] = {
+            { "calibration_disabled", test_disabled_case, NULL },
+        };
+        return ace_test_run_devices("Calibration_Disabled", cases, 1);
+    }
+
     ace_test_case_t dev_cases[] = {
         { "calibration_view", test_calibration_view, NULL },
         { "calibration_shuffle", test_calibration_shuffle, NULL },
+        { "calibration_parallelism", test_calibration_parallelism, NULL },
     };
     int rc = ace_test_run_devices("Device_Calibration", dev_cases,
                                   sizeof(dev_cases) / sizeof(dev_cases[0]));

@@ -24,6 +24,10 @@ internalizes dispatch. Every item is verified by `ctest` before commit.
   safety bound, on private-buffer snapshots with bit-exact + ≥3% gain gates and version-guarded seed
   tables), 2D/3D auto launch geometry (profile-aware thread limit and wave alignment), and
   `ace_kernel_launch_pick` equivalent-candidate auto-selection,
+  internal device self-calibration effective-parallelism probe with checksummed cross-process
+  persisted cache (OPT-A09, `src/core/engine_calibration.c`: portable micro-probe measures the
+  compute-saturation thread count; `ace_device_suggest_grid()` uses it as a lower bound, fixing
+  Vulkan placeholder `compute_units=1` under-subscription),
   internal device buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
   lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast indexing, Vulkan stream-host
   callback (OPT-P05).
@@ -91,10 +95,12 @@ Research completed 2026-12-30: [`PERFORMANCE.md`](PERFORMANCE.md) §3–§4
 Principle unchanged: **callers and kernel authors never distinguish devices**; the framework
 identifies device capabilities and tunes internally. Priority order by magnitude:
 
-1. **P0 — Device self-calibration (OPT-A09)**: init-time micro-probes for subgroup correctness
-   (removes OpenCL env opt-in), effective compute units (Vulkan currently reports 1), CPU
-   physical-core/topology, sustained bandwidth and block-size sweep; cached per device+driver,
-   conservative fallback, env override only for A/B.
+1. **P0 — Device self-calibration (OPT-A09)**: OpenCL subgroup correctness self-probe, CPU
+   physical-core/topology probe, Vulkan vendor-extension CU/wave probe, and the effective-
+   parallelism timing probe with checksummed cross-process persisted cache (landed 2027-01-01;
+   `ace_device_suggest_grid()` consumes it as a lower bound, fixing Vulkan placeholder CU=1).
+   Remaining: sustained bandwidth probe, generic block/vector-width sweep, autotune/occupancy
+   consumption.
 2. **P0 — CPU SIMD/ISA code generation (OPT-B17 landed 2026-12-30; T13, C12 remain)**:
    OPT-B17 removed per-element thread_local writes in `_ACE_CPU_RANGE_BODY` and added baseline +
    AVX2+FMA multiversioning selected by `ace_cpu_isa_caps()` (`fma_peak_est` 1.78→324–366 GFLOPS,

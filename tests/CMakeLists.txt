@@ -215,15 +215,34 @@ add_test(NAME Arch_Guards_Test COMMAND test_arch_guards)
 set_tests_properties(Arch_Guards_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
 
 # OPT-A09: internal device self-calibration consistency (subgroup self-probe
-# view matches kernel wave macros; shuffle reduce semantics; env override).
+# view matches kernel wave macros; shuffle reduce semantics; env override;
+# effective-parallelism probe, persisted cache and ACE_CALIBRATION=0 override).
 add_executable(test_device_calibration test_device_calibration.c)
 if(WIN32)
     target_link_libraries(test_device_calibration PRIVATE ace_test ace_core)
 else()
     target_link_libraries(test_device_calibration PRIVATE ace_test ace_core m)
 endif()
+target_include_directories(test_device_calibration PRIVATE
+    ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/core)
 add_test(NAME Device_Calibration_Test COMMAND test_device_calibration)
-set_tests_properties(Device_Calibration_Test PROPERTIES LABELS "Core;Runtime" TIMEOUT 120)
+set_tests_properties(Device_Calibration_Test PROPERTIES
+    ENVIRONMENT "ACE_CALIBRATION_PERSIST=0"
+    LABELS "Core;Runtime" TIMEOUT 180)
+add_test(NAME Calibration_Persist_Write_Test COMMAND test_device_calibration persist_write)
+set_tests_properties(Calibration_Persist_Write_Test PROPERTIES
+    ENVIRONMENT "ACE_CALIBRATION=1;ACE_CALIBRATION_PERSIST=1;ACE_CALIBRATION_DIR=${CMAKE_BINARY_DIR}/test_calibration_persist"
+    FIXTURES_SETUP CalibPersist
+    LABELS "Core;Runtime" TIMEOUT 180)
+add_test(NAME Calibration_Persist_Read_Test COMMAND test_device_calibration persist_read)
+set_tests_properties(Calibration_Persist_Read_Test PROPERTIES
+    ENVIRONMENT "ACE_CALIBRATION=1;ACE_CALIBRATION_PERSIST=1;ACE_CALIBRATION_DIR=${CMAKE_BINARY_DIR}/test_calibration_persist"
+    FIXTURES_REQUIRED CalibPersist
+    LABELS "Core;Runtime" TIMEOUT 180)
+add_test(NAME Calibration_Disabled_Test COMMAND test_device_calibration disabled)
+set_tests_properties(Calibration_Disabled_Test PROPERTIES
+    ENVIRONMENT "ACE_CALIBRATION=0;ACE_CALIBRATION_DIR=${CMAKE_BINARY_DIR}/test_calibration_disabled"
+    LABELS "Core;Runtime" TIMEOUT 120)
 
 # OPT-C11: persistent cross-process compiled-artifact cache (CUDA/HIP/OpenCL/
 # Vulkan): cold store, warm hit, corrupt fallback, ACE_CACHE=0, key isolation.

@@ -51,6 +51,12 @@ struct ace_device_ {
      * ace_device_memory_info 不经过此处） */
     int props_cached;
     ace_device_props_t props_cache;
+    /* OPT-A09 内部设备自校准状态：首次需要时执行一次有效并行度微探针，
+     * 结果可跨进程持久化；状态经原子操作在多个宿主线程间协调。 */
+    int calib_state;              /* 0=未尝试, 1=探测中, 2=已完成 */
+    int calib_available;          /* 1 = 存在有效校准结果 */
+    int calib_from_persisted;     /* 1 = 结果来自持久化缓存 */
+    size_t calib_effective_threads;
 };
 
 struct ace_buffer_ {

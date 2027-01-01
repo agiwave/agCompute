@@ -128,8 +128,10 @@ Each backend contains:
   into JIT-compiled kernel source from the same device facts (`ace_device_guards_prelude` in
   `src/ace_backend_api.h`), so kernel authors select paths by capability bit, never by vendor ISA name
 - **Portable perf primitives (OPT-O03/M04/M05)**: `ace_device_suggest_grid()` (device-derived
-  persistent grid), `k_nt_load`/`k_prefetch` (non-temporal load / L2 prefetch with documented
-  degradation), `k_swizzle_xor`/`k_lds_pad` (bank-conflict layout helpers) — one source, five backends
+  persistent grid, raised by the internal OPT-A09 calibrated effective-parallelism bound when
+  available — fixes Vulkan placeholder `compute_units=1`), `k_nt_load`/`k_prefetch` (non-temporal
+  load / L2 prefetch with documented degradation), `k_swizzle_xor`/`k_lds_pad` (bank-conflict
+  layout helpers) — one source, five backends
 
 ### Architectural Advantages
 

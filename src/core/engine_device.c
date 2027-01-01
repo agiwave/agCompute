@@ -3,6 +3,7 @@
  * @brief Device management API
  */
 #include "engine_internal.h"
+#include "engine_calibration.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -127,25 +128,40 @@ ace_error_t ace_device_memory_info(ace_device_t dev, size_t* free_bytes,
 }
 
 /* 持久化 grid 建议值（OPT-O03）：设备差异全部内化在本函数中，调用者只
- * 提供 block 大小。推导规则（与后端无关，只依赖通用 props）：
+ * 提供 block 大小。推导规则（与后端无关，只依赖通用 props 与内部校准）：
  *   每 CU 可驻留工作组数 = max_threads_per_cu / block_threads（向上取整，
  *   至少 1；max_threads_per_cu 未知时按 1 个工作组/CU 保守估计）
  *   grid = compute_units × 每 CU 工作组数
  * compute_units 未知（=0）时退回 1：宁可欠订也不超订——grid-stride 内核
- * 在欠订 grid 下语义仍正确，只是并行度低。 */
+ * 在欠订 grid 下语义仍正确，只是并行度低。OPT-A09 校准可用时，再以实测
+ * 有效并行度推导的 grid 作为下界（修正 Vulkan 等后端的占位 compute_units）。 */
 size_t ace_device_suggest_grid(ace_device_t dev, size_t block_threads) {
     if (!dev) return 1;
     if (block_threads == 0) block_threads = 256;
     ace_device_props_t p;
     if (ace_device_props(dev, &p) != ACE_OK) return 1;
-    if (p.compute_units <= 0) return 1;
 
-    size_t blocks_per_cu = 1;
-    if (p.max_threads_per_cu > 0) {
-        blocks_per_cu = ((size_t)p.max_threads_per_cu + block_threads - 1) / block_threads;
-        if (blocks_per_cu == 0) blocks_per_cu = 1;
+    size_t grid = 1;
+    if (p.compute_units > 0) {
+        size_t blocks_per_cu = 1;
+        if (p.max_threads_per_cu > 0) {
+            blocks_per_cu = ((size_t)p.max_threads_per_cu + block_threads - 1) / block_threads;
+            if (blocks_per_cu == 0) blocks_per_cu = 1;
+        }
+        grid = (size_t)p.compute_units * blocks_per_cu;
     }
-    size_t grid = (size_t)p.compute_units * blocks_per_cu;
+
+    /* OPT-A09：通用属性里的 compute_units 在部分后端只是占位值（如 Vulkan
+     * 无厂商扩展时恒为 1），直接用会导致持久化 grid 内核只起一个工作组。
+     * 用内部校准得到的有效并行度对 grid 取下界修正；校准不可用时完全保持
+     * 原有属性推导行为。 */
+    ace_device_calibration_t cal;
+    if (ace_device_calibration_get(dev, &cal) && cal.available &&
+        cal.effective_threads > 0) {
+        size_t cal_grid = (cal.effective_threads + block_threads - 1) / block_threads;
+        if (cal_grid < 1) cal_grid = 1;
+        if (cal_grid > grid) grid = cal_grid;
+    }
     return grid > 0 ? grid : 1;
 }
 
