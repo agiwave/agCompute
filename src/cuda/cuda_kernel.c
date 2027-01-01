@@ -174,6 +174,7 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
         nvrtcProgram prog;
         nvrtcResult res = nvrtcCreateProgram(&prog, cuda_src, kernel_def->name, 0, NULL, NULL);
         if (res != NVRTC_SUCCESS) {
+            printf("[CUDA] nvrtcCreateProgram failed for %s: %d\n", kernel_def->name, (int)res);
             free(cuda_src);
             return ACE_ERROR_COMPILE;
         }
@@ -213,7 +214,10 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     k->id = kernel_id;
     k->name = strdup(kernel_def->name);
 
-    if (cuModuleLoadData(&k->module, ptx) != CUDA_SUCCESS) {
+    CUresult lres = cuModuleLoadData(&k->module, ptx);
+    if (lres != CUDA_SUCCESS) {
+        printf("[CUDA] cuModuleLoadData failed for %s: %d (ptx %zu bytes)\n",
+               kernel_def->name, (int)lres, ptx_size);
         free(ptx);
         free(k->name);
         free(k);
@@ -221,7 +225,9 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     }
     free(ptx);
 
-    if (cuModuleGetFunction(&k->func, k->module, kernel_def->name) != CUDA_SUCCESS) {
+    CUresult gres = cuModuleGetFunction(&k->func, k->module, kernel_def->name);
+    if (gres != CUDA_SUCCESS) {
+        printf("[CUDA] cuModuleGetFunction failed for %s: %d\n", kernel_def->name, (int)gres);
         cuModuleUnload(k->module);
         free(k->name);
         free(k);
