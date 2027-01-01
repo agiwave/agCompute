@@ -701,6 +701,94 @@ ace_kernel_profile_set(NULL, 0, NULL);
   `CPU_ISA_Tiers_Test` PASS bit-identical (base 12.32 ms vs avx2/default 6.01 ms); CUDA pinned
   staging probe (§2.8.15) measured no end-to-end gain and was reverted.
 
+#### 2.8.15 Internal Launch/Compile Autotuner and Calibration Tool (OPT-O12 / OPT-A04)
+
+Both mechanisms are **fully internal**: no public tuning API or user-visible vendor knob was added;
+callers keep writing `ACE_KERNEL` and `ace_kernel_invoke` / `ace_kernel_launch(..., ACE_1D(n), ...)`.
+Explicit `ace_launch_config_t` with a non-zero block and `ace_kernel_set_config()` (`has_config`)
+always take precedence over any tuned choice.
+
+**OPT-O12 online autotuner** (`src/core/engine_autotune.c` / `.h`, hooked into the two automatic-geometry
+branches of `src/core/engine_kernel.c`):
+
+- **Opt-in and hotspot-triggered**: default is off (`ACE_AUTOTUNE` unset/0 → one cached flag check
+  per auto launch). With `ACE_AUTOTUNE=1`, a per-key call counter tracks invocations and enters search
+  only at `ACE_AUTOTUNE_HOT` (default 32; test/bench use 4) calls.
+- **Cache key**: `(kernel name+source+lib_version hash, dtype, dtype2, device guard, shape bucket)`
+  where the shape bucket is `floor(log2(n))` (`ace_autotune_shape_bucket`). A non-adopting result is
+  cached as a negative entry so tuning runs at most once per key for the process lifetime.
+- **Candidate space (current scope)**: online search sweeps device-aware block sizes (baseline from
+  `ace_device_auto_launch_1d()` / OPT-O10 first) plus `unroll` (`ACE_UNROLL` define) variants on the
+  leading blocks. CPU skips compile-knob variants because the CPU backend executes precompiled
+  `cpu_launch` functions and ignores `ace_compile_config_t`. Persistent-grid strategies, `tile_size`
+  and vector-width rewrites from the §4.2 wish-list remain future extensions.
+- **Semantics & timing isolation**: candidates are measured in `ace_autotune_session` on private
+  device-buffer copies (snapshot cap 16 MiB), launched on a dedicated internal stream with internal
+  events bracketing the batch (monotonic host clock elapsed time, since backend events are completion
+  fences without an elapsed-time query — see `include/ace_runtime.h`). Untimed warm-up per config keeps
+  JIT compilation out of timed batches; timing uses min-of-3 batches. Session launches call backend
+  `kernel_launch_async`/`kernel_launch` directly and **bypass `ace_profile_begin/end`**, so host-only
+  `ace_kernel_profile_set` callbacks fire once per real invoke only (asserted by test).
+- **Adoption gates (both required, stricter than minimum spec)**: single-run output on identical initial
+  inputs must be **bit-identical** to baseline AND speedup must be **≥3%** (`ACE_AUTOTUNE_MIN_GAIN_PCT`),
+  then re-verified in a back-to-back confirmation round (winner re-measured vs re-timed baseline). The
+  caller's own buffers are never touched by trials and still receive exactly one accumulation per real
+  invoke (verified with an accumulating kernel).
+- **Persistence & version-guarded seeds**: adopted entries optionally persist atomically (temp+rename)
+  under `ACE_AUTOTUNE_DIR` (default `$XDG_CACHE_HOME/agcompute/autotune` or
+  `~/.cache/agcompute/autotune`; `ACE_AUTOTUNE_PERSIST=0` disables persistence). Offline tables are
+  loaded as seeds from `ACE_AUTOTUNE_TABLE` and/or the persistence directory: header magic
+  `# ACE-AUTOTUNE-TABLE v1` and FNV device guard over `ACE_VERSION | backend | arch | device name | CU |
+  warp | max_threads | caps | lib_version` must match, and each row independently requires matching
+  `kernel_hash`, `bit_exact=1` and `gain_pct ≥ 3.0`. Any version/device/kernel mismatch silently falls
+  back to the heuristic. `ACE_AUTOTUNE_DEBUG=1` prints internal decisions (debug knob only).
+
+Supporting OPT-O10 cold-path fix: `ace_device_props()` now caches immutable hardware properties per
+`ace_device_t` (`src/core/engine_device.c`; dynamic free memory is separate `ace_device_memory_info`).
+On M3 CUDA, `ace_device_props` dropped from **443.89 µs → 0.34 µs/call** and `ace_device_auto_launch_1d`
+from **484.41 µs → 0.09 µs/call**, removing a large pre-existing driver-query tax on auto launches.
+
+**OPT-A04 calibration tool** (`tools/ace_tune_configs.c`, built as `bin/ace_tune_configs` via
+`add_subdirectory(tools)`): a native `tune_rocblas` analogue sharing the exact same measurement session
+and gates as O12. It sweeps shape × block × `unroll` / `max_regs` (compile knobs on backends that honor
+them) over four portable built-in kernels (`at_vec_scale`, `at_vec_axpy`, `at_vec_loop`,
+`at_block_sum`; list with `--list-kernels`) for `ACE_DTYPE_FLOAT32`.
+
+```
+./build/bin/ace_tune_configs --device cuda:0 --shapes 4096,16384,65536 --repeats 8 --out tuned.tbl
+./build/bin/ace_tune_configs --device cuda:0 --verify tuned.tbl --repeats 8
+ACE_AUTOTUNE=1 ACE_AUTOTUNE_TABLE=$PWD/tuned.tbl ./your_app
+```
+
+`--out` / `--emit-table` atomically writes only gated winners (an empty winner set still produces a
+valid, verifiable header+guard table). `--verify` re-measures each row at its exact recorded `shape_n`
+against the acceptance `--min-gain` and bit-exact gate: exit `0` on pass (or 0-row valid table), `1` on
+verification failure, `2` on guard mismatch / invalid table.
+
+**M3 measured results** (Ultra 7 265K, RTX A3000 Laptop `sm_86` CUDA 13.1 / OpenCL / Vulkan, HIP gfx906,
+2027-01-01):
+
+- **Hot A/B** (`bench_autotune`: auto entry after tuning vs explicit heuristic block, min-of-5 batches):
+  CUDA `reduction_4k` 11.44–11.47 µs (block 256) → 7.86–7.88 µs (block 32/64) = **1.45×** across 3 runs;
+  HIP `reduction_4k` 15.5–16.8 µs (block 256) → 10.30 µs (block 64) = **1.50–1.63×** and `reduction_16k`
+  up to **1.11×**; OpenCL `reduction_16k` 9.70–9.74 µs (block 32) → 8.69–8.74 µs (block 128) =
+  **1.11–1.12×** across 3 runs. On CPU the barrier-heavy `reduction_4k` heuristic block=16 can hit OpenMP
+  convoy stalls (~9.5 ms vs ~0.26 ms at block 4 when tuned; other runs keep block 16 with ratio ~1.0), so
+  CPU speedup on that workload is scheduling-dependent. Shapes without ≥3% confirmed gain keep the
+  heuristic (`speedup ≈ 1.00`).
+- **Cold overhead**: with autotune enabled, a cold `ace_autotune_resolve` cache miss below the hotspot
+  threshold costs **120–134 ns/call** on CPU/CUDA/OpenCL/HIP; end-to-end cold auto launch vs explicit
+  heuristic launch differs by **~+0.5 µs/call** on those backends after the `ace_device_props` cache.
+  With `ACE_AUTOTUNE` off (default) the added path is a single cached flag check.
+- **Calibration / guard checks**: CUDA `at_block_sum/4096` emitted 1 gated entry (recorded **18.71%**
+  gain, block 256→128) and `--verify` re-measured **18.14%** PASS (1/1, rc=0); CPU emitted 1 gated entry
+  and verified **1/1** PASS (rc=0); passing the CPU table to `--device cuda:0 --verify` reported
+  `GUARD MISMATCH` and returned **rc=2** (O12 falls back to heuristic).
+- **Regression scope**: full `ctest` **34/34** passing on M3, adding `Autotune_Unit_Test`,
+  `Autotune_Online_Test`, `Autotune_Bench_Test` and `Calibration_Tool_Test`. `test_autotune` ran on CPU,
+  CUDA, OpenCL, Vulkan (4 enumerated devices) and HIP. Metal is not available on this Linux host and was
+  not tested.
+
 ---
 
 ## 3. Per-Device Large-Gain Optimization Headroom
@@ -896,7 +984,7 @@ magnitude, not as acceptance targets.
 - **Persistent compile cache** (OPT-C11): NVRTC artifacts (cubin/PTX) on disk keyed by source hash
   + compile config + architecture + driver version; second start loads directly with
   `cuModuleLoadData`.
-- **Internal autotuning** (OPT-O12): for each kernel×device×shape, measure block size,
+- **Internal autotuning** (OPT-O12; core landed — §2.8.15): for each kernel×device×shape, measure block size,
   `max_threads`, unroll, tile candidates on first run or during calibration with internal event
   timing (never pollutes the public host-only profiling semantics), store in a device-level table
   and optionally persist.
@@ -1109,6 +1197,12 @@ correctness; env vars disable/force-override for A/B and troubleshooting (same s
 - Default path: heuristic config from the device profile (zero extra overhead); enter online tuning
   only when the kernel is detected hot (call count / accumulated host time threshold), so small
   kernels are not slowed by tuning overhead.
+- **Status: core IMPLEMENTED (OPT-O12, 2027-01-01, see §2.8.15).** Landed scope: opt-in hotspot
+  trigger, block + `unroll` online search on auto-geometry 1D paths, `(kernel, dtype, dtype2, device
+  guard, bucket)` cache, private-buffer snapshots with internal stream-event bracketing, bit-exact +
+  ≥3% gain + confirmation gates, persistence and version-guarded seed tables. Remaining design items
+  above not yet in online search: persistent-grid strategy candidates, `tile_size` and vector-width
+  rewrites.
 
 ### 4.3 Persistent Compiled-Artifact Cache (OPT-C11, P1)
 
@@ -1165,7 +1259,7 @@ bound temporary memory.
 |---|---|---|---|---|---|---|
 | **P0-1** | Device self-calibration subsystem (subgroup self-check, effective CU, CPU topology, bandwidth) | OPT-A09 | All | removes 2–10× systematic losses | High | Prerequisite for other automatic mechanisms |
 | **P0-2** | CPU SIMD/ISA multi-version code generation (remove per-element writes + vectorize + native FMA/AVX2/AVX-512) | OPT-B17, OPT-T13, OPT-C12 | CPU | compute 5–30×, bandwidth 2–4× | High | **AVX2+FMA tier landed (2026-12-30, §2.8.14, OPT-B17 `IMPLEMENTED`)**; remaining: AVX-512/VNNI/AMX (T13), explicit lane mapping (C12), GEMM tile loop |
-| **P0-3** | Internal autotuning (launch/compile config, hotspot-triggered, cached) | OPT-O12 | All | 1.1–2× | High | Depends on A09; connects to O10 |
+| **P0-3** | Internal autotuning (launch/compile config, hotspot-triggered, cached) | OPT-O12 | All | 1.1–2× | High | **Core landed (2027-01-01, §2.8.15, IMPLEMENTED)**; online search covers block + `unroll`, connected to O10; extended `tile`/vector/persistent-grid dimensions remain future |
 | **P0-4** | Transparent submission batching / auto-graph mode | OPT-O13 | CUDA/HIP/Vulkan/OpenCL | decode +20–50% | Medium-high | Semantic boundary contract first |
 | **P1-1** | Parameterized matrix primitives, full forms + fallback chain | OPT-T02, T05, T06, B01 | CUDA/HIP/Vulkan | prefill 1.8–4.5× | Medium (needs hardware) | Local sm_61 only validates fallback and FP32 path |
 | **P1-2** | CPU matrix engines (VNNI/BF16/AMX/NEON) | OPT-T13 | CPU | GEMM prefill 2–10× | Medium | Same source as P0-2, incremental |
@@ -1281,17 +1375,20 @@ protocol in §6.3.
 
 ### 5.2 Progress Dashboard
 
-#### Status distribution (baseline 2026-12-29; updated 2026-12-30 with Volume III, Strata main repo and OPT-B17 landing)
+#### Status distribution (baseline 2026-12-29; updated 2027-01-01 with OPT-O12 / OPT-A04 landings)
 
 | Status | Count | Share |
 |---|---:|---:|
-| `IMPLEMENTED` | 49 | 40.2% |
-| `PARTIAL` | 19 | 15.6% |
-| `NOT IMPLEMENTED` | 27 | 22.1% |
+| `IMPLEMENTED` | 52 | 42.6% |
+| `PARTIAL` | 21 | 17.2% |
+| `NOT IMPLEMENTED` | 22 | 18.0% |
 | `DEFERRED` | 2 | 1.6% |
 | `OUT OF SCOPE` | 24 | 19.7% |
 | `VALIDATION PENDING` | 1 | 0.8% |
-| **Total tracked techniques** | **122** | 100% |
+| **Total tracked techniques** | **122** | 100% (rounded shares sum to 99.9%) |
+
+> `IMPLEMENTED` includes one scoped status cell `IMPLEMENTED (CUDA only; ...)` (counted as
+> implemented for its stated scope).
 
 > Update log (all counts are generated from the §5.3 matrix):
 > - 2026-12-30 (Volume III): the matrix had 112 rows (previous total 113 double-counted); the
@@ -1308,6 +1405,11 @@ protocol in §6.3.
 >   O06 benchmark landed (`8a7da70`); C10, A06, M13, T10 refinements landed (§2.8, §6.3 log).
 >   `ctest` 25/25–26/26 on 5 devices (CPU / CUDA GTX 1050 Ti / OpenCL UHD 630 / Vulkan ×2);
 >   Linux M3 baseline 22/22 on 8 devices. Device inventory: `docs/DEVICES.md`.
+> - 2027-01-01 (full recount from §5.3 after OPT-O12 / OPT-A04 landings, §2.8.15): **O12** and **A04**
+>   `NOT IMPLEMENTED` → `IMPLEMENTED`. This recount also reconciles earlier landings that updated
+>   §5.3 rows without refreshing this dashboard (A09, B13, C10, M13, O06, B19 refinements etc.):
+>   122 rows, IMPLEMENTED 52, PARTIAL 21, NOT IMPLEMENTED 22, VALIDATION PENDING 1,
+>   actionable backlog 44 (P0 18 / P1 21 / P2 5).
 > - 2026-12-30 (OPT-B17 implementation, §2.8.14): **B17** `NOT IMPLEMENTED` → `IMPLEMENTED`
 >   (baseline + AVX2+FMA multiversioning, auto-vectorized 1D range path, MinGW `fmaf` fallback
 >   fix, `CPU_ISA_Tiers_Test` + `AB_Harness_Test` bit-exact gates) → 122 rows, IMPLEMENTED 49,
@@ -1317,30 +1419,32 @@ protocol in §6.3.
 
 | Group | Theme | Total | Implemented | Partial | Not impl. | Deferred | Out of scope | Validation pending |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| C | Compile-time specialization & codegen | 12 | 4 | 3 | 3 | 0 | 2 | 0 |
-| O | Occupancy, launch floor & persistent grid | 14 | 6 | 3 | 4 | 0 | 0 | 1 |
+| C | Compile-time specialization & codegen | 12 | 5 | 3 | 2 | 0 | 2 | 0 |
+| O | Occupancy, launch floor & persistent grid | 14 | 7 | 3 | 3 | 0 | 0 | 1 |
 | M | Memory hierarchy, layout & async pipeline | 14 | 11 | 2 | 1 | 0 | 0 | 0 |
 | P | Inter-kernel overlap, graph & dependency | 6 | 3 | 1 | 2 | 0 | 0 | 0 |
 | T | Tensor cores, ISA tiers & compute | 13 | 4 | 2 | 5 | 1 | 1 | 0 |
 | Q | Quantization & numeric contract | 8 | 2 | 1 | 3 | 0 | 2 | 0 |
 | S | Runtime scheduling, residency & multi-device | 10 | 5 | 2 | 1 | 0 | 2 | 0 |
-| A | Calibration, profiling & A/B methodology | 9 | 3 | 0 | 5 | 0 | 1 | 0 |
+| A | Calibration, profiling & A/B methodology | 9 | 4 | 1 | 3 | 0 | 1 | 0 |
 | I | Industry & engine-layer algorithms | 16 | 0 | 0 | 0 | 0 | 16 | 0 |
-| B | Backend infrastructure & runtime knobs | 20 | 11 | 5 | 3 | 1 | 0 | 0 |
-| **Total** | | **122** | **49** | **19** | **27** | **2** | **24** | **1** |
+| B | Backend infrastructure & runtime knobs | 20 | 11 | 6 | 2 | 1 | 0 | 0 |
+| **Total** | | **122** | **52** | **21** | **22** | **2** | **24** | **1** |
 
 #### Actionable backlog by priority (excluding `OUT OF SCOPE` / `DEFERRED`)
 
 | Priority | Open items (`NOT IMPLEMENTED` + `PARTIAL` + `VALIDATION PENDING`) |
 |---|---:|
-| P0 | 19 |
-| P1 | 23 |
+| P0 | 18 |
+| P1 | 21 |
 | P2 | 5 |
-| **Total open** | **47** |
+| **Total open** | **44** |
 
 > Backlog recount 2026-12-30: 45 after Volume III; the Strata main repo analysis adds three P1
 > items (A07 reclassified, O14 new, B20 new) → 48 (P0 20, P1 23, P2 5); OPT-B17 landing
-> removes one P0 → 47 (P0 19, P1 23, P2 5).
+> removes one P0 → 47 (P0 19, P1 23, P2 5). Recount 2027-01-01 directly from §5.3 after
+> OPT-O12 and OPT-A04 landings (§2.8.15), reconciling previously uncounted landings
+> (A09, B13, C10, M13, O06, B19): 44 open (P0 18, P1 21, P2 5).
 
 ### 5.3 Master Traceability Matrix
 
@@ -1376,7 +1480,7 @@ protocol in §6.3.
 | OPT-O09 | Codegen fragility guard against loop-shape rewrites | Strata: `native_mmvq.cu:3991` loop shape alone 10.1 µs/439 GB/s vs 45.8 µs/97 GB/s (4.5×) | No ISA/timing gate for JIT template refactors | VALIDATION PENDING | P1 / G3 | Add `bench_codegen_parity` with ISA/timing regression gate before merging JIT template changes |
 | OPT-O10 | Internal launch-geometry auto-tuning in the invoke path (no caller device branching) | §7.5.2; CPU 8-core block barrier storm at `block=256` | `ace_device_auto_launch_1d()` in `src/core/engine_device.c` + `ace_kernel_needs_block()` cached per template: GPU keeps 256; software-SIMT block kernels converge to power-of-two `[4,64]` at ~half `compute_units`; explicit `ace_launch_config_t` always wins | IMPLEMENTED | P0 / G3 | `test_launch_geometry` + `bench_launch_geometry` A/B: CPU auto 4.6–5.1 vs fixed256 43–47 ms/launch (~9× with OPT-B18; 2.69× before B18), CUDA 0.048 vs 0.047, Vulkan 0.288 vs 0.321 (1.11×) |
 | OPT-O11 | Backend-internal descriptor caching + stream batching to cut the launch floor | Windows Vulkan `bench_launch_floor`: ~201–204 µs/call async from per-launch command buffer submit + `vkUpdateDescriptorSets` | `vk_cached_kernel_t.last_buffers/desc_valid` + `vk_stream_flush`/`vk_stream_sync` in `src/vulkan/vulkan_kernel.c` & `vulkan_runtime_ext.c`: update descriptors only when `VkBuffer` bindings change, accumulate up to 32 dispatches per `vkQueueSubmit`; flush+wait before descriptor mutation or pipeline rebuild; caller API unchanged | IMPLEMENTED | P0 | `bench_launch_floor` Windows: Vulkan async 201.44→5.02 µs/call (GTX 960M, 40×), 204.00→13.23 µs/call (Intel HD 530, 15×); full `ctest` 25/25 |
-| OPT-O12 | Internal per-kernel launch/compile-config autotuner (block, grid, unroll, tile, vector width; hotspot-triggered, cached per kernel×device×shape) | §4.2; industry: CUTLASS/Triton autotune, vLLM V1 autotune; local launch-geometry only picks block for block kernels, non-block fixed 256; Strata main `MMVQ_IL_TABLE`: offline calibrated table keyed by `(quant type, token count 2–4/5–8, row class)` with `--emit-table` / `mmvq_il_parity --bench` calibration, a non-zero entry requires ≥3% measured gain, otherwise plain-kernel fallback | `ace_device_auto_launch_1d()` heuristic only (`src/core/engine_device.c`); `ace_compile_config_t` internal fields exist but no search/selection or per-shape cache | NOT IMPLEMENTED | P0 / G13 | Calibrated properties (A09) feed default heuristic; opt-in online tuning uses internal event timing (never alters host-only public profiling); results keyed by kernel/dtype/device/shape bucket and optionally persisted; offline calibrated tables allowed as seed only when each entry is gated (≥3% gain or bit-exact) and falls back on version mismatch; `bench_autotune` shows ≥1.1× on hot kernels and zero overhead on cold ones |
+| OPT-O12 | Internal per-kernel launch/compile-config autotuner (block, grid, unroll, tile, vector width; hotspot-triggered, cached per kernel×device×shape) | §4.2; industry: CUTLASS/Triton autotune, vLLM V1 autotune; local launch-geometry only picks block for block kernels, non-block fixed 256; Strata main `MMVQ_IL_TABLE`: offline calibrated table keyed by `(quant type, token count 2–4/5–8, row class)` with `--emit-table` / `mmvq_il_parity --bench` calibration, a non-zero entry requires ≥3% measured gain, otherwise plain-kernel fallback | `src/core/engine_autotune.c` / `.h` (`ace_autotune_resolve` hooked into auto-geometry branches of `engine_kernel.c`): opt-in (`ACE_AUTOTUNE=1`), hotspot-triggered (`ACE_AUTOTUNE_HOT`), block + `unroll` search over `ace_device_auto_launch_1d` baseline, private-buffer session on dedicated internal stream with event bracketing and min-of-batches timing, bit-exact + ≥3% gain + back-to-back confirmation gates, negative-result caching, atomic persistence and version-guarded seed tables; also static `ace_device_props` per-device cache in `engine_device.c` (443.9→0.34 µs on CUDA). Online search currently covers block + `unroll` (persistent-grid/tile/vector-width dimensions remain future) | IMPLEMENTED | P0 / G13 | Opt-in never alters host-only `ace_kernel_profile_set` (test asserts profile callbacks == real invokes); results keyed by kernel/dtype/dtype2/device guard/shape bucket and optionally persisted; seed entries require both bit-exact and ≥3% gain (stricter than minimum) and fall back on guard/hash mismatch; `bench_autotune` M3 hot reduction **1.45× CUDA**, **1.50–1.63× HIP**, **1.11× OpenCL**, cold resolve **120–134 ns** and cold auto-launch delta **~0.5 µs** (default-off adds one cached flag check); full `ctest` 34/34 on M3 (§2.8.15) |
 | OPT-O13 | Transparent submission batching / automatic graph capture of repeated launch sequences | §3.4/§4.4; vLLM `FULL_AND_PIECEWISE` +43–52% throughput; H100 launch 2.37 µs vs graph ~1.3 µs; decode 27–330 launches/token; Strata main `graph.hpp`: `CapturedGraph`/`GraphRegistry` captured per `(layer_type, n_tokens)`; three measured laws — wait must poll the driver per event (not memory spin), replay re-reads input buffers but **not** kernel parameters (per-step varying values must be device-buffer data), fixed addresses are the caller's obligation; each driver call 10–22 µs; full-graph startup ≈ +15% | Vulkan has internal 32-dispatch batching (O11); CUDA/HIP/OpenCL submit per call; `ace_graph_*` is manual only (P02), 32-node graph slower than batched submit (O06) | NOT IMPLEMENTED | P0 / G15 | Merge async submissions per stream on all backends; auto-graph mode with documented stable-address contract, device-buffer-only parameter rule, event-poll completion and fallback on address/shape/parameter change; synchronous API semantics unchanged by default; `test_auto_graph` bit-identical outputs and re-capture on changed scalar arg |
 | OPT-O14 | Per-operation optimization-tier contract and variant selection (`portable` / `family` / `device` tiers; value-type capability query; no backend runtime headers) | Strata main `backends/provider.hpp`: `BackendKind`, `OptimizationTier{portable,family,device}`, `OperationKind`, `OperationSupport{kind,supported,max_tier,max_quality,supports_hybrid}`, `ProviderContract` (value type, no virtuals/heap), `BackendProfile{execution::DeviceCapabilities, policy_code, graph_threads, shared_per_block, emulated, max_tier, Nvfp4Capabilities}`; `execution/capabilities.hpp`: `DeviceLimits{processors, warps_per_processor, shared_per_processor, shared_per_block, l2_bytes, memory_bytes, graph_threads}` with **0 = unknown, never infinite**, `allocatable(free, reserve)` | `ACE_DEVICE_CAP_*` bitmask + `ace_device_props_t` (T04/S03) and per-kernel compile config, but no tier/support query and no variant registry; capability gaps are silent (`compute_units=1` treated as fact) | NOT IMPLEMENTED | P1 / G13 | Internal `ace_kernel_tier_t` (portable/family/device) + query of max supported tier per kernel/op and device; variant selection uses it with documented fallback; unknown values represented as 0 and never fed into sizing math; tests verify tier monotonicity, fallback and host/device parity |
 #### Group M — Memory Hierarchy, Layout and Async Pipeline
@@ -1462,7 +1566,7 @@ protocol in §6.3.
 | OPT-A01 | Zero-sync host profiling callback (`host_us`) | Strata phase timing methodology | `ace_kernel_profile_set` covering invoke/launch/invoke_async/launch_async/gateway; no implicit sync | IMPLEMENTED | - | `test_profile.c` (5 callback records including `ace_kernel_invoke_async`) |
 | OPT-A02 | Native kernel gateway + launch statistics | Strata native cuBLAS/rocBLAS fallback | `ace_gateway_register_kernel`, `ace_gateway_launch[_on_stream]`, `ace_gateway_stats`, `ace_native_module_load*` | IMPLEMENTED | - | `test_gateway.c`, `test_native_interop.c` |
 | OPT-A03 | Version-guarded BLAS solution table `(arch, lib_version, shape/stride/workspace)` | Strata `tuning/rocblas/`: default rocBLAS up to 6× slower than best solution; `getAlgoName()` V2 IDs; main repo per-arch hipBLASLt tables (`gfx1100-hipblaslt-100100.txt`, `gfx1151-hipblaslt-100401.txt`) selected automatically, ROCm 7.14.1 prefill 1.80–2.02× | Gateway has no shape/version keyed solution registry | NOT IMPLEMENTED | P1 / G11 | `ace_gateway_register_solution()` + guarded fallback on arch/lib mismatch |
-| OPT-A04 | Calibration tool (`tune_rocblas` analogue) | Strata `tune_rocblas` built for gfx906 | None | NOT IMPLEMENTED | P1 / G11 | Shape-sweep calibration utility producing version-guarded solution tables |
+| OPT-A04 | Calibration tool (`tune_rocblas` analogue) | Strata `tune_rocblas` built for gfx906 | `tools/ace_tune_configs.c` → `bin/ace_tune_configs` (built via top-level `add_subdirectory(tools)`), sharing O12 measurement session, bit-exact and ≥3% gain + confirmation gates; sweeps `--shapes` × block/unroll/`max_regs` on 4 built-in portable kernels for `--device <type>[:idx]`; emits atomic version/device/kernel-hash guarded `# ACE-AUTOTUNE-TABLE v1` solution tables via `--out` / `--emit-table` and reloads them in O12 through `ACE_AUTOTUNE_TABLE` or persist dir. Scope: built-in representative calibration kernels (FP32), not arbitrary user-supplied binary kernels | IMPLEMENTED | P1 / G11 | Shape-sweep calibration utility producing version-guarded solution tables with `--verify` (`--verify` exit 0 pass, 1 verify failure, 2 guard mismatch); M3: CUDA `at_block_sum/4096` recorded 18.71% gain and verified 18.14% (1/1 PASS), CPU table verified on CUDA rejected with guard mismatch and rc=2; `Calibration_Tool_Test` in CTest passes |
 | OPT-A05 | Opt-in phase-level GPU timing via stream events | Strata `KERNEL_TIMING_BREAKDOWN.md`: 26 prefill phases + decode window breakdown | Host-only `ace_kernel_profile_set`; `ace_event_*` can be composed by users, no phase API | NOT IMPLEMENTED | P1 / G12 | `ace_phase_profile_set()` with opt-in stream events, never implicit in launch path |
 | OPT-A06 | Reproducible A/B harness (restart-per-arm, median of N, output-equality gate) | Strata `bench/prefill_ab.py`, `decode_ab.py`, `run_ab.sh`; 70 tuning configs; positive & negative results logged; main repo `BENCHMARK_PROTOCOL.md`, interleaved pairs and 10-prompt byte-identical gates | `tests/lib/ace_ab.h` + `tests/test_ab_harness.c`: fresh child process per arm, median of N trials, FNV-1a 64-bit output-equality gate; `AB_Harness_Test` runs `ACE_BUFFER_POOL` and `ACE_FORCE_CPU_ISA` A/B pairs | IMPLEMENTED | - | `AB_Harness_Test` PASS (gate accepts bit-identical arms, rejects intentional mismatch); negative single-call AVX2 `dot4_i8` result logged in §2.8.11; next: tiered gate (bitwise / bounded-drift per Q05) |
 | OPT-A07 | Device/architecture default configuration profiles (internal, user-override-wins, quality-gated) | Strata main `core/arch_defaults.cpp` + `arch_defaults.hpp`: per-arch tables for gfx1200/1201 (RDNA4), gfx1150/1151 (Strix Halo), gfx1103/780M, sm_86/70/60/120/121 of exact (bit-identical, with byte-identical verification notes and measured gains); bit-changing switches (`PF_GEMM`, `PF_FUSED`, `HIP_WMMA`, `HC_Q8`) only opt-in or KL-gated; user-set values never overridden; `STRATA_GFX*_DEFAULTS=0` / `STRATA_DEFAULTS=026` rollback; `nv_defaults.hpp` per-card tables; SM-count-conditional routing (RTX 5070 48 SM: `PF_FUSED` −4.7%) | No internal per-device default configuration profiles: `ace_compile_config_t` is zero-defaulted, only launch geometry has an internal heuristic (O10) | NOT IMPLEMENTED | P1 / G13 | Internal profile keyed by calibrated device identity (A09) + backend/driver/framework version; every entry carries a bit-exact or bounded-drift gate (Q05) with measured evidence; explicit caller `ace_compile_config_t`/`ace_launch_config_t` always wins; env rollback only for A/B; stale profile invalidates to the calibrated heuristic |
@@ -1554,13 +1658,13 @@ items are excluded. Detailed acceptance criteria live in §5.3. The magnitude-so
 - **G7 + G10**: OPT-M05, M06, M07, Q03, Q04
 - **G5 + G6**: OPT-P01
 - **Launch floor**: OPT-O06, O07, B03, B07
-- **Headroom P0**: OPT-A09 (device self-calibration), O12 (autotuner),
-  O13 (transparent submission/auto-graph) (B17 landed — §2.8.14)
+- **Headroom P0**: OPT-A09 (device self-calibration),
+  O13 (transparent submission/auto-graph) (B17 landed — §2.8.14; O12 core landed — §2.8.15)
 
 #### P1 — Compute, numeric contracts and tuning
 - **G8 + G9**: OPT-T02, T04, T05, T09, T10, B16
 - **G10 + G7**: OPT-Q06, T12, M04
-- **G11 + G12**: OPT-A03, A04, A05, S06, S07, B06 (M09, A06 landed)
+- **G11 + G12**: OPT-A03, A05, S06, S07, B06 (M09, A06, A04 landed)
 - **Codegen stability**: OPT-O09, P05 (C10 landed)
 - **Headroom P1**: OPT-C11 (persistent compile cache), C12 (vector-width
   polymorphism), M14 (pinned staging + async DMA), T13 (CPU matrix engines), B19 (CPU topology)
@@ -1629,6 +1733,13 @@ items are excluded. Detailed acceptance criteria live in §5.3. The magnitude-so
 | 2026-12-30 | OPT-B20 (new) | `PARTIAL` | Strata main driver/hardware errata guards (bounded spins, 2 MiB duplicate-page check, `-fp-model=precise`, THP/KFD reset avoidance, `SYCL_CACHE_PERSISTENT=0`); ACE has ad-hoc workarounds (B09/B10/B13) but no unified device/driver-keyed guard registry | this commit |
 | 2026-12-30 | OPT-B17 | `NOT IMPLEMENTED` → `IMPLEMENTED` | `include/ace.h`: instance-member coordinates remove per-element `thread_local` writes from `_ACE_CPU_RANGE_BODY`; GCC x86-64 baseline + AVX2+FMA multiversioning (`fp-contract=off`) selected by `ace_cpu_isa_caps()`; MinGW `fmaf` fallback fixed to double-intermediate single rounding; M2 vec_add 9.38→17.8–18.9 GB/s, fma_peak_est 1.78→324–366 GFLOPS, `CPU_ISA_Tiers_Test` + `AB_Harness_Test` bit-identical gates | `b8522cb` |
 | 2026-12-30 | OPT-B17 (continuation) | refined (`IMPLEMENTED`) | Clang x86-64 now also emits the AVX2+FMA variant (`#pragma clang attribute push(target("avx2,fma"))` + `#pragma clang fp contract(off)`), enabling the tier on the llvm-mingw build; M1 Clang `fma_peak_est` 5.22→53.02 GFLOPS (~10.2×), vec_add unchanged 17.1–17.8 GB/s, `CPU_ISA_Tiers_Test` bit-identical base/avx2/default, full `ctest` 27/27; negative result logged for CUDA pinned staging probe (§2.8.15, reverted) | this commit |
+| 2026-12-31 | OPT-A09 / OPT-B13 | `NOT IMPLEMENTED` → `PARTIAL` | OpenCL: first-use compile-and-run subgroup correctness self-probe (same built-ins as native path, scalar reference check; failure/mismatch falls back to wave=1; probed width adopted; `ACE_OCL_SUBGROUPS=0/1` debug override only) — internal mechanism, no new public tuning API; CPU physical cores + Vulkan vendor-extension CU from `fb0ef43` now tracked under A09; `tests/test_device_calibration.c` (`Device_Calibration_Test`) verifies kernel wave view, shuffle exchange semantics and env override on all 8 local devices | this commit |
+| 2026-12-31 | OPT-C11 | `NOT IMPLEMENTED` → `IMPLEMENTED` | Persistent cross-process compiled-artifact cache implemented internally (no caller tuning API): shared core cache with 128-bit content key, integrity-checked header, atomic writes and size/count LRU trim; CUDA PTX / HIP code object / OpenCL program binary / Vulkan SPIR-V hooks; corrupt or incompatible artifacts fall back to recompilation. Local first-invoke latency (cold → warm, separate processes): CUDA 27.4→1.4 ms, HIP 167.6→15.6 ms, OpenCL 31.0→2.0 ms, Vulkan NVIDIA 64.2→1.6 ms. `tests/test_compile_cache.c` (`Compile_Cache_Test`) verifies store/hit/corrupt-fallback/`ACE_CACHE=0`/key isolation per available JIT device | this commit |
+| 2026-12-31 | OPT-B19 | `NOT IMPLEMENTED` → `PARTIAL` | CPU block-level dispatch now executes multiple block groups concurrently inside one OpenMP team (per-group barrier + shared-memory slice, correct semantics for BARRIER/ACE_SHARED), and large-input CPU auto geometry selects block=4 so non-power-of-two core counts fill all cores; combined with earlier physical-core `compute_units` (fb0ef43). Local block-reduction A/B at n=1,048,576: 99.5 ms/launch (block=4, 5 groups) vs 296.9 ms/launch (block=16, 1 group) = 2.98×. Shared-memory overflow tracking moved to an atomic flag so any group's overflow is observed. `test_launch_geometry` adds `concurrent_block_groups` across all 8 devices; portability suite unchanged | this commit |
+| 2026-12-31 | OPT-M13 | refined (`IMPLEMENTED`) | Vulkan staging/memory policy: cached non-coherent host staging fallback with explicit flush/invalidate (`vkFlush/InvalidateMappedMemoryRanges`), heap-size-aware device-local choice for regular and managed buffers (avoid tiny BAR windows; keep UMA direct mapping), managed memory coherent/cached preference. Local `bench_backends VULKAN`: Intel ARL d2h 0.18→8.31 GB/s, d2d 6.31→21.23 GB/s; NVIDIA A3000 d2d 83→95 GB/s, memset 22.6→176.7 GB/s; RADV/llvmpipe unchanged; `Memory_Test`, `Async_Copy_Test`, `Pipeline_Test`, `Native_Interop_Test` pass | this commit |
+| 2026-12-31 | OPT-O06 / OPT-M14 | `IMPLEMENTED` (refined) / evaluated negative | Vulkan `vk_wait_fence_fast` bounded-poll wait replaces blocking `vkWaitForFences` in sync launch, stream/event sync: NVIDIA A3000 sync launch 34.5→21.8 µs (1.58×), RADV 37.0→31.9 µs, event round-trip NVIDIA 26.0→17.9 µs; `bench_backends VULKAN`. OPT-M14 pinned/async host transfer locally measured negative (link already saturated at ~6.5 GB/s by pageable path; pinned staging adds host memcpy; Vulkan chunk pipeline no stable gain, experiment reverted) and documented in the M14 row | this commit |
+| 2027-01-01 | OPT-O12 | `NOT IMPLEMENTED` → `IMPLEMENTED` | Internal opt-in (`ACE_AUTOTUNE`) hotspot-triggered launch/compile autotuner in `src/core/engine_autotune.c`: private-buffer snapshot sessions on dedicated internal stream with event bracketing, untimed warm-up + min-of-batches timing, bit-exact + ≥3% gain + back-to-back confirmation gates, per-key negative-result caching, persistence and version-guarded offline seed loading; hooked only into auto-geometry branches of `engine_kernel.c` (explicit launch/compile configs always win); `ace_device_props` static hardware cache cuts CUDA prop query 443.9→0.34 µs. `tests/test_autotune.c` (`Autotune_Unit_Test`, `Autotune_Online_Test`) + `bench_autotune` (`Autotune_Bench_Test`); M3 hot reduction 1.45× CUDA, 1.50–1.63× HIP, 1.11× OpenCL; cold resolve 120–134 ns; full `ctest` 34/34 on M3 (CPU/CUDA/OpenCL/Vulkan×4/HIP; Metal untested) | `48eb077` + `7150a8b` |
+| 2027-01-01 | OPT-A04 | `NOT IMPLEMENTED` → `IMPLEMENTED` | `tools/ace_tune_configs.c` (`bin/ace_tune_configs`) shape-sweep calibration utility sharing O12 measurement session and gates over 4 built-in portable kernels; emits atomic version/device/kernel-hash guarded `# ACE-AUTOTUNE-TABLE v1` tables (`--out`/`--emit-table`) consumed by O12 (`ACE_AUTOTUNE_TABLE`), `--verify` re-measurement (rc 0 pass / 1 verify fail / 2 guard mismatch); M3 CUDA gated entry verified 18.14% vs recorded 18.71%, cross-device CPU table on CUDA rejected rc=2; `Calibration_Tool_Test` in CTest | `0bf6b47` + `7150a8b` |
 
 ### 6.4 Verification Coverage and Limitations
 
@@ -2618,12 +2729,3 @@ profiles and multi-device primitives).
   `tests/lib/ace_ab.h`
 
 
-
-
-
-
-| 2026-12-31 | OPT-A09 / OPT-B13 | `NOT IMPLEMENTED` → `PARTIAL` | OpenCL: first-use compile-and-run subgroup correctness self-probe (same built-ins as native path, scalar reference check; failure/mismatch falls back to wave=1; probed width adopted; `ACE_OCL_SUBGROUPS=0/1` debug override only) — internal mechanism, no new public tuning API; CPU physical cores + Vulkan vendor-extension CU from `fb0ef43` now tracked under A09; `tests/test_device_calibration.c` (`Device_Calibration_Test`) verifies kernel wave view, shuffle exchange semantics and env override on all 8 local devices | this commit |
-| 2026-12-31 | OPT-C11 | `NOT IMPLEMENTED` → `IMPLEMENTED` | Persistent cross-process compiled-artifact cache implemented internally (no caller tuning API): shared core cache with 128-bit content key, integrity-checked header, atomic writes and size/count LRU trim; CUDA PTX / HIP code object / OpenCL program binary / Vulkan SPIR-V hooks; corrupt or incompatible artifacts fall back to recompilation. Local first-invoke latency (cold → warm, separate processes): CUDA 27.4→1.4 ms, HIP 167.6→15.6 ms, OpenCL 31.0→2.0 ms, Vulkan NVIDIA 64.2→1.6 ms. `tests/test_compile_cache.c` (`Compile_Cache_Test`) verifies store/hit/corrupt-fallback/`ACE_CACHE=0`/key isolation per available JIT device | this commit |
-| 2026-12-31 | OPT-B19 | `NOT IMPLEMENTED` → `PARTIAL` | CPU block-level dispatch now executes multiple block groups concurrently inside one OpenMP team (per-group barrier + shared-memory slice, correct semantics for BARRIER/ACE_SHARED), and large-input CPU auto geometry selects block=4 so non-power-of-two core counts fill all cores; combined with earlier physical-core `compute_units` (fb0ef43). Local block-reduction A/B at n=1,048,576: 99.5 ms/launch (block=4, 5 groups) vs 296.9 ms/launch (block=16, 1 group) = 2.98×. Shared-memory overflow tracking moved to an atomic flag so any group's overflow is observed. `test_launch_geometry` adds `concurrent_block_groups` across all 8 devices; portability suite unchanged | this commit |
-| 2026-12-31 | OPT-M13 | refined (`IMPLEMENTED`) | Vulkan staging/memory policy: cached non-coherent host staging fallback with explicit flush/invalidate (`vkFlush/InvalidateMappedMemoryRanges`), heap-size-aware device-local choice for regular and managed buffers (avoid tiny BAR windows; keep UMA direct mapping), managed memory coherent/cached preference. Local `bench_backends VULKAN`: Intel ARL d2h 0.18→8.31 GB/s, d2d 6.31→21.23 GB/s; NVIDIA A3000 d2d 83→95 GB/s, memset 22.6→176.7 GB/s; RADV/llvmpipe unchanged; `Memory_Test`, `Async_Copy_Test`, `Pipeline_Test`, `Native_Interop_Test` pass | this commit |
-| 2026-12-31 | OPT-O06 / OPT-M14 | `IMPLEMENTED` (refined) / evaluated negative | Vulkan `vk_wait_fence_fast` bounded-poll wait replaces blocking `vkWaitForFences` in sync launch, stream/event sync: NVIDIA A3000 sync launch 34.5→21.8 µs (1.58×), RADV 37.0→31.9 µs, event round-trip NVIDIA 26.0→17.9 µs; `bench_backends VULKAN`. OPT-M14 pinned/async host transfer locally measured negative (link already saturated at ~6.5 GB/s by pageable path; pinned staging adds host memcpy; Vulkan chunk pipeline no stable gain, experiment reverted) and documented in the M14 row | this commit |

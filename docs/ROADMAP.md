@@ -15,10 +15,15 @@ internalizes dispatch. Every item is verified by `ctest` before commit.
   and layout helpers (OPT-M04/M05), async global→shared copy (OPT-M08), double-buffered pipeline
   (OPT-B02).
 - **Internal runtime mechanisms**: launch-geometry auto-tuning (OPT-O10 / partial OPT-B16),
+  hotspot-triggered internal launch/compile autotuner (OPT-O12, core landed 2027-01-01: opt-in block +
+  `unroll` search on private-buffer snapshots with bit-exact + ≥3% gain gates and version-guarded seed
+  tables),
   internal device buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
   lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast indexing, Vulkan stream-host
   callback (OPT-P05).
-- **Measurement / validation**: `bench_launch_floor` (OPT-O06), `bench_launch_geometry`
+- **Measurement / validation**: `bench_launch_floor` (OPT-O06), `ace_tune_configs` shape-sweep
+  calibration tool with `--verify` and version-guarded solution tables (OPT-A04, landed 2027-01-01),
+  `bench_autotune` (OPT-O12 A/B), `bench_launch_geometry`
   (buffer sizing + per-path warm-up fixed), full cross-backend regression on current Windows host
   (25/25, 5 devices) and Linux baseline (22/22, 8 devices). Details and measurements:
   [`PERFORMANCE.md`](PERFORMANCE.md); verified device inventory: [`DEVICES.md`](DEVICES.md).
@@ -91,9 +96,11 @@ identifies device capabilities and tunes internally. Priority order by magnitude
    Remaining: AVX-512/VNNI/AMX tiers, MSVC equivalent (Clang x86-64 landed 2026-12-30),
    explicit SIMD/restrict hints (C12), CPU matrix-engine lowering (T13), and GEMM tile-loop
    vectorization.
-3. **P0 — Internal autotuner (OPT-O12)**: hotspot-triggered launch/compile-config search
-   (block/grid/unroll/tile/vector width) with per-kernel×device×shape cache; heuristic default
-   from calibrated properties; never changes host-only public profiling semantics.
+3. **Autotuner extended search space (OPT-O12 core landed 2027-01-01, `PERFORMANCE.md` §2.8.15)**:
+   online block + `unroll` hotspot-tuned search with per-kernel×device×shape cache and offline
+   calibration (`ace_tune_configs`, OPT-A04) are implemented. Remaining extensions: persistent-grid
+   strategy candidates, `tile_size` and vector-width rewrites, and deeper A09 calibrated properties
+   feeding candidate generation.
 4. **P0 — Transparent submission batching / auto-graph mode (OPT-O13)**: merge async
    submissions on all backends (Vulkan already batches 32), optional documented auto-capture of
    repeated launch sequences; sync API semantics unchanged by default.
