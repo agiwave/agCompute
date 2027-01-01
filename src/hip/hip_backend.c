@@ -71,7 +71,8 @@ static void hip_ops_init(void) {
                             ACE_COMPILE_KNOB_FAST_MATH |
                             ACE_COMPILE_KNOB_MAX_THREADS |
                             ACE_COMPILE_KNOB_OPT_LEVEL |
-                            ACE_COMPILE_KNOB_CARVEOUT;
+                            ACE_COMPILE_KNOB_CARVEOUT |
+                            ACE_COMPILE_KNOB_VECTOR_WIDTH;
     hip_register_ext_ops(&hip_ops);
 }
 

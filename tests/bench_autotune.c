@@ -84,6 +84,17 @@ ACE_KERNEL(at_bench_grid_scale,
     }
 )
 
+/* OPT-C12：设备无关向量访存工作负载，与标量基线逐位一致；
+ * 源码不引用任何后端或设备属性，向量宽度由框架自动搜索（1/2/4）。 */
+ACE_KERNEL(at_bench_vec_scale,
+    void at_bench_vec_scale(int n, float alpha, const float* in, float* out) {
+        int base = GID * ACE_VEC_WIDTH;
+        ACE_VEC_LOAD(in, base, n, v);
+        for (int l = 0; l < ACE_VEC_WIDTH; ++l) v[l] = v[l] * alpha + 0.0001f;
+        ACE_VEC_STORE(out, base, n, v);
+    }
+)
+
 static double time_fixed(ace_device_t dev, ace_kernel_t k, size_t block, size_t n,
                          void** args, size_t* sizes, int nargs, int iters) {
     ace_launch_config_t cfg = ace_launch_1d(n, block);
@@ -223,6 +234,61 @@ static int bench_grid(ace_device_t dev, size_t n, double* best_speedup) {
     return 1;
 }
 
+/* OPT-C12：向量宽度维度 A/B（标量基线 vs 自动调优），同一内核与同一几何，
+ * 只改变框架选定的 ACE_VEC_WIDTH 编译特化，逐位一致门禁保证语义不变。 */
+static int bench_vec(ace_device_t dev, size_t n, double* best_speedup) {
+    ace_kernel_t k = _ace_get_at_bench_vec_scale();
+    size_t bytes = n * sizeof(float);
+    ace_buffer_t in = NULL, out = NULL;
+    if (ace_buffer_alloc(dev, bytes, &in) != ACE_OK ||
+        ace_buffer_alloc(dev, bytes, &out) != ACE_OK) {
+        if (in) ace_buffer_free(in);
+        if (out) ace_buffer_free(out);
+        return 0;
+    }
+    float* host = (float*)calloc(n, sizeof(float));
+    if (host) {
+        for (size_t i = 0; i < n; i++) host[i] = 0.25f;
+        ace_buffer_write(in, host, bytes);
+        free(host);
+    }
+    int bn = (int)n;
+    float alpha = 1.25f;
+    void* args[] = { &bn, &alpha, in, out };
+    size_t sizes[] = { sizeof(int), sizeof(float), ACE_ARG_BUFFER, ACE_ARG_BUFFER };
+    size_t base_block = ace_device_auto_launch_1d(dev, k, n).block[0];
+
+    /* 预热标量 JIT 产物；显式默认配置禁止 O12 介入，作为纯标量基线 */
+    ace_compile_config_t scalar_cfg = ace_compile_default();
+    ace_launch_config_t scalar_lc = ace_launch_1d(n, base_block);
+    ace_kernel_set_config(k, &scalar_cfg);
+    for (int i = 0; i < 3; i++)
+        ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &scalar_lc, args, sizes, 4);
+    double bu = time_fixed(dev, k, base_block, n, args, sizes, 4, 40);
+
+    /* 恢复未设置显式配置，触发 O12 向量宽度（及块）自动搜索 */
+    ace_kernel_set_config(k, NULL);
+    ace_launch_config_t auto_cfg = ace_launch_1d(n, 0);
+    for (int i = 0; i < 12; i++)
+        ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &auto_cfg, args, sizes, 4);
+    double best_tu = 1e30;
+    for (int b = 0; b < 5; b++) {
+        double t0 = now_us();
+        for (int i = 0; i < 40; i++)
+            ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &auto_cfg, args, sizes, 4);
+        ace_device_sync(dev);
+        double dt = (now_us() - t0) / 40.0;
+        if (dt < best_tu) best_tu = dt;
+    }
+    double speedup = best_tu > 0.0 ? bu / best_tu : 1.0;
+    printf("vec_scale,vector,speedup,%.3f,scalar=%.2fus,tuned=%.2fus\n",
+           speedup, bu, best_tu);
+    if (speedup > *best_speedup) *best_speedup = speedup;
+    ace_buffer_free(in);
+    ace_buffer_free(out);
+    return 1;
+}
+
 /* 4 个真实元素内核（支持全部 dtype），各配 13 个桶 × 8 种主 dtype = 416 个独立 O12 键。
  * 用主 dtype 区分缓存键走的是完全常规的用户调用路径，不触碰 dtype2 特殊分支。 */
 #define AT_DEF_COLD_KERNEL(name, expr) \
@@ -352,6 +418,7 @@ int main(int argc, char** argv) {
             bench_hot(dev, _ace_get_at_bench_reduce(), "reduction_16k", 16384, 1, &best_speedup);
             bench_hot(dev, _ace_get_at_bench_scale(), "scale_4k", 4096, 0, &best_speedup);
             bench_grid(dev, (size_t)1 << 17, &best_speedup);
+            bench_vec(dev, (size_t)1 << 20, &best_speedup);
             bench_cold(dev);
             printf("# device=%s:%d best_hot_speedup=%.3f\n", names[t], idx, best_speedup);
             ace_device_release(dev);

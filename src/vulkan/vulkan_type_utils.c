@@ -494,6 +494,9 @@ static const char* VK_MIXED_PREFIX =
     "#define k_vstore4f_a(p, i, a, b, c, d) k_vstore4f(p, i, a, b, c, d)\n"
     "#define k_vload4u_a(p, i, a, b, c, d) k_vload4u(p, i, a, b, c, d)\n"
     "#define k_vstore4u_a(p, i, a, b, c, d) k_vstore4u(p, i, a, b, c, d)\n"
+    /* OPT-C12：设备无关向量访存（GLSL 无指针重解释，由驱动合并连续分量访问） */
+    "#define ACE_VEC_LOAD(p, base, n, vals) float vals[ACE_VEC_WIDTH]; do { int _ab = int(base); int _an = int(n); for (int _al = 0; _al < ACE_VEC_WIDTH; ++_al) vals[_al] = (_ab + _al < _an) ? float((p)[_ab + _al]) : 0.0f; } while (false)\n"
+    "#define ACE_VEC_STORE(p, base, n, vals) do { int _ab = int(base); int _an = int(n); for (int _al = 0; _al < ACE_VEC_WIDTH; ++_al) if (_ab + _al < _an) (p)[_ab + _al] = float(vals[_al]); } while (false)\n"
     "#define k_f16x2_to_f32(h2, a, b) do { uint _h=uint(h2); (a)=k_f16_to_f32(uint16_t(_h & 0xFFFFu)); (b)=k_f16_to_f32(uint16_t((_h >> 16) & 0xFFFFu)); } while (false)\n"
     "#define k_bf16x2_to_f32(h2, a, b) do { uint _h=uint(h2); (a)=k_bf16_to_f32(uint16_t(_h & 0xFFFFu)); (b)=k_bf16_to_f32(uint16_t((_h >> 16) & 0xFFFFu)); } while (false)\n"
     "float k_f16x2_dot(uint a, uint b, float c) {\n"

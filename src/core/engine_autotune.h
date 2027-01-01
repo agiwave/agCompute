@@ -70,10 +70,11 @@ ACE_API int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel
                                            ace_autotune_choice_t* out, int max_out);
 
 /* 内核源码引用的编译期调优宏位掩码（ACE_AUTOTUNE_KNOB_*）：
- * 内核用 ACE_TILE / ACE_UNROLL 表达设备无关的分块/展开自由度时非零，
+ * 内核用 ACE_TILE / ACE_UNROLL / ACE_VEC_WIDTH 表达设备无关的分块/展开/向量自由度时非零，
  * 框架据此开启编译配置自动调优；普通内核为 0，不付出任何调优开销。 */
 #define ACE_AUTOTUNE_KNOB_TILE   1
 #define ACE_AUTOTUNE_KNOB_UNROLL 2
+#define ACE_AUTOTUNE_KNOB_VECTOR  4
 ACE_API int ace_autotune_kernel_tunables(ace_kernel_t kernel);
 
 /* 固定启动几何（显式 block 或多维自动几何）下的编译配置候选：
@@ -96,7 +97,7 @@ ACE_API ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t 
 /* 固定启动几何路径的编译配置自适配（显式 block / 2D / 3D 自动几何）：
  * 不改动调用方给定的 grid/block/shared_mem/dtype2，仅在以下条件全部满足时
  * 按设备画像与形状搜索编译配置（逐位一致且 ≥3% 增益 + 二次确认，带持久化
- * 守卫与剖析隔离）：内核引用了 ACE_TILE/ACE_UNROLL、模板未设置显式编译配置、
+ * 守卫与剖析隔离）：内核引用了 ACE_TILE/ACE_UNROLL/ACE_VEC_WIDTH、模板未设置显式编译配置、
  * 后端声明并消费编译字段、ACE_AUTOTUNE 开启（默认）且达到热点阈值。
  * 返回选中的内部只读配置指针（生命周期至 ace_cleanup）；无则返回 NULL。
  * 调用方未达到热点时仅一次缓存查询，零额外编译/启动。 */

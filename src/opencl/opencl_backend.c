@@ -187,7 +187,8 @@ static void ocl_ops_init(void) {
     ocl_ops.backend_name = "OpenCL";
     ocl_ops.runtime_caps = ACE_RUNTIME_CAP_NATIVE_HANDLE;
     ocl_ops.compile_knobs = ACE_COMPILE_KNOB_TILE | ACE_COMPILE_KNOB_UNROLL |
-                            ACE_COMPILE_KNOB_FAST_MATH;
+                            ACE_COMPILE_KNOB_FAST_MATH |
+                            ACE_COMPILE_KNOB_VECTOR_WIDTH;
     ocl_register_ext_ops(&ocl_ops);
 }
 

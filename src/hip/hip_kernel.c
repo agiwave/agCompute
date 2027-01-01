@@ -84,7 +84,7 @@ static ace_error_t compile_and_cache_kernel(hip_device_t* d, ace_kernel_def_t* k
     opts[opt_count++] = "-D__HIP_PLATFORM_AMD__=1";
 
     /* 每核编译配置 */
-    char hip_unroll_opt[128], hip_tile_opt[128];
+    char hip_unroll_opt[128], hip_tile_opt[128], hip_vec_opt[128];
     if (kernel_def->config) {
         const ace_compile_config_t* cc = (const ace_compile_config_t*)kernel_def->config;
         if (cc->fast_math) opts[opt_count++] = "-ffast-math";
@@ -95,6 +95,10 @@ static ace_error_t compile_and_cache_kernel(hip_device_t* d, ace_kernel_def_t* k
         if (cc->tile_size > 0) {
             snprintf(hip_tile_opt, sizeof(hip_tile_opt), "-DACE_TILE=%d", cc->tile_size);
             opts[opt_count++] = hip_tile_opt;
+        }
+        if (cc->vector_width > 0) {
+            snprintf(hip_vec_opt, sizeof(hip_vec_opt), "-DACE_VEC_WIDTH=%d", cc->vector_width);
+            opts[opt_count++] = hip_vec_opt;
         }
     }
 

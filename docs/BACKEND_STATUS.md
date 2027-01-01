@@ -131,7 +131,8 @@ Each backend contains:
   persistent grid, raised by the internal OPT-A09 calibrated effective-parallelism bound when
   available — fixes Vulkan placeholder `compute_units=1`), `k_nt_load`/`k_prefetch` (non-temporal
   load / L2 prefetch with documented degradation), `k_swizzle_xor`/`k_lds_pad` (bank-conflict
-  layout helpers) — one source, five backends
+  layout helpers), `ACE_VEC_WIDTH`/`ACE_VEC_LOAD`/`ACE_VEC_STORE` (device-agnostic vector-width
+  DSL tuned per device by OPT-O12 behind bit-exact gates) — one source, five backends
 
 ### Architectural Advantages
 

@@ -190,7 +190,7 @@ size_t ace_autotune_shape_bucket(size_t n) {
 static int at_config_nondefault(const ace_compile_config_t* c) {
     return c->tile_size || c->unroll || c->fast_math || c->flags ||
            c->max_threads || c->max_regs || c->opt_level ||
-           c->min_blocks_per_cu || c->shared_carveout;
+           c->min_blocks_per_cu || c->shared_carveout || c->vector_width;
 }
 
 /* ============================================================================
@@ -315,16 +315,16 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
     unsigned long long khash = 0, bucket = 0;
     int dtype = 0, dtype2 = 0, block = 0, mt = 0, mr = 0, ol = 0;
     int unroll = 0, tile = 0, fm = 0, bit_exact = 0;
-    int mb = 0, carve = 0;
+    int mb = 0, carve = 0, vec = 0;
     double gain = 0.0;
     unsigned long long shape_n = 0;
     unsigned long long grid = 0;
     int n = sscanf(line,
-                   "%127s %llu %d %d %llu %llu %d %d %d %d %d %d %d %lf %d %d %d %llu",
+                   "%127s %llu %d %d %llu %llu %d %d %d %d %d %d %d %lf %d %d %d %llu %d",
                    kname, &khash, &dtype, &dtype2, &bucket, &shape_n,
                    &block, &mt, &mr, &ol, &unroll, &tile, &fm,
-                   &gain, &bit_exact, &mb, &carve, &grid);
-    if ((n != 15 && n != 17 && n != 18) || block <= 0) return 0;
+                   &gain, &bit_exact, &mb, &carve, &grid, &vec);
+    if ((n != 15 && n != 17 && n != 18 && n != 19) || block <= 0) return 0;
     memset(r, 0, sizeof(*r));
     snprintf(r->kernel_name, sizeof(r->kernel_name), "%s", kname);
     r->kernel_hash = khash;
@@ -341,7 +341,8 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
     r->choice.config.fast_math = fm;
     r->choice.config.min_blocks_per_cu = mb;
     r->choice.config.shared_carveout = carve;
-    r->choice.grid = (n == 18 && grid > 0 && grid <= (1ull << 30)) ? (size_t)grid : 0;
+    r->choice.config.vector_width = (n == 19) ? vec : 0;
+    r->choice.grid = (n >= 18 && grid > 0 && grid <= (1ull << 30)) ? (size_t)grid : 0;
     r->gain_pct = gain;
     r->bit_exact = bit_exact ? 1 : 0;
     return 1;
@@ -349,14 +350,14 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
 
 static void at_format_record(char* buf, size_t cap, const ace_autotune_record_t* r) {
     snprintf(buf, cap,
-             "%.127s %llu %d %d %llu %zu %zu %d %d %d %d %d %d %.3f %d %d %d %zu",
+             "%.127s %llu %d %d %llu %zu %zu %d %d %d %d %d %d %.3f %d %d %d %zu %d",
              r->kernel_name, r->kernel_hash, r->dtype, r->dtype2, r->bucket,
              (size_t)r->shape_n, r->choice.block, r->choice.config.max_threads, r->choice.config.max_regs,
              r->choice.config.opt_level, r->choice.config.unroll,
              r->choice.config.tile_size, r->choice.config.fast_math,
              r->gain_pct, r->bit_exact ? 1 : 0,
              r->choice.config.min_blocks_per_cu, r->choice.config.shared_carveout,
-             r->choice.grid);
+             r->choice.grid, r->choice.config.vector_width);
 }
 
 int ace_autotune_read_table(const char* path, ace_device_t dev,
@@ -435,7 +436,7 @@ int ace_autotune_write_table(const char* path, ace_device_t dev,
     fprintf(f, "# guard_string=%s\n", guard);
     fprintf(f, "# columns=kernel,kernel_hash,dtype,dtype2,bucket,shape_n,block,max_threads,"
                "max_regs,opt_level,unroll,tile_size,fast_math,gain_pct,bit_exact,"
-               "min_blocks,shared_carveout,grid\n");
+               "min_blocks,shared_carveout,grid,vector_width\n");
     char buf[AT_LINE_MAX];
     for (int i = 0; i < total; i++) {
         at_format_record(buf, sizeof(buf), &merged[i]);
@@ -569,6 +570,9 @@ int ace_autotune_kernel_tunables(ace_kernel_t kernel) {
     int mask = 0;
     if (at_src_has_ident(tmpl->src, "ACE_TILE")) mask |= ACE_AUTOTUNE_KNOB_TILE;
     if (at_src_has_ident(tmpl->src, "ACE_UNROLL")) mask |= ACE_AUTOTUNE_KNOB_UNROLL;
+    if (at_src_has_ident(tmpl->src, "ACE_VEC_WIDTH") ||
+        at_src_has_ident(tmpl->src, "ACE_VEC_LOAD") ||
+        at_src_has_ident(tmpl->src, "ACE_VEC_STORE")) mask |= ACE_AUTOTUNE_KNOB_VECTOR;
     tmpl->tunable_mask = mask;
     return mask;
 }
@@ -710,6 +714,16 @@ static int at_fixed_compile_candidates(ace_device_t dev, ace_kernel_t kernel,
         for (int ti = 0; ti < nt && count < max_out; ti++) {
             c.config = ace_compile_default();
             c.config.tile_size = tiles[ti];
+            at_push_choice(out, &count, max_out, &c);
+        }
+    }
+    if ((knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH) && (tunables & ACE_AUTOTUNE_KNOB_VECTOR)) {
+        /* OPT-C12：内核引用 ACE_VEC_WIDTH / ACE_VEC_LOAD / ACE_VEC_STORE，
+         * 探索每线程 2/4 分量向量访存；默认 1 为基线，逐位一致门禁兜底。 */
+        const int vvals[2] = { 2, 4 };
+        for (int vi = 0; vi < 2 && count < max_out; vi++) {
+            c.config = ace_compile_default();
+            c.config.vector_width = vvals[vi];
             at_push_choice(out, &count, max_out, &c);
         }
     }
@@ -923,6 +937,16 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
                 at_push_choice(out, &count, max_out, &c);
             }
         }
+        if (bi == 0 && (knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH) &&
+            (tunables & ACE_AUTOTUNE_KNOB_VECTOR) && count < max_out) {
+            /* OPT-C12：向量宽度维度绑定启发式基线块，逐位一致 + ≥3% 增益门禁 */
+            const int vvals[2] = { 2, 4 };
+            for (int vi = 0; vi < 2 && count < max_out; vi++) {
+                c.config = ace_compile_default();
+                c.config.vector_width = vvals[vi];
+                at_push_choice(out, &count, max_out, &c);
+            }
+        }
         if ((knobs & ACE_COMPILE_KNOB_FAST_MATH) && count < max_out) {
             c.config = ace_compile_default();
             c.config.fast_math = 1;
@@ -1112,7 +1136,8 @@ static int at_choice_equal(const ace_autotune_choice_t* a, const ace_autotune_ch
            a->config.max_regs == b->config.max_regs &&
            a->config.opt_level == b->config.opt_level &&
            a->config.min_blocks_per_cu == b->config.min_blocks_per_cu &&
-           a->config.shared_carveout == b->config.shared_carveout;
+           a->config.shared_carveout == b->config.shared_carveout &&
+           a->config.vector_width == b->config.vector_width;
 }
 
 /* min-of-batches：多批计时取最小值，抑制宿主调度与频率抖动 */
@@ -1486,7 +1511,7 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
         ? ace_autotune_session_create(dev, kernel, dtype, dtype2, n, args, sizes, nargs, &baseline)
         : NULL;
     if (sess) {
-        ace_autotune_choice_t candidates[48];
+        ace_autotune_choice_t candidates[64];
         int ncand = ace_autotune_search_candidates(dev, kernel, n, candidates, 48);
         int ok = ace_autotune_search_best(dev, kernel, sess, &baseline,
                                           candidates, ncand, at_repeats(),

@@ -320,6 +320,12 @@ static inline void ace_device_prelude(const ace_kernel_device_env_t* env,
         "#ifndef ACE_UNROLL\n"
         "#define ACE_UNROLL 1\n"
         "#endif\n"
+        /* 向量访存宽度（OPT-C12）：内核用 ACE_VEC_WIDTH / ACE_VEC_LOAD /
+         * ACE_VEC_STORE 表达与设备无关的向量并行度；默认 1 始终为标量语义，
+         * 框架按设备画像与实测门禁覆写为 2/4。 */
+        "#ifndef ACE_VEC_WIDTH\n"
+        "#define ACE_VEC_WIDTH 1\n"
+        "#endif\n"
         "#ifndef ACE_ARCH_IS\n"
         "#define ACE_ARCH_IS(x) ((ACE_DEVICE_ARCH_TIER == (x)) ? 1 : 0)\n"
         "#endif\n"
@@ -453,6 +459,7 @@ static inline int ace_kernel_cache_key(const ace_kernel_def_t* def) {
         key ^= (unsigned)c->opt_level * 0x9e3779b9u;
         key ^= (unsigned)c->min_blocks_per_cu * 0x85ebca77u;
         key ^= (unsigned)c->shared_carveout * 0xc2b2ae3du;
+        key ^= (unsigned)c->vector_width * 0x27d4eb2du;
         key ^= c->flags;
     }
     /* 保证正值（后端用 int 键，负 id 的 native kernel 不走 JIT 缓存） */
@@ -535,6 +542,9 @@ static inline const char* ace_ocl_build_options(const ace_kernel_def_t* def,
         }
         if (c->tile_size > 0) {
             used += (size_t)snprintf(buf + used, cap - used, "-DACE_TILE=%d ", c->tile_size);
+        }
+        if (c->vector_width > 0) {
+            used += (size_t)snprintf(buf + used, cap - used, "-DACE_VEC_WIDTH=%d ", c->vector_width);
         }
         (void)used;
     }
@@ -662,6 +672,7 @@ typedef struct ace_native_ops_s {
 #define ACE_COMPILE_KNOB_OPT_LEVEL   (1u << 5)
 #define ACE_COMPILE_KNOB_MIN_BLOCKS  (1u << 6)
 #define ACE_COMPILE_KNOB_CARVEOUT    (1u << 7)
+#define ACE_COMPILE_KNOB_VECTOR_WIDTH (1u << 8)
 
 typedef struct {
     ace_error_t (*init)(ace_backend_info_t* info);

@@ -56,6 +56,12 @@ static ace_error_t compile_spirv(const char* glsl_src, uint32_t** spirv_out,
                     options, "ACE_TILE", strlen("ACE_TILE"),
                     def_buf, strlen(def_buf));
             }
+            if (cc->vector_width > 0) {
+                snprintf(def_buf, sizeof(def_buf), "%d", cc->vector_width);
+                shaderc_compile_options_add_macro_definition(
+                    options, "ACE_VEC_WIDTH", strlen("ACE_VEC_WIDTH"),
+                    def_buf, strlen(def_buf));
+            }
         }
     }
 

@@ -631,6 +631,31 @@ typedef struct {
 #ifndef ACE_UNROLL
 #define ACE_UNROLL 1
 #endif
+/* 设备无关的向量访存宽度（OPT-C12）：内核用 ACE_VEC_WIDTH 与
+ * ACE_VEC_LOAD/ACE_VEC_STORE 表达向量并行自由度；默认 1（纯标量语义，
+ * 恒正确），GPU 后端由框架按设备画像与逐位一致门禁自动搜索 1/2/4，
+ * CPU 后端静态编译恒为 1（由编译器自动向量化）。 */
+#ifndef ACE_VEC_WIDTH
+#define ACE_VEC_WIDTH 1
+#endif
+
+/* 设备无关的向量访存宏（p 为 float* / const float* FP32 缓冲，base 为起始
+ * 元素索引，n 为元素总数，vals 为宏声明的 float[ACE_VEC_WIDTH] 局部数组）：
+ *   ACE_VEC_LOAD(p, base, n, vals)   加载 base..base+W-1（越界分量填 0）
+ *   ACE_VEC_STORE(p, base, n, vals)  写回 base..base+W-1（越界分量不写）
+ * 五端标量语义完全一致；GPU 后端在对齐且完全在界内时走原生 64/128-bit
+ * 向量访存，CPU 端由编译器自动向量化。内核作者无需感知设备向量宽度。 */
+#define ACE_VEC_LOAD(p, base, n, vals) \
+    float vals[ACE_VEC_WIDTH]; \
+    do { int _acevb = (int)(base); int _acevn = (int)(n); \
+         for (int _acevl = 0; _acevl < ACE_VEC_WIDTH; ++_acevl) \
+             vals[_acevl] = (_acevb + _acevl < _acevn) ? (float)((p)[_acevb + _acevl]) : 0.0f; \
+    } while (0)
+#define ACE_VEC_STORE(p, base, n, vals) \
+    do { int _acevb = (int)(base); int _acevn = (int)(n); \
+         for (int _acevl = 0; _acevl < ACE_VEC_WIDTH; ++_acevl) \
+             if (_acevb + _acevl < _acevn) (p)[_acevb + _acevl] = (float)(vals[_acevl]); \
+    } while (0)
 
 /* 能力位掩码默认值（OPT-T04）：CPU 静态路径编译期未知任何硬件矩阵/点积
  * 能力，全部为 0（内核走可移植路径）；GPU 后端 JIT 时注入实际值。

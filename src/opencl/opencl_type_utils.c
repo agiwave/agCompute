@@ -317,7 +317,39 @@ static const char* OCL_VECTOR_PREFIX =
     "#define k_vstore4u_a(p, i, a, b, c, d) k_vstore4u(p, i, a, b, c, d)\n"
     "#define k_vdot4_i8(a0, a1, a2, a3, b0, b1, b2, b3) \\\n"
     "    k_dot4_i8((a0), (b0), k_dot4_i8((a1), (b1), \\\n"
-    "              k_dot4_i8((a2), (b2), k_dot4_i8((a3), (b3), 0))))\n";
+    "              k_dot4_i8((a2), (b2), k_dot4_i8((a3), (b3), 0))))\n"
+    /* OPT-C12：设备无关向量访存；对齐且在界内走 vload2/vload4/vstore2/vstore4，
+     * 否则逐分量回退（标量语义与 CPU/CUDA/HIP/Vulkan 完全一致）。 */
+    "#define ACE_VEC_LOAD(p, base, n, vals) float vals[ACE_VEC_WIDTH]; do { \\\n"
+    "    int _ab = (int)(base); int _an = (int)(n); \\\n"
+    "    if (ACE_VEC_WIDTH == 4 && _ab + 4 <= _an && \\\n"
+    "        ((((unsigned long long)((p) + _ab)) & 15ULL) == 0ULL)) { \\\n"
+    "        float4 _av = vload4(0, (p) + _ab); \\\n"
+    "        vals[0] = _av.x; vals[1] = _av.y; vals[2] = _av.z; vals[3] = _av.w; \\\n"
+    "    } else if (ACE_VEC_WIDTH == 2 && _ab + 2 <= _an && \\\n"
+    "        ((((unsigned long long)((p) + _ab)) & 7ULL) == 0ULL)) { \\\n"
+    "        float2 _av = vload2(0, (p) + _ab); \\\n"
+    "        vals[0] = _av.x; vals[1] = _av.y; \\\n"
+    "    } else { \\\n"
+    "        for (int _al = 0; _al < ACE_VEC_WIDTH; ++_al) \\\n"
+    "            vals[_al] = (_ab + _al < _an) ? (float)((p)[_ab + _al]) : 0.0f; \\\n"
+    "    } \\\n"
+    "} while (0)\n"
+    "#define ACE_VEC_STORE(p, base, n, vals) do { \\\n"
+    "    int _ab = (int)(base); int _an = (int)(n); \\\n"
+    "    if (ACE_VEC_WIDTH == 4 && _ab + 4 <= _an && \\\n"
+    "        ((((unsigned long long)((p) + _ab)) & 15ULL) == 0ULL)) { \\\n"
+    "        float4 _av; _av.x = vals[0]; _av.y = vals[1]; _av.z = vals[2]; _av.w = vals[3]; \\\n"
+    "        vstore4(_av, 0, (p) + _ab); \\\n"
+    "    } else if (ACE_VEC_WIDTH == 2 && _ab + 2 <= _an && \\\n"
+    "        ((((unsigned long long)((p) + _ab)) & 7ULL) == 0ULL)) { \\\n"
+    "        float2 _av; _av.x = vals[0]; _av.y = vals[1]; \\\n"
+    "        vstore2(_av, 0, (p) + _ab); \\\n"
+    "    } else { \\\n"
+    "        for (int _al = 0; _al < ACE_VEC_WIDTH; ++_al) \\\n"
+    "            if (_ab + _al < _an) (p)[_ab + _al] = (float)(vals[_al]); \\\n"
+    "    } \\\n"
+    "} while (0)\n";
 
 /* warp 级归约：native 走 subgroup shuffle，fallback 因 wave=1 退化为恒等。
  * OpenCL C 不支持函数重载，故用 __typeof__ 宏实现泛型。 */

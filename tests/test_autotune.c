@@ -93,6 +93,18 @@ ACE_KERNEL(at_grid_stride_scale,
     }
 )
 
+/* 设备无关向量访存内核（OPT-C12）：源码只引用 ACE_VEC_WIDTH 与
+ * ACE_VEC_LOAD/ACE_VEC_STORE，不感知 block/wave/后端；每线程处理
+ * ACE_VEC_WIDTH 个连续 FP32 元素，结果与向量宽度逐位一致。 */
+ACE_KERNEL(at_vec_scale,
+    void at_vec_scale(int n, float alpha, const float* in, float* out) {
+        int base = GID * ACE_VEC_WIDTH;
+        ACE_VEC_LOAD(in, base, n, v);
+        for (int l = 0; l < ACE_VEC_WIDTH; ++l) v[l] = v[l] * alpha;
+        ACE_VEC_STORE(out, base, n, v);
+    }
+)
+
 /* 设备守卫哈希缓存必须区分“同一地址上的新设备实例”：ace_device_release 后
  * 堆地址常被下一个设备复用，仅按指针缓存会把旧设备的调优条目错配到新设备。 */
 static int case_device_guard_cache_reuse(ace_device_t dev, void* ud) {
@@ -395,6 +407,7 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
     }
     rows[0].gain_pct = 12.5;  /* 达标 */
     rows[0].choice.grid = 77;
+    rows[0].choice.config.vector_width = 4;
     rows[1].gain_pct = 1.5;   /* 增益不足 */
     rows[1].choice.config.min_blocks_per_cu = 4;
     rows[1].choice.config.shared_carveout = 100;
@@ -408,6 +421,7 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
     ACE_TEST_CHECK(guard_ok == 1 && have == 3 && count == 3);
     ACE_TEST_CHECK(back[0].choice.block == 64 && back[0].shape_n == 4096);
     ACE_TEST_CHECK(back[0].choice.grid == 77);
+    ACE_TEST_CHECK(back[0].choice.config.vector_width == 4);
     ACE_TEST_CHECK(back[1].choice.config.min_blocks_per_cu == 4);
     ACE_TEST_CHECK(back[1].choice.config.shared_carveout == 100);
     ACE_TEST_CHECK(back[1].choice.grid == 33);
@@ -422,6 +436,7 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
     ACE_TEST_CHECK(ace_autotune_lookup_seed(k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32,
                                            dev, 4096, &choice) == 1);
     ACE_TEST_CHECK(choice.block == 64);
+    ACE_TEST_CHECK(choice.config.vector_width == 4);
     ACE_TEST_CHECK(ace_autotune_lookup_seed(k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32,
                                            dev, 8192, &choice) == 0); /* row1 增益 <3% 被拒 */
 
@@ -458,8 +473,8 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
     have = ace_autotune_read_table(path, dev, back, 8, &guard_ok, &count);
     ACE_TEST_CHECK(guard_ok == 1 && have == 0);
 
-    /* 向后兼容：17 字段（无 grid）与 15 字段（无 min_blocks/carveout/grid）
-     * 旧行可解析，新字段取默认 0 */
+    /* 向后兼容：17 字段（无 grid/vector_width）与 15 字段（无 min_blocks/
+     * carveout/grid/vector_width）旧行可解析，新字段取默认 0 */
     remove(path);
     ACE_TEST_CHECK(ace_autotune_write_table(path, dev, rows, 3, 0) == 1);
     const char* legacy_path = "test_autotune_unit_legacy.tbl";
@@ -473,7 +488,7 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
             size_t len = strlen(line);
             while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
                 line[--len] = '\0';
-            int strip = (datarow == 0) ? 1 : 3; /* 18 -> 17 / 15 字段 */
+            int strip = (datarow == 0) ? 2 : 4; /* 19 -> 17 / 15 字段 */
             for (int k = 0; k < strip; k++) {
                 char* sp = strrchr(line, ' ');
                 if (sp) *sp = '\0';
@@ -494,6 +509,7 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
         ACE_TEST_CHECK(back[1].choice.grid == 0);
         ACE_TEST_CHECK(back[1].choice.config.min_blocks_per_cu == 0);
         ACE_TEST_CHECK(back[1].choice.config.shared_carveout == 0);
+        ACE_TEST_CHECK(back[1].choice.config.vector_width == 0);
     }
     remove(legacy_path);
 
@@ -723,7 +739,7 @@ static int case_grid_candidates(ace_device_t dev, void* ud) {
     (void)ud;
     const size_t n = (size_t)1 << 20;
     ace_kernel_t gk = _ace_get_at_grid_stride_scale();
-    ace_autotune_choice_t sc[48];
+    ace_autotune_choice_t sc[64];
     int nsc = ace_autotune_search_candidates(dev, gk, n, sc, 48);
     ACE_TEST_CHECK(nsc >= 1 && nsc <= 48);
     size_t b0 = sc[0].block;
@@ -745,7 +761,7 @@ static int case_grid_candidates(ace_device_t dev, void* ud) {
 
     /* 普通内核（不引用 NBLOCKS/GRID_X）不得产生 grid 候选 */
     ace_kernel_t ok = _ace_get_at_acc_scale();
-    ace_autotune_choice_t oc[48];
+    ace_autotune_choice_t oc[64];
     int noc = ace_autotune_search_candidates(dev, ok, n, oc, 48);
     for (int i = 0; i < noc; i++) ACE_TEST_CHECK(oc[i].grid == 0);
 
@@ -761,7 +777,7 @@ static int case_grid_candidate_bitexact(ace_device_t dev, void* ud) {
     (void)ud;
     const int n = 1 << 18;
     ace_kernel_t k = _ace_get_at_grid_stride_scale();
-    ace_autotune_choice_t cands[48];
+    ace_autotune_choice_t cands[64];
     int nc = ace_autotune_search_candidates(dev, k, (size_t)n, cands, 48);
     int ng = 0;
     for (int i = 0; i < nc; i++) if (cands[i].grid > 0) ng++;
@@ -795,6 +811,83 @@ static int case_grid_candidate_bitexact(ace_device_t dev, void* ud) {
             ace_test_failf(__FILE__, __LINE__,
                            "grid candidate %d (block=%zu grid=%zu) not bit-exact",
                            i, cands[i].block, cands[i].grid);
+            ace_autotune_session_destroy(s);
+            acc_free(&a);
+            return ACE_TEST_FAIL;
+        }
+    }
+    ace_autotune_session_destroy(s);
+    acc_free(&a);
+    return ACE_TEST_PASS;
+}
+
+/* OPT-C12：向量宽度维度只对声明 knob 且引用向量宏的内核生成，候选值合法；
+ * 完整搜索空间同样包含非默认向量变体。 */
+static int case_vector_candidates(ace_device_t dev, void* ud) {
+    (void)ud;
+    ace_kernel_t k = _ace_get_at_vec_scale();
+    ACE_TEST_CHECK(ace_autotune_kernel_tunables(k) == ACE_AUTOTUNE_KNOB_VECTOR);
+    unsigned int knobs = dev->backend ? dev->backend->ops.compile_knobs : 0u;
+    ace_autotune_choice_t cc[16];
+    int nc = ace_autotune_compile_candidates(dev, k, 64, cc, 16);
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+    int saw_vec = 0;
+    for (int i = 0; i < nc; i++) {
+        ACE_TEST_CHECK(cc[i].block == 64);
+        int vw = cc[i].config.vector_width;
+        if (vw) {
+            ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH) != 0);
+            ACE_TEST_CHECK_MSG(vw == 2 || vw == 4, "unexpected vector_width %d", vw);
+            saw_vec = 1;
+        }
+        ACE_TEST_CHECK_MSG(cc[i].config.tile_size == 0, "vector kernel has no ACE_TILE");
+    }
+    if ((knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH) && p.type != ACE_DEVICE_CPU)
+        ACE_TEST_CHECK_MSG(saw_vec, "vector knob declared but no candidate generated");
+    if (p.type == ACE_DEVICE_CPU || !(knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH))
+        ACE_TEST_CHECK_MSG(!saw_vec, "vector candidate generated without knob");
+
+    ace_autotune_choice_t sc[64];
+    int ns = ace_autotune_search_candidates(dev, k, 4096, sc, 64);
+    ACE_TEST_CHECK(ns >= nc && ns <= 64);
+    for (int i = 0; i < ns; i++) {
+        int vw = sc[i].config.vector_width;
+        if (vw) {
+            ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH) != 0);
+            ACE_TEST_CHECK(vw == 2 || vw == 4);
+        }
+    }
+    return ACE_TEST_PASS;
+}
+
+/* OPT-C12：所有向量宽度编译候选必须可编译、可启动且与标量基线逐位一致
+ * （覆盖 CUDA/HIP 的 float2/float4、OpenCL 的 vload2/vload4、Vulkan/CPU 标量路径）。 */
+static int case_vector_candidate_bitexact(ace_device_t dev, void* ud) {
+    (void)ud;
+    const int n = 1024;
+    ace_kernel_t k = _ace_get_at_vec_scale();
+    acc_args_t a;
+    ACE_TEST_CHECK(acc_alloc(dev, &a, n));
+    ace_autotune_choice_t cands[16];
+    int nc = ace_autotune_compile_candidates(dev, k, 64, cands, 16);
+    ace_launch_config_t lc = ace_launch_1d((size_t)n, 64);
+    ace_autotune_choice_t base = { 64, ace_compile_default(), 0 };
+    ace_autotune_session_t* s = ace_autotune_session_create_geom(
+        dev, k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, &lc,
+        a.args, a.sizes, 4, &base);
+    ACE_TEST_CHECK_MSG(s != NULL, "vector geom session create failed");
+    double base_us = 0.0;
+    ACE_TEST_CHECK(ace_autotune_session_baseline(s, 2, &base_us) == ACE_OK);
+    ACE_TEST_CHECK(base_us > 0.0);
+    for (int i = 0; i < nc; i++) {
+        double us = 0.0, gain = 0.0;
+        int exact = -1;
+        ace_error_t err = ace_autotune_session_measure(s, &cands[i], 2, &us, &exact, &gain);
+        if (err != ACE_OK || exact != 1) {
+            ace_test_failf(__FILE__, __LINE__,
+                           "vector candidate %d (vector_width=%d) failed: err=%d exact=%d",
+                           i, cands[i].config.vector_width, (int)err, exact);
             ace_autotune_session_destroy(s);
             acc_free(&a);
             return ACE_TEST_FAIL;
@@ -1056,6 +1149,8 @@ int main(int argc, char** argv) {
         { "compile_candidate_bitexact", case_compile_candidate_bitexact, NULL },
         { "grid_candidates", case_grid_candidates, NULL },
         { "grid_candidate_bitexact", case_grid_candidate_bitexact, NULL },
+        { "vector_candidates", case_vector_candidates, NULL },
+        { "vector_candidate_bitexact", case_vector_candidate_bitexact, NULL },
     };
     int rc = ace_test_run_once("AutotuneUnitOnce", unit_once,
                               sizeof(unit_once) / sizeof(unit_once[0]));

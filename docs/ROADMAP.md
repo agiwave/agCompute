@@ -22,7 +22,8 @@ internalizes dispatch. Every item is verified by `ctest` before commit.
   explicit-block and 2D/3D launch paths, profile-derived occupancy (`min_blocks_per_cu`) and
   shared-memory carveout candidates on CUDA/HIP with `ACE_SHARED` literal capacity as a block-sweep
   safety bound, persistent-grid candidates for `NBLOCKS`/`GRID_X` grid-stride kernels derived from
-  `ace_device_suggest_grid()` (clamped below the full grid, 18th persisted column), on
+  `ace_device_suggest_grid()` (clamped below the full grid, 18th persisted column), and
+  device-derived `ACE_VEC_WIDTH` vector-width candidates ({2,4}, 19th persisted column, OPT-C12), on
   private-buffer snapshots with bit-exact + ≥3% gain gates and version-guarded seed tables), 2D/3D
   auto launch geometry (profile-aware thread limit and wave alignment), and
   `ace_kernel_launch_pick` equivalent-candidate auto-selection,
@@ -109,14 +110,15 @@ identifies device capabilities and tunes internally. Priority order by magnitude
    AVX2+FMA multiversioning selected by `ace_cpu_isa_caps()` (`fma_peak_est` 1.78→324–366 GFLOPS,
    `vec_add` 9.38→17.8–18.9 GB/s on M2, bit-identical via `CPU_ISA_Tiers_Test`; §2.8.14).
    Remaining: AVX-512/VNNI/AMX tiers, MSVC equivalent (Clang x86-64 landed 2026-12-30),
-   explicit SIMD/restrict hints (C12), CPU matrix-engine lowering (T13), and GEMM tile-loop
-   vectorization.
+   `__restrict__` alias hints (C07), CPU matrix-engine lowering (T13), and GEMM tile-loop
+   vectorization. Device-agnostic vector-width polymorphism (C12) landed via `ACE_VEC_WIDTH` /
+   `ACE_VEC_LOAD` / `ACE_VEC_STORE` + O12 tuning.
 3. **Autotuner extended search space (OPT-O12 core landed 2027-01-01, `PERFORMANCE.md` §2.8.15)**:
    online profile-derived block search with backend-declared compile knobs (tile/unroll/fast-math/
    launch bounds/register budget/opt-level where supported), per-kernel×device×shape cache and
    offline calibration (`ace_tune_configs`, OPT-A04) are implemented. Remaining extensions:
-   persistent-grid strategy candidates, vector-width rewrites, and deeper A09 calibrated
-   properties (effective CU/bandwidth/block-sweep probes) feeding candidate generation.
+   deeper A09 calibrated properties (sustained bandwidth/block-sweep probes) feeding candidate
+   generation. Persistent-grid (O03/O12) and vector-width (C12) candidate dimensions are landed.
 4. **P0 — Transparent submission batching / auto-graph mode (OPT-O13)**: merge async
    submissions on all backends (Vulkan already batches 32), optional documented auto-capture of
    repeated launch sequences; sync API semantics unchanged by default.

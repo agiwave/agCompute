@@ -112,7 +112,7 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
     opts[3] = include_opt;
 
     /* 每核编译配置：fast-math / 循环展开 / tile 特化宏 / 寄存器上限 */
-    char unroll_opt[128], tile_opt[128], rreg_opt[64];
+    char unroll_opt[128], tile_opt[128], vec_opt[128], rreg_opt[64];
     if (kernel_def->config) {
         const ace_compile_config_t* cc = (const ace_compile_config_t*)kernel_def->config;
         if (cc->fast_math) opts[opt_count++] = "--use_fast_math";
@@ -123,6 +123,10 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
         if (cc->tile_size > 0) {
             snprintf(tile_opt, sizeof(tile_opt), "-DACE_TILE=%d", cc->tile_size);
             opts[opt_count++] = tile_opt;
+        }
+        if (cc->vector_width > 0) {
+            snprintf(vec_opt, sizeof(vec_opt), "-DACE_VEC_WIDTH=%d", cc->vector_width);
+            opts[opt_count++] = vec_opt;
         }
         if (cc->max_regs > 0) {
             snprintf(rreg_opt, sizeof(rreg_opt), "--maxrregcount=%d", cc->max_regs);
