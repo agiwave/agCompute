@@ -1088,14 +1088,15 @@ static int check_config_api(ace_device_t dev, void* ud) {
     ace_kernel_t k = _ace_get_port_wave_size();
     ACE_TEST_CHECK(k != NULL);
 
-    ace_compile_config_t c1 = {16, 2, 1, 0xAu, 256, 64, 3};
+    ace_compile_config_t c1 = {16, 2, 1, 0xAu, 256, 64, 3, 2, 50};
     ACE_TEST_CHECK(ace_kernel_set_config(k, &c1) == ACE_OK);
 
     ace_compile_config_t got;
     ACE_TEST_CHECK(ace_kernel_get_config(k, &got) == ACE_OK);
     ACE_TEST_CHECK(got.tile_size == 16 && got.unroll == 2 &&
                    got.fast_math == 1 && got.flags == 0xAu &&
-                   got.max_threads == 256 && got.max_regs == 64 && got.opt_level == 3);
+                   got.max_threads == 256 && got.max_regs == 64 && got.opt_level == 3 &&
+                   got.min_blocks_per_cu == 2 && got.shared_carveout == 50);
 
     /* 恢复默认 */
     ACE_TEST_CHECK(ace_kernel_set_config(k, NULL) == ACE_OK);
@@ -1104,7 +1105,8 @@ static int check_config_api(ace_device_t dev, void* ud) {
     ACE_TEST_CHECK(got.tile_size == def.tile_size && got.unroll == def.unroll &&
                    got.fast_math == def.fast_math && got.flags == def.flags &&
                    got.max_threads == def.max_threads && got.max_regs == def.max_regs &&
-                   got.opt_level == def.opt_level);
+                   got.opt_level == def.opt_level &&
+                   got.min_blocks_per_cu == 0 && got.shared_carveout == 0);
     return ACE_TEST_PASS;
 }
 
@@ -1119,14 +1121,15 @@ static int test_config_variants(ace_device_t dev, void* ud) {
     ACE_TEST_CHECK(k != NULL);
 
     /* 五种配置分别运行，每种都应产出合法 wave_size（>=1） */
-    ace_compile_config_t configs[5] = {
+    ace_compile_config_t configs[6] = {
         {0, 0, 0, 0, 0, 0, 0},          /* 默认 */
         {16, 4, 1, 0, 0, 0, 0},         /* tile+unroll+fast_math */
         {64, 0, 0, 0x10u, 0, 0, 0},     /* 不同 tile + 扩展 flags */
         {0, 0, 0, 0, 256, 0, 0},        /* __launch_bounds__(256) */
         {0, 0, 0, 0, 0, 64, 3},         /* maxrregcount=64 + HIP -O3 */
+        {0, 0, 0, 0, 256, 0, 0, 2, 50}, /* occupancy hint + carveout */
     };
-    for (int ci = 0; ci < 5; ci++) {
+    for (int ci = 0; ci < 6; ci++) {
         ACE_TEST_CHECK(ace_kernel_set_config(k, &configs[ci]) == ACE_OK);
         ACE_TEST_CHECK(run_wave_size(dev) == ACE_TEST_PASS);
     }

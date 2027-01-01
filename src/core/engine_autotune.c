@@ -173,7 +173,8 @@ size_t ace_autotune_shape_bucket(size_t n) {
 
 static int at_config_nondefault(const ace_compile_config_t* c) {
     return c->tile_size || c->unroll || c->fast_math || c->flags ||
-           c->max_threads || c->max_regs || c->opt_level;
+           c->max_threads || c->max_regs || c->opt_level ||
+           c->min_blocks_per_cu || c->shared_carveout;
 }
 
 /* ============================================================================
@@ -298,14 +299,15 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
     unsigned long long khash = 0, bucket = 0;
     int dtype = 0, dtype2 = 0, block = 0, mt = 0, mr = 0, ol = 0;
     int unroll = 0, tile = 0, fm = 0, bit_exact = 0;
+    int mb = 0, carve = 0;
     double gain = 0.0;
     unsigned long long shape_n = 0;
     int n = sscanf(line,
-                   "%127s %llu %d %d %llu %llu %d %d %d %d %d %d %d %lf %d",
+                   "%127s %llu %d %d %llu %llu %d %d %d %d %d %d %d %lf %d %d %d",
                    kname, &khash, &dtype, &dtype2, &bucket, &shape_n,
                    &block, &mt, &mr, &ol, &unroll, &tile, &fm,
-                   &gain, &bit_exact);
-    if (n != 15 || block <= 0) return 0;
+                   &gain, &bit_exact, &mb, &carve);
+    if ((n != 15 && n != 17) || block <= 0) return 0;
     memset(r, 0, sizeof(*r));
     snprintf(r->kernel_name, sizeof(r->kernel_name), "%s", kname);
     r->kernel_hash = khash;
@@ -320,6 +322,8 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
     r->choice.config.unroll = unroll;
     r->choice.config.tile_size = tile;
     r->choice.config.fast_math = fm;
+    r->choice.config.min_blocks_per_cu = mb;
+    r->choice.config.shared_carveout = carve;
     r->gain_pct = gain;
     r->bit_exact = bit_exact ? 1 : 0;
     return 1;
@@ -327,12 +331,13 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
 
 static void at_format_record(char* buf, size_t cap, const ace_autotune_record_t* r) {
     snprintf(buf, cap,
-             "%.127s %llu %d %d %llu %zu %zu %d %d %d %d %d %d %.3f %d",
+             "%.127s %llu %d %d %llu %zu %zu %d %d %d %d %d %d %.3f %d %d %d",
              r->kernel_name, r->kernel_hash, r->dtype, r->dtype2, r->bucket,
              (size_t)r->shape_n, r->choice.block, r->choice.config.max_threads, r->choice.config.max_regs,
              r->choice.config.opt_level, r->choice.config.unroll,
              r->choice.config.tile_size, r->choice.config.fast_math,
-             r->gain_pct, r->bit_exact ? 1 : 0);
+             r->gain_pct, r->bit_exact ? 1 : 0,
+             r->choice.config.min_blocks_per_cu, r->choice.config.shared_carveout);
 }
 
 int ace_autotune_read_table(const char* path, ace_device_t dev,
@@ -410,7 +415,8 @@ int ace_autotune_write_table(const char* path, ace_device_t dev,
     fprintf(f, "# guard=%016llx\n", at_device_guard_hash(dev));
     fprintf(f, "# guard_string=%s\n", guard);
     fprintf(f, "# columns=kernel,kernel_hash,dtype,dtype2,bucket,shape_n,block,max_threads,"
-               "max_regs,opt_level,unroll,tile_size,fast_math,gain_pct,bit_exact\n");
+               "max_regs,opt_level,unroll,tile_size,fast_math,gain_pct,bit_exact,"
+               "min_blocks,shared_carveout\n");
     char buf[AT_LINE_MAX];
     for (int i = 0; i < total; i++) {
         at_format_record(buf, sizeof(buf), &merged[i]);
@@ -560,6 +566,70 @@ static int at_tile_values(const ace_device_profile_t* prof, int* out, int max_ou
     return n;
 }
 
+/* 解析内核源码中 ACE_SHARED(type, name, count) 的字面量元素数，取最小值
+ * 作为自动调优块候选的安全上界（0 = 未发现字面量/不限制）。内核常以
+ * ACE_SHARED 声明按 LID 索引的工作区，若调优试验把块扩大到数组容量以上
+ * 会触发越界（CUDA 上为粘性非法地址错误），因此在候选生成阶段保守裁剪。
+ * 仅接受纯十进制字面量且后随右括号的声明；宏/表达式则视为未知不限制。 */
+static int at_shared_block_cap(ace_kernel_t kernel) {
+    kernel_template_t* tmpl = engine_get_template(kernel);
+    if (!tmpl || !tmpl->src) return 0;
+    if (tmpl->shared_block_cap >= 0) return tmpl->shared_block_cap;
+    const char* src = tmpl->src;
+    int cap = 0;
+    const char* p = src;
+    while ((p = strstr(p, "ACE_SHARED(")) != NULL) {
+        const char* q = p + strlen("ACE_SHARED(");
+        int depth = 0;
+        const char* comma2 = NULL;
+        int commas = 0;
+        const char* end = NULL;
+        for (const char* c = q; *c; c++) {
+            if (*c == '(') depth++;
+            else if (*c == ')') {
+                if (depth == 0) { end = c; break; }
+                depth--;
+            } else if (*c == ',' && depth == 0) {
+                commas++;
+                if (commas == 2) comma2 = c + 1;
+            }
+        }
+        if (comma2 && end && comma2 < end) {
+            const char* d = comma2;
+            while (d < end && (*d == ' ' || *d == '\t' || *d == '\n' || *d == '\r')) d++;
+            int val = 0;
+            int digits = 0;
+            while (d < end && isdigit((unsigned char)*d)) {
+                val = val * 10 + (*d - '0');
+                digits++;
+                d++;
+            }
+            while (d < end && (*d == ' ' || *d == '\t')) d++;
+            if (digits > 0 && d == end && val > 0) {
+                if (cap == 0 || val < cap) cap = val;
+            }
+        }
+        p = q;
+    }
+    tmpl->shared_block_cap = cap;
+    return cap;
+}
+
+/* 设备画像推导的目标驻留工作组数候选（每个 CU 同时驻留的块数）。
+ * slots = 每 CU 可驻留线程 / 当前块线程；只取保守的 2 与接近满占用的上限，
+ * 交由逐位一致 + ≥3% 增益门禁筛选，避免凭空臆造硬件事实。 */
+static int at_min_blocks_values(const ace_device_profile_t* prof, size_t block,
+                                int* out, int max_out) {
+    if (!prof || block == 0 || prof->threads_per_cu == 0 || max_out <= 0) return 0;
+    size_t slots = prof->threads_per_cu / block;
+    if (slots < 2) return 0;
+    if (slots > 8) slots = 8;
+    int n = 0;
+    out[n++] = 2;
+    if (slots > 2 && n < max_out) out[n++] = (int)slots;
+    return n;
+}
+
 /* 固定几何（显式 block / 多维自动几何）下的编译配置候选生成：
  * 只写后端 compile_knobs 声明的字段，且只对内核源码实际引用的调优宏
  * （ACE_TILE/ACE_UNROLL）生成对应维度的变体；其余通用后端字段一并探索。
@@ -618,6 +688,21 @@ static int at_fixed_compile_candidates(ace_device_t dev, ace_kernel_t kernel,
         c.config.opt_level = prof->arch_tier >= ACE_ARCH_TIER_MODERN ? 3 : 2;
         at_push_choice(out, &count, max_out, &c);
     }
+    if ((knobs & ACE_COMPILE_KNOB_MIN_BLOCKS) && count < max_out) {
+        int mb[4];
+        int nmb = at_min_blocks_values(prof, block, mb, 4);
+        for (int i = 0; i < nmb && count < max_out; i++) {
+            c.config = ace_compile_default();
+            c.config.min_blocks_per_cu = mb[i];
+            at_push_choice(out, &count, max_out, &c);
+        }
+    }
+    if ((knobs & ACE_COMPILE_KNOB_CARVEOUT) && count < max_out &&
+        kernel && ace_kernel_needs_block(kernel)) {
+        c.config = ace_compile_default();
+        c.config.shared_carveout = 100;
+        at_push_choice(out, &count, max_out, &c);
+    }
     return count;
 }
 
@@ -657,6 +742,13 @@ int ace_autotune_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
 
     /* 默认启发式（OPT-O10/B19）始终作为基线首项 */
     pool[npool++] = ace_device_auto_launch_1d(dev, kernel, n).block[0];
+
+    /* ACE_SHARED 字面量容量作为自动块候选的安全上限（基线首项始终保留） */
+    int shared_cap = at_shared_block_cap(kernel);
+    if (ok && shared_cap > 0 &&
+        (prof.thread_limit == 0 || (size_t)shared_cap < prof.thread_limit)) {
+        prof.thread_limit = (size_t)shared_cap;
+    }
 
     if (ok) {
         if (prof.is_cpu) {
@@ -735,7 +827,7 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
         size_t b = blocks[bi].block;
         ace_autotune_choice_t c = { b, ace_compile_default() };
 
-        if (knobs & ACE_COMPILE_KNOB_UNROLL) {
+        if ((knobs & ACE_COMPILE_KNOB_UNROLL) && (tunables & ACE_AUTOTUNE_KNOB_UNROLL)) {
             int uvals[3] = {2, 4, 8};
             int nu = 1;
             if (prof.arch_tier >= ACE_ARCH_TIER_MODERN) nu = 2;
@@ -746,20 +838,14 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
                 at_push_choice(out, &count, max_out, &c);
             }
         }
-        if ((knobs & ACE_COMPILE_KNOB_TILE) && count < max_out) {
-            if (tunables & ACE_AUTOTUNE_KNOB_TILE) {
-                /* 内核显式以 ACE_TILE 参数化：探索设备画像允许的 tile 序列 */
-                int tiles[8];
-                int nt = at_tile_values(&prof, tiles, 6);
-                for (int ti = 0; ti < nt && count < max_out; ti++) {
-                    c.config = ace_compile_default();
-                    c.config.tile_size = tiles[ti];
-                    at_push_choice(out, &count, max_out, &c);
-                }
-            } else {
-                /* tile 与硬件 wave 宽度对齐；无 wave 上报设备采用通用 32。 */
+        if ((knobs & ACE_COMPILE_KNOB_TILE) && (tunables & ACE_AUTOTUNE_KNOB_TILE) &&
+            count < max_out) {
+            /* 内核显式以 ACE_TILE 参数化：探索设备画像允许的 tile 序列 */
+            int tiles[8];
+            int nt = at_tile_values(&prof, tiles, 6);
+            for (int ti = 0; ti < nt && count < max_out; ti++) {
                 c.config = ace_compile_default();
-                c.config.tile_size = prof.has_wave ? (int)prof.wave : 32;
+                c.config.tile_size = tiles[ti];
                 at_push_choice(out, &count, max_out, &c);
             }
         }
@@ -788,6 +874,22 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
         if ((knobs & ACE_COMPILE_KNOB_OPT_LEVEL) && count < max_out) {
             c.config = ace_compile_default();
             c.config.opt_level = prof.arch_tier >= ACE_ARCH_TIER_MODERN ? 3 : 2;
+            at_push_choice(out, &count, max_out, &c);
+        }
+        if ((knobs & ACE_COMPILE_KNOB_MIN_BLOCKS) && count < max_out) {
+            int mb[4];
+            int nmb = at_min_blocks_values(&prof, b, mb, 4);
+            for (int mi = 0; mi < nmb && count < max_out; mi++) {
+                c.config = ace_compile_default();
+                c.config.min_blocks_per_cu = mb[mi];
+                at_push_choice(out, &count, max_out, &c);
+            }
+        }
+        if (bi == 0 && (knobs & ACE_COMPILE_KNOB_CARVEOUT) && count < max_out &&
+            kernel && ace_kernel_needs_block(kernel)) {
+            /* 块级内核探索共享内存优先的 carveout 偏好；L1 敏感内核会由门禁拒绝 */
+            c.config = ace_compile_default();
+            c.config.shared_carveout = 100;
             at_push_choice(out, &count, max_out, &c);
         }
     }
@@ -913,7 +1015,9 @@ static int at_choice_equal(const ace_autotune_choice_t* a, const ace_autotune_ch
            a->config.flags == b->config.flags &&
            a->config.max_threads == b->config.max_threads &&
            a->config.max_regs == b->config.max_regs &&
-           a->config.opt_level == b->config.opt_level;
+           a->config.opt_level == b->config.opt_level &&
+           a->config.min_blocks_per_cu == b->config.min_blocks_per_cu &&
+           a->config.shared_carveout == b->config.shared_carveout;
 }
 
 /* min-of-batches：多批计时取最小值，抑制宿主调度与频率抖动 */
@@ -1284,8 +1388,8 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
         ? ace_autotune_session_create(dev, kernel, dtype, dtype2, n, args, sizes, nargs, &baseline)
         : NULL;
     if (sess) {
-        ace_autotune_choice_t candidates[32];
-        int ncand = ace_autotune_search_candidates(dev, kernel, n, candidates, 32);
+        ace_autotune_choice_t candidates[48];
+        int ncand = ace_autotune_search_candidates(dev, kernel, n, candidates, 48);
         int ok = ace_autotune_search_best(dev, kernel, sess, &baseline,
                                           candidates, ncand, at_repeats(),
                                           ACE_AUTOTUNE_MIN_GAIN_PCT, &best, &best_gain);

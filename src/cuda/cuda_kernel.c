@@ -316,6 +316,19 @@ ace_error_t cuda_kernel_launch_async(void* dev, ace_kernel_def_t* kernel_def,
      * （此处为 cuda_buffer_t*，内含真实 CUdeviceptr）。核心层透传该对象，
      * 由后端自行解引用取真实设备指针。
      * sizes[i] == 0 表示该参数是 buffer 对象，否则是标量值指针。 */
+    /* OPT-O01/O02: 共享内存/L1 划分偏好（编译配置内化，调用方无感知）。
+     * 仅在配置显式给出 1..100 时设置一次；属性只是驱动提示，失败不影响启动语义。 */
+    {
+        const ace_compile_config_t* eff_cfg = (const ace_compile_config_t*)eff_def.config;
+        if (eff_cfg && eff_cfg->shared_carveout > 0 && eff_cfg->shared_carveout <= 100 &&
+            cached->carveout != eff_cfg->shared_carveout) {
+            (void)cuFuncSetAttribute(cached->func,
+                CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
+                eff_cfg->shared_carveout);
+            cached->carveout = eff_cfg->shared_carveout;
+        }
+    }
+
     /* 动态共享内存超过 48KB 时需为函数设置上限属性，否则 cuLaunchKernel 失败 */
     if (cfg->shared_mem > 48u * 1024u && cfg->shared_mem > cached->max_dyn_shared) {
         CUresult ar = cuFuncSetAttribute(cached->func,

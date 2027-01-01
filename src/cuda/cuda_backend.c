@@ -77,7 +77,9 @@ static void cuda_ops_init(void) {
     cuda_ops.compile_knobs = ACE_COMPILE_KNOB_TILE | ACE_COMPILE_KNOB_UNROLL |
                              ACE_COMPILE_KNOB_FAST_MATH |
                              ACE_COMPILE_KNOB_MAX_THREADS |
-                             ACE_COMPILE_KNOB_MAX_REGS;
+                             ACE_COMPILE_KNOB_MAX_REGS |
+                             ACE_COMPILE_KNOB_MIN_BLOCKS |
+                             ACE_COMPILE_KNOB_CARVEOUT;
     cuda_register_ext_ops(&cuda_ops);
 }
 

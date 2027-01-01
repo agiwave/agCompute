@@ -25,6 +25,7 @@ typedef struct cuda_kernel_s {
     CUfunction func;
     char* name;
     size_t max_dyn_shared;       /* 已设置的最大动态共享内存属性 */
+    int carveout;                /* 已设置的 shared carveout 百分比（0=未设置） */
     int num_regs;                /* OPT-C10: 每线程寄存器数 */
     size_t local_bytes;          /* OPT-C10: 本地内存/溢出字节数 */
     struct cuda_kernel_s* next;  /* 哈希表链式处理 */

@@ -26,11 +26,13 @@ typedef struct ace_compile_config_ {
     int max_threads;  /* >0: 生成 __launch_bounds__(max_threads)（CUDA/HIP；影响寄存器/occupancy） */
     int max_regs;     /* >0: 每线程寄存器上限（CUDA: --maxrregcount=N；其余后端忽略） */
     int opt_level;    /* 优化级别：0=后端默认（HIP -O2）；3=启用 -O3（HIP；CUDA/NVRTC 无此旋钮） */
+    int min_blocks_per_cu; /* >0: 目标每 CU 最小驻留工作组数（CUDA: __launch_bounds__ 第二参数）；0=默认 */
+    int shared_carveout;   /* >0: 共享内存/L1 划分偏好百分比（CUDA/HIP，1..100）；0=默认 */
 } ace_compile_config_t;
 
 /* 编译配置辅助：返回全默认配置 */
 static inline ace_compile_config_t ace_compile_default(void) {
-    ace_compile_config_t c = {0, 0, 0, 0u, 0, 0, 0};
+    ace_compile_config_t c = {0, 0, 0, 0u, 0, 0, 0, 0, 0};
     return c;
 }
 

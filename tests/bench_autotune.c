@@ -25,6 +25,7 @@ ACE_KERNEL(at_bench_scale,
 
 ACE_KERNEL(at_bench_reduce,
     void at_bench_reduce(int n, const ACE_T* in, ACE_T* out) {
+        /* work[512] 同时是块候选的安全上界（调优器读取 ACE_SHARED 字面量容量） */
         ACE_SHARED(float, work, 512);
         int tid = LID;
         /* 多输出桶块级归约：多轮 BARRIER 使块尺寸对屏障与并行效率的影响真实可见 */

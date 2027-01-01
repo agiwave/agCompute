@@ -263,6 +263,18 @@ static ace_error_t hip_launch_kernel_internal(hip_device_t* d, ace_kernel_def_t*
 #endif
     }
 
+    /* OPT-O01/O02: 共享内存/L1 划分偏好（属性只是提示，部分设备忽略或失败不影响语义） */
+    {
+        const ace_compile_config_t* eff_cfg = (const ace_compile_config_t*)eff_def.config;
+        if (eff_cfg && eff_cfg->shared_carveout > 0 && eff_cfg->shared_carveout <= 100 &&
+            cached->carveout != eff_cfg->shared_carveout) {
+            (void)hipFuncSetAttribute(cached->func,
+                hipFuncAttributePreferredSharedMemoryCarveout,
+                eff_cfg->shared_carveout);
+            cached->carveout = eff_cfg->shared_carveout;
+        }
+    }
+
     /* 动态共享内存超过 48KB 时需为函数设置上限属性（LDS 64KB 等） */
     if (cfg->shared_mem > 48u * 1024u && cfg->shared_mem > cached->max_dyn_shared) {
         hipError_t ar = hipFuncSetAttribute(cached->func,

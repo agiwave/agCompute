@@ -55,6 +55,22 @@ ACE_KERNEL(at_tunable_scale,
     }
 )
 
+/* 块级参数化内核：同时引用 ACE_TILE 与共享内存/屏障，供 carveout 候选验证 */
+ACE_KERNEL(at_tunable_block,
+    void at_tunable_block(int n, ACE_T* out) {
+        ACE_SHARED(ACE_T, work, 64);
+        int lid = LID;
+        work[lid % 64] = k_from_float((float)(lid + 1));
+        BARRIER();
+        int i = GID;
+        if (i < n) {
+            float acc = k_to_float(work[lid % 64]);
+            for (int t = 0; t < ACE_TILE; ++t) acc = acc + 0.0f;
+            out[i] = k_from_float(acc);
+        }
+    }
+)
+
 ACE_KERNEL(at_unroll_probe,
     void at_unroll_probe(int n, ACE_T* out) {
         int i = GID;
@@ -208,10 +224,19 @@ static int case_candidates(ace_device_t dev, void* ud) {
         if (cc->max_threads) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MAX_THREADS) != 0);
         if (cc->max_regs) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MAX_REGS) != 0);
         if (cc->opt_level) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_OPT_LEVEL) != 0);
+        if (cc->min_blocks_per_cu) {
+            ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MIN_BLOCKS) != 0);
+            ACE_TEST_CHECK(cc->min_blocks_per_cu >= 1 && cc->min_blocks_per_cu <= 8);
+        }
+        if (cc->shared_carveout) {
+            ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_CARVEOUT) != 0);
+            ACE_TEST_CHECK(cc->shared_carveout >= 1 && cc->shared_carveout <= 100);
+        }
         if (cc->max_threads > 0)
             ACE_TEST_CHECK((size_t)cc->max_threads >= sc[i].block);
         if (cc->tile_size || cc->unroll || cc->fast_math || cc->max_threads ||
-            cc->max_regs || cc->opt_level)
+            cc->max_regs || cc->opt_level || cc->min_blocks_per_cu ||
+            cc->shared_carveout)
             nondefault++;
     }
     if (p.type == ACE_DEVICE_CPU || knobs == 0)
@@ -428,6 +453,8 @@ static int case_tunable_knobs(ace_device_t dev, void* ud) {
     unsigned int knobs = dev->backend ? dev->backend->ops.compile_knobs : 0u;
     ace_device_props_t p;
     ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+    ace_device_profile_t prof;
+    ACE_TEST_CHECK(ace_device_profile_get(dev, &prof) == 1);
     if (p.type == ACE_DEVICE_CPU || knobs == 0) {
         ACE_TEST_CHECK(nc == 0);
     } else {
@@ -442,9 +469,47 @@ static int case_tunable_knobs(ace_device_t dev, void* ud) {
         if (c->max_threads) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MAX_THREADS) != 0);
         if (c->max_regs) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MAX_REGS) != 0);
         if (c->opt_level) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_OPT_LEVEL) != 0);
+        if (c->min_blocks_per_cu) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MIN_BLOCKS) != 0);
+        if (c->shared_carveout) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_CARVEOUT) != 0);
         /* 内核未引用 ACE_UNROLL：不生成无效展开变体 */
         ACE_TEST_CHECK_MSG(c->unroll == 0, "unused ACE_UNROLL variant generated");
+        ACE_TEST_CHECK_MSG(c->shared_carveout == 0,
+                           "carveout variant generated for non-block kernel");
     }
+
+    /* 块级 tunable 内核：允许 carveout 候选，且候选值合法 */
+    ace_autotune_choice_t bc[16];
+    int nbc = ace_autotune_compile_candidates(dev, _ace_get_at_tunable_block(), 64, bc, 16);
+    if (p.type != ACE_DEVICE_CPU && knobs != 0)
+        ACE_TEST_CHECK_MSG(nbc > 0, "block kernel produced no compile candidates");
+    int saw_carveout = 0;
+    for (int i = 0; i < nbc; i++) {
+        ACE_TEST_CHECK(bc[i].block == 64);
+        const ace_compile_config_t* c = &bc[i].config;
+        if (c->shared_carveout) {
+            ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_CARVEOUT) != 0);
+            ACE_TEST_CHECK(c->shared_carveout >= 1 && c->shared_carveout <= 100);
+            saw_carveout = 1;
+        }
+        if (c->min_blocks_per_cu) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MIN_BLOCKS) != 0);
+    }
+    if (knobs & ACE_COMPILE_KNOB_CARVEOUT)
+        ACE_TEST_CHECK_MSG(saw_carveout, "carveout knob declared but no candidate generated");
+    int saw_min_blocks = 0;
+    for (int i = 0; i < nbc; i++)
+        if (bc[i].config.min_blocks_per_cu > 0) saw_min_blocks = 1;
+    if ((knobs & ACE_COMPILE_KNOB_MIN_BLOCKS) && prof.threads_per_cu >= 2 * 64)
+        ACE_TEST_CHECK_MSG(saw_min_blocks,
+                           "min_blocks knob declared but no candidate generated");
+
+    /* 自动块候选不得越过 ACE_SHARED 字面量容量（baseline 首项除外）：
+     * 该内核声明 work[64]，试验块 >64 会越界访问共享内存。 */
+    ace_autotune_choice_t ac[16];
+    int nac = ace_autotune_candidates(dev, _ace_get_at_tunable_block(), 8192, ac, 16);
+    ACE_TEST_CHECK(nac >= 1);
+    for (int i = 1; i < nac; i++)
+        ACE_TEST_CHECK_MSG(ac[i].block <= 64,
+                           "candidate block %zu exceeds ACE_SHARED capacity 64", ac[i].block);
 
     /* 单元模式环境 ACE_AUTOTUNE=0：固定几何路径必须零介入 */
     ace_launch_config_t lc = ace_launch_1d(4096, 64);
@@ -502,6 +567,55 @@ static int case_compile_candidate_bitexact(ace_device_t dev, void* ud) {
     }
     ace_autotune_session_destroy(s);
     acc_free(&a);
+
+    /* 块级 tunable 内核：carveout/min_blocks 候选必须可编译、可启动且逐位一致 */
+    ace_kernel_t bk = _ace_get_at_tunable_block();
+    int bn = 1024;
+    ace_buffer_t bout = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, (size_t)bn * sizeof(float), &bout) == ACE_OK);
+    float* zeros = (float*)calloc((size_t)bn, sizeof(float));
+    ACE_TEST_CHECK(zeros != NULL);
+    ACE_TEST_CHECK(ace_buffer_write(bout, zeros, (size_t)bn * sizeof(float)) == ACE_OK);
+    free(zeros);
+    void* bargs[2] = { &bn, bout };
+    size_t bsizes[2] = { sizeof(int), ACE_ARG_BUFFER };
+    ace_autotune_choice_t bcands[16];
+    int nbc = ace_autotune_compile_candidates(dev, bk, 64, bcands, 16);
+    if (nbc > 0) {
+        ace_launch_config_t blc = ace_launch_1d((size_t)bn, 64);
+        ace_autotune_choice_t bbase = { 64, ace_compile_default() };
+        ace_autotune_session_t* bs = ace_autotune_session_create_geom(
+            dev, bk, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, &blc,
+            bargs, bsizes, 2, &bbase);
+        ACE_TEST_CHECK_MSG(bs != NULL, "block geom session create failed");
+        double bus = 0.0;
+        ACE_TEST_CHECK(ace_autotune_session_baseline(bs, 2, &bus) == ACE_OK);
+        for (int i = 0; i < nbc; i++) {
+            double us = 0.0, gain = 0.0;
+            int exact = -1;
+            ace_error_t err = ace_autotune_session_measure(bs, &bcands[i], 2,
+                                                           &us, &exact, &gain);
+            if (err != ACE_OK) {
+                ace_test_failf(__FILE__, __LINE__,
+                               "block candidate %d (tile=%d mb=%d carve=%d) failed: err=%d",
+                               i, bcands[i].config.tile_size,
+                               bcands[i].config.min_blocks_per_cu,
+                               bcands[i].config.shared_carveout, (int)err);
+                ace_autotune_session_destroy(bs);
+                ace_buffer_free(bout);
+                return ACE_TEST_FAIL;
+            }
+            if (exact != 1) {
+                ace_test_failf(__FILE__, __LINE__,
+                               "block candidate %d not bit-exact", i);
+                ace_autotune_session_destroy(bs);
+                ace_buffer_free(bout);
+                return ACE_TEST_FAIL;
+            }
+        }
+        ace_autotune_session_destroy(bs);
+    }
+    ace_buffer_free(bout);
     return ACE_TEST_PASS;
 }
 

@@ -451,6 +451,8 @@ static inline int ace_kernel_cache_key(const ace_kernel_def_t* def) {
         key ^= (unsigned)c->max_threads * 0x27d4eb2fu;
         key ^= (unsigned)c->max_regs * 0x165667b1u;
         key ^= (unsigned)c->opt_level * 0x9e3779b9u;
+        key ^= (unsigned)c->min_blocks_per_cu * 0x85ebca77u;
+        key ^= (unsigned)c->shared_carveout * 0xc2b2ae3du;
         key ^= c->flags;
     }
     /* 保证正值（后端用 int 键，负 id 的 native kernel 不走 JIT 缓存） */
@@ -658,6 +660,8 @@ typedef struct ace_native_ops_s {
 #define ACE_COMPILE_KNOB_MAX_THREADS (1u << 3)
 #define ACE_COMPILE_KNOB_MAX_REGS    (1u << 4)
 #define ACE_COMPILE_KNOB_OPT_LEVEL   (1u << 5)
+#define ACE_COMPILE_KNOB_MIN_BLOCKS  (1u << 6)
+#define ACE_COMPILE_KNOB_CARVEOUT    (1u << 7)
 
 typedef struct {
     ace_error_t (*init)(ace_backend_info_t* info);

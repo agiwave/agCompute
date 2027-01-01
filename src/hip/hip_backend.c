@@ -70,7 +70,8 @@ static void hip_ops_init(void) {
     hip_ops.compile_knobs = ACE_COMPILE_KNOB_TILE | ACE_COMPILE_KNOB_UNROLL |
                             ACE_COMPILE_KNOB_FAST_MATH |
                             ACE_COMPILE_KNOB_MAX_THREADS |
-                            ACE_COMPILE_KNOB_OPT_LEVEL;
+                            ACE_COMPILE_KNOB_OPT_LEVEL |
+                            ACE_COMPILE_KNOB_CARVEOUT;
     hip_register_ext_ops(&hip_ops);
 }
 

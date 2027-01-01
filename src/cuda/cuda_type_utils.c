@@ -135,9 +135,14 @@ char* cuda_translate_code(const cuda_device_t* dev, const char* name, const char
 
     int has_dp4a = (dev->compute_major > 6) || (dev->compute_major == 6 && dev->compute_minor >= 1);
     const char* dot_dsl = has_dp4a ? CUDA_DOT4_DP4A : CUDA_DOT4_SCALAR;
-    char lb_attr[64] = "";
-    if (config && config->max_threads > 0)
-        snprintf(lb_attr, sizeof(lb_attr), " __launch_bounds__(%d)", config->max_threads);
+    char lb_attr[96] = "";
+    if (config && config->max_threads > 0) {
+        if (config->min_blocks_per_cu > 0)
+            snprintf(lb_attr, sizeof(lb_attr), " __launch_bounds__(%d, %d)",
+                     config->max_threads, config->min_blocks_per_cu);
+        else
+            snprintf(lb_attr, sizeof(lb_attr), " __launch_bounds__(%d)", config->max_threads);
+    }
     
     const char* body_start = strchr(src, '{');
     const char* body_end = strrchr(src, '}');

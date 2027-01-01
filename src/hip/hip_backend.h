@@ -25,6 +25,7 @@ typedef struct hip_kernel_s {
     hipFunction_t func;
     char* name;
     size_t max_dyn_shared;       /* 已设置的最大动态共享内存属性 */
+    int carveout;                /* 已设置的 shared carveout 百分比（0=未设置） */
     struct hip_kernel_s* next;
 } hip_kernel_t;
 

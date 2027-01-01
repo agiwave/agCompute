@@ -89,6 +89,7 @@ typedef struct {
     int has_config;               /* 是否显式设置过配置 */
     int needs_block;              /* 块级屏障/共享内存需求缓存：-1=未探测，0/1=结果 */
     int tunable_mask;             /* 源码引用的编译期调优宏位掩码：-1=未探测 */
+    int shared_block_cap;         /* ACE_SHARED 字面量元素数下界：-1=未探测，0=未知 */
 } kernel_template_t;
 
 /* 预编译内核模板（直通路径；src 为 NULL） */
