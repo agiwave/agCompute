@@ -473,10 +473,30 @@ static inline ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
     return cfg;
 }
 
-/* 简化宏：ACE_1D(n) 让框架按设备与内核形态自动选择工作组大小（同一份代码
- * 在所有设备上获得合适的 block/grid）；ACE_1D_BLOCK(n, b) 显式指定 block。 */
+/* 简化启动配置：
+ * - 推荐用 ACE_1D(n) / ACE_1D_BLOCK(n,b)：只表达问题规模（或显式 block），
+ *   grid/block 由框架按设备与内核形态自动选择，调用方无需了解设备或区分后端。
+ * - 需要显式 2D/3D grid+block 时再用 ace_launch_2d/ace_launch_3d（高级用法）。
+ *   block[0]==0 为自动几何哨兵（框架内部据此自动选 block）。 */
+/* 简化启动配置（推荐）：
+ * - ACE_1D/ACE_2D/ACE_3D：只表达问题规模，框架按设备自动选择 block/grid（设备无关）。
+ * - ACE_1D_BLOCK：显式 block（高级）。
+ * - ace_launch_2d/ace_launch_3d：显式 grid+block（高级/特殊布局）。
+ * 自动模式下框架会按设备与内核形态选择几何并可自动调优缓存。 */
+static inline ace_launch_config_t ace_launch_auto_nd(size_t nx, size_t ny, size_t nz) {
+    ace_launch_config_t cfg;
+    cfg.grid[0] = nx ? nx : 1; cfg.grid[1] = ny ? ny : 1; cfg.grid[2] = nz ? nz : 1;
+    cfg.block[0] = 0;
+    cfg.block[1] = (ny > 1 || nz > 1) ? 0 : 1; /* 2D/3D auto sentinel */
+    cfg.block[2] = (nz > 1) ? 0 : 1;
+    cfg.shared_mem = 0;
+    cfg.dtype2 = ACE_DTYPE_AUTO;
+    return cfg;
+}
 #define ACE_1D(n) ace_launch_1d((size_t)(n), 0)
 #define ACE_1D_BLOCK(n, b) ace_launch_1d((size_t)(n), (size_t)(b))
+#define ACE_2D(nx, ny) ace_launch_auto_nd((size_t)(nx), (size_t)(ny), 1)
+#define ACE_3D(nx, ny, nz) ace_launch_auto_nd((size_t)(nx), (size_t)(ny), (size_t)(nz))
 
 /* 设备能力编译宏规范：GPU 后端按设备实际值注入并参与 JIT 编译，
  * 内核可用 #if ACE_DEVICE_MAX_SHARED_MEMORY >= ... 选择 tile/缓冲形态。
@@ -1623,6 +1643,21 @@ ACE_API ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
 ACE_API ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
                                        ace_dtype_t dtype, ace_launch_config_t* config,
                                        void** args, const size_t* sizes, int nargs);
+
+/* 等价候选（语义相同、参数签名相同）。调用方只声明候选，无需区分设备或手工调参。 */
+typedef struct {
+    ace_kernel_t kernel;
+    ace_dtype_t  dtype;
+    ace_launch_config_t config; /* block[0]==0 时自动几何（推荐） */
+} ace_kernel_candidate_t;
+
+/* 从多个等价候选中自动选择并启动：首次对新(设备/候选集/参数形状)在私有缓冲上
+ * 做受控实测，要求逐位一致后选最快者并缓存；后续命中缓存直接启动。
+ * 候选必须对同一组 args/sizes 语义等价。num_candidates<=1 时等价于直接启动首个。 */
+ACE_API ace_error_t ace_kernel_launch_pick(ace_device_t dev,
+                                           const ace_kernel_candidate_t* candidates,
+                                           int num_candidates,
+                                           void** args, const size_t* sizes, int nargs);
 
 /* ----------------------------------------------------------------------------
  * CPU 复杂原语（由 ace_core 后端内置实现，头文件仅薄转发）

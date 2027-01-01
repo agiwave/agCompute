@@ -5,7 +5,7 @@
  * 该机制完全内化在核心层，不引入任何调用方可见的公共 API 或厂商概念：
  *   - 调用方仍只写 ACE_KERNEL / ACE_1D(n) 或 ace_kernel_invoke；
  *   - 显式 ace_launch_config_t / ace_compile_config_t 始终优先；
- *   - 在线调优为 opt-in（ACE_AUTOTUNE=1），默认热路径只做一次缓存标志判断；
+ *   - 在线调优默认开启（ACE_AUTOTUNE=0 可关闭）；自动几何路径上热核触发，默认热路径只做一次缓存标志判断；
  *   - 调优试验在私有缓冲副本与默认流内部事件上完成，绝不污染宿主侧
  *     ace_kernel_profile_set 回调，也不会修改调用方的输入输出缓冲；
  *   - 采纳条件为逐位一致且相对默认启发式 ≥3% 增益。

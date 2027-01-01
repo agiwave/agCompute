@@ -10,7 +10,7 @@
  *     候选并与默认启发式输出逐位比对；不达标（非逐位一致或增益 <3%）一律回退。
  *  3. 不污染剖析：试验直接调用后端 kernel_launch[_async]，绕开
  *     ace_profile_begin/end，公共 host_us 回调仍只看到最终一次真实启动。
- *  4. 热点触发 + opt-in：默认关闭（ACE_AUTOTUNE=1 开启）；开启后冷核仅
+ *  4. 热点触发 + opt-in：默认开启（ACE_AUTOTUNE=0 可关闭）；开启后冷核仅
  *     一次缓存标志与计数，达到阈值才支付调优成本。
  *  5. 版本守卫：解表头含 ACE 版本/后端/架构/设备/校准属性守卫哈希，行含
  *     内核名+源码哈希；任一失配自动回退启发式（STATA 风格 guarded fallback）。
@@ -69,7 +69,7 @@ static int at_env_flag(const char* name, int def) {
 
 static int at_enabled(void) {
     static int v = -1;
-    if (v < 0) v = at_env_flag("ACE_AUTOTUNE", 0);
+    if (v < 0) v = at_env_flag("ACE_AUTOTUNE", 1);
     return v;
 }
 static int at_hot_threshold(void) {
@@ -1079,4 +1079,402 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
                best_gain);
     }
     return adopted ? ace_launch_1d(n, best.block) : *heuristic;
+}
+
+/* ============================================================================
+ * ace_kernel_launch_pick: 等价候选自动择优（设备无关、后端统一）
+ * ============================================================================ */
+
+#define AT_PICK_MAX 256
+typedef struct {
+    unsigned long long key;
+    unsigned long long dev_guard;
+    int winner;
+    unsigned char valid;
+} at_pick_entry_t;
+
+static at_pick_entry_t g_pick[AT_PICK_MAX];
+static int g_pick_count = 0;
+
+static unsigned long long at_pick_hash_config(unsigned long long h, const ace_launch_config_t* c) {
+    for (int i = 0; i < 3; i++) fnv_u64(&h, (unsigned long long)(c ? c->grid[i] : 0));
+    for (int i = 0; i < 3; i++) fnv_u64(&h, (unsigned long long)(c ? c->block[i] : 0));
+    fnv_u64(&h, (unsigned long long)(c ? c->shared_mem : 0));
+    fnv_u64(&h, (unsigned long long)(c ? (unsigned int)c->dtype2 : 0));
+    return h;
+}
+
+static unsigned long long at_pick_make_key(ace_device_t dev,
+                                           const ace_kernel_candidate_t* cands, int n,
+                                           void** args, const size_t* sizes, int nargs) {
+    unsigned long long h = 1469598103934665603ull;
+    /* device/arch guard (stable across runs) */
+    ace_device_props_t p;
+    if (dev && ace_device_props(dev, &p) == ACE_OK) {
+        fnv_str(&h, p.name);
+        fnv_str(&h, p.arch);
+        fnv_u64(&h, (unsigned long long)p.type);
+        fnv_u64(&h, (unsigned long long)p.compute_units);
+        fnv_u64(&h, (unsigned long long)p.warp_size);
+        fnv_u64(&h, (unsigned long long)p.capabilities);
+    } else {
+        fnv_u64(&h, (unsigned long long)(uintptr_t)dev);
+    }
+    fnv_u64(&h, (unsigned long long)n);
+    for (int i = 0; i < n; i++) {
+        unsigned long long kh = ace_autotune_kernel_hash(cands[i].kernel);
+        fnv_u64(&h, kh);
+        kernel_template_t* t = engine_get_template(cands[i].kernel);
+        if (t && t->name) fnv_str(&h, t->name);
+        fnv_u64(&h, (unsigned long long)cands[i].dtype);
+        h = at_pick_hash_config(h, &cands[i].config);
+    }
+    fnv_u64(&h, (unsigned long long)nargs);
+    for (int i = 0; i < nargs; i++) {
+        fnv_u64(&h, (unsigned long long)sizes[i]);
+        if (sizes[i] != ACE_ARG_BUFFER && args && args[i] && sizes[i] > 0 && sizes[i] <= 4096) {
+            fnv_update(&h, args[i], sizes[i]);
+        } else if (sizes[i] == ACE_ARG_BUFFER && args && args[i]) {
+            struct ace_buffer_* b = (struct ace_buffer_*)args[i];
+            fnv_u64(&h, (unsigned long long)(b ? b->size : 0));
+        }
+    }
+    return h;
+}
+
+static int at_pick_lookup(unsigned long long key) {
+    for (int i = 0; i < g_pick_count; i++) {
+        if (g_pick[i].valid && g_pick[i].key == key) return g_pick[i].winner;
+    }
+    return -1;
+}
+
+static void at_pick_store(unsigned long long key, unsigned long long dev_guard, int winner) {
+    for (int i = 0; i < g_pick_count; i++) {
+        if (g_pick[i].valid && g_pick[i].key == key) { g_pick[i].winner = winner; return; }
+    }
+    if (g_pick_count < AT_PICK_MAX) {
+        g_pick[g_pick_count].key = key;
+        g_pick[g_pick_count].dev_guard = dev_guard;
+        g_pick[g_pick_count].winner = winner;
+        g_pick[g_pick_count].valid = 1;
+        g_pick_count++;
+    }
+}
+
+/* 持久化：简单文本表 <dir>/ace_pick_<guard>.tbl */
+static void at_pick_table_path(char* out, size_t cap, ace_device_t dev) {
+    char dir[1024];
+    if (!at_default_dir(dir, sizeof(dir))) { out[0] = 0; return; }
+    const char* be = (dev && dev->backend && dev->backend->ops.backend_name)
+                         ? dev->backend->ops.backend_name : "CPU";
+    unsigned long long h = at_device_guard_hash(dev);
+    snprintf(out, cap, "%s/%s_pick_%016llx.tbl", dir, be, (unsigned long long)h);
+}
+
+static void at_pick_load(ace_device_t dev) {
+    static unsigned long long loaded_guards[16];
+    static int loaded_n = 0;
+    unsigned long long dg = at_device_guard_hash(dev);
+    for (int i = 0; i < loaded_n; i++) if (loaded_guards[i] == dg) return;
+    char path[1024]; at_pick_table_path(path, sizeof(path), dev);
+    if (!path[0]) { if (loaded_n < 16) loaded_guards[loaded_n++] = dg; return; }
+    FILE* f = fopen(path, "r");
+    if (!f) { if (loaded_n < 16) loaded_guards[loaded_n++] = dg; return; }
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long long key = 0, fdg = 0;
+        int winner = 0;
+        if (sscanf(line, "%llx %llx %d", &key, &fdg, &winner) == 3) {
+            if (fdg != dg) continue;
+            /* dedupe */
+            int dup = 0;
+            for (int i = 0; i < g_pick_count; i++) if (g_pick[i].valid && g_pick[i].key == key) { dup = 1; break; }
+            if (dup) continue;
+            if (g_pick_count < AT_PICK_MAX) {
+                g_pick[g_pick_count].key = key;
+                g_pick[g_pick_count].dev_guard = fdg;
+                g_pick[g_pick_count].winner = winner;
+                g_pick[g_pick_count].valid = 1;
+                g_pick_count++;
+            }
+        }
+    }
+    fclose(f);
+    if (loaded_n < 16) loaded_guards[loaded_n++] = dg;
+}
+
+static void at_pick_persist(ace_device_t dev, unsigned long long key,
+                            unsigned long long dev_guard, int winner) {
+    char path[1024]; at_pick_table_path(path, sizeof(path), dev);
+    if (!path[0]) return;
+    char dir[1024]; if (!at_default_dir(dir, sizeof(dir))) return;
+    AT_MKDIR(dir);
+    FILE* f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "%llx %llx %d\n", (unsigned long long)key, (unsigned long long)dev_guard, winner);
+    fclose(f);
+}
+
+static ace_error_t at_pick_launch_one(ace_device_t dev, ace_kernel_t kernel,
+                                      ace_dtype_t dtype, ace_dtype_t dtype2,
+                                      const ace_launch_config_t* cfg_in,
+                                      void** args, const size_t* sizes, int nargs,
+                                      ace_stream_t stream) {
+    if (!dev || !dev->backend || !kernel || !cfg_in) return ACE_ERROR_INVALID;
+    kernel_template_t* tmpl = engine_get_template(kernel);
+    if (!tmpl) return ACE_ERROR_INVALID;
+    ace_kernel_def_t def;
+    memset(&def, 0, sizeof(def));
+    def.id = (int)(intptr_t)kernel;
+    def.name = tmpl->name;
+    def.src = tmpl->src;
+    def.dtype = (int)dtype;
+    def.dtype2 = (int)dtype2;
+    def.cpu_launch = tmpl->cpu_launch;
+    def.config = tmpl->has_config ? &tmpl->config : NULL;
+
+    ace_launch_config_t cfg = *cfg_in;
+    if (cfg.block[0] == 0) {
+        size_t auto_n = cfg.grid[0] ? cfg.grid[0] : 1;
+        if (cfg.grid[1] > 1) auto_n *= cfg.grid[1];
+        if (cfg.grid[2] > 1) auto_n *= cfg.grid[2];
+        ace_launch_config_t auto_cfg = ace_device_auto_launch_1d(dev, kernel, auto_n);
+        const ace_compile_config_t* tuned_cfg = NULL;
+        auto_cfg = ace_autotune_resolve(dev, kernel, dtype, dtype2, auto_n, &auto_cfg,
+                                         args, sizes, nargs, &tuned_cfg);
+        if (tuned_cfg) def.config = tuned_cfg;
+        auto_cfg.shared_mem = cfg.shared_mem;
+        auto_cfg.dtype2 = cfg.dtype2;
+        cfg = auto_cfg;
+    }
+
+    /* 构造后端参数（缓冲用 ptr，标量直传） */
+    void* processed[AT_MAX_INVOKE_ARGS];
+    size_t arg_sizes[AT_MAX_INVOKE_ARGS];
+    size_t offs[AT_MAX_INVOKE_ARGS];
+    if (nargs > AT_MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
+    int has_offs = 0;
+    for (int i = 0; i < nargs; i++) {
+        if (sizes[i] == ACE_ARG_BUFFER) {
+            struct ace_buffer_* buf = (struct ace_buffer_*)args[i];
+            processed[i] = buf ? buf->ptr : NULL;
+            arg_sizes[i] = 0;
+            offs[i] = buf ? buf->offset : 0;
+            if (offs[i]) has_offs = 1;
+        } else {
+            processed[i] = args[i];
+            arg_sizes[i] = sizes[i];
+            offs[i] = 0;
+        }
+    }
+
+    const ace_backend_ops_t* ops = &dev->backend->ops;
+    ace_error_t err;
+    if (stream && ops->kernel_launch_async) {
+        err = ops->kernel_launch_async(dev->handle, &def, &cfg,
+                                       processed, arg_sizes, nargs,
+                                       stream->handle);
+    } else if (has_offs && ops->kernel_launch_ex) {
+        err = ops->kernel_launch_ex(dev->handle, &def, &cfg,
+                                    processed, arg_sizes, nargs, offs);
+    } else if (has_offs) {
+        err = ACE_ERROR_NOT_SUPPORTED;
+    } else if (ops->kernel_launch) {
+        err = ops->kernel_launch(dev->handle, &def, &cfg,
+                                 processed, arg_sizes, nargs);
+    } else {
+        err = ACE_ERROR_NOT_SUPPORTED;
+    }
+    return err;
+}
+
+static ace_error_t at_pick_sync(ace_device_t dev, ace_stream_t stream) {
+    if (stream) {
+        ace_error_t e = ace_stream_sync(stream);
+        if (e == ACE_OK) return ACE_OK;
+    }
+    return ace_device_sync(dev);
+}
+
+ace_error_t ace_kernel_launch_pick(ace_device_t dev,
+                                   const ace_kernel_candidate_t* candidates,
+                                   int num_candidates,
+                                   void** args, const size_t* sizes, int nargs) {
+    if (!dev || !candidates || num_candidates <= 0) return ACE_ERROR_INVALID;
+    if (nargs < 0 || nargs > AT_MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
+    if (num_candidates == 1 || !args || !sizes) {
+        const ace_kernel_candidate_t* c = &candidates[0];
+        return ace_kernel_launch(dev, c->kernel, c->dtype,
+                                 (ace_launch_config_t*)&c->config, args, sizes, nargs);
+    }
+
+    unsigned long long key = at_pick_make_key(dev, candidates, num_candidates, args, sizes, nargs);
+    unsigned long long dguard = 0;
+    /* 稳定设备守卫 */
+    {
+        ace_device_props_t p;
+        unsigned long long h = 1469598103934665603ull;
+        if (dev && ace_device_props(dev, &p) == ACE_OK) { fnv_str(&h, p.name); fnv_str(&h, p.arch); fnv_u64(&h, p.capabilities); }
+        dguard = h;
+    }
+
+    AT_LOCK();
+    at_pick_load(dev);
+    int cached = at_pick_lookup(key);
+    AT_UNLOCK();
+    if (cached >= 0 && cached < num_candidates) {
+        const ace_kernel_candidate_t* c = &candidates[cached];
+        return ace_kernel_launch(dev, c->kernel, c->dtype,
+                                 (ace_launch_config_t*)&c->config, args, sizes, nargs);
+    }
+
+    /* 建立私有缓冲快照（不触碰调用方缓冲） */
+    struct ace_buffer_* priv[AT_MAX_INVOKE_ARGS];
+    unsigned char* orig[AT_MAX_INVOKE_ARGS];
+    unsigned char* base_out[AT_MAX_INVOKE_ARGS];
+    size_t blen[AT_MAX_INVOKE_ARGS];
+    memset(priv, 0, sizeof(priv));
+    memset(orig, 0, sizeof(orig));
+    memset(base_out, 0, sizeof(base_out));
+    memset(blen, 0, sizeof(blen));
+
+    ace_stream_t stream = NULL;
+    ace_event_t ev0 = NULL, ev1 = NULL;
+    (void)ace_stream_create(dev, &stream);
+    if (stream) {
+        (void)ace_event_create(dev, 0, &ev0);
+        (void)ace_event_create(dev, 0, &ev1);
+        if (!ev0 || !ev1) {
+            if (ev0) { ace_event_destroy(ev0); ev0 = NULL; }
+            if (ev1) { ace_event_destroy(ev1); ev1 = NULL; }
+        }
+    }
+
+    ace_error_t setup_err = ACE_OK;
+    size_t total = 0;
+    for (int i = 0; i < nargs; i++) {
+        if (sizes[i] != ACE_ARG_BUFFER) continue;
+        struct ace_buffer_* b = (struct ace_buffer_*)args[i];
+        if (!b) continue;
+        blen[i] = b->size;
+        if (blen[i] == 0) continue;
+        if (total + blen[i] > ACE_AUTOTUNE_MAX_SNAPSHOT) { setup_err = ACE_ERROR_MEM; break; }
+        total += blen[i];
+        orig[i] = (unsigned char*)malloc(blen[i]);
+        base_out[i] = (unsigned char*)malloc(blen[i]);
+        if (!orig[i] || !base_out[i]) { setup_err = ACE_ERROR_MEM; break; }
+        setup_err = ace_buffer_read(b, orig[i], blen[i]);
+        if (setup_err != ACE_OK) break;
+        setup_err = ace_buffer_alloc(dev, blen[i], &priv[i]);
+        if (setup_err != ACE_OK) break;
+        setup_err = ace_buffer_write(priv[i], orig[i], blen[i]);
+        if (setup_err != ACE_OK) break;
+    }
+
+    /* 用私有缓冲替换参数 */
+    void* pargs[AT_MAX_INVOKE_ARGS];
+    size_t psizes[AT_MAX_INVOKE_ARGS];
+    for (int i = 0; i < nargs; i++) {
+        psizes[i] = sizes[i];
+        if (sizes[i] == ACE_ARG_BUFFER) pargs[i] = priv[i] ? (void*)priv[i] : args[i];
+        else pargs[i] = args[i];
+    }
+
+    int winner = 0;
+    double best_us = 0.0;
+    int best_set = 0;
+
+    if (setup_err == ACE_OK) {
+        for (int ci = 0; ci < num_candidates; ci++) {
+            const ace_kernel_candidate_t* c = &candidates[ci];
+            ace_dtype_t dt2 = ace_resolve_dtype2(c->dtype, &c->config);
+            ace_error_t err = ACE_OK;
+
+            /* warmup (含 JIT) */
+            for (int i = 0; i < nargs; i++) if (priv[i] && orig[i] && blen[i]) ace_buffer_write(priv[i], orig[i], blen[i]);
+            err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2, &c->config, pargs, psizes, nargs, stream);
+            if (err == ACE_OK) err = at_pick_sync(dev, stream);
+            if (err != ACE_OK) continue;
+
+            /* 计时：min-of-batches */
+            double us_min = 0.0;
+            for (int batch = 0; batch < 3; batch++) {
+                for (int i = 0; i < nargs; i++) if (priv[i] && orig[i] && blen[i]) ace_buffer_write(priv[i], orig[i], blen[i]);
+                (void)at_pick_sync(dev, stream);
+                double t0 = ace_host_now_us();
+                if (ev0 && ev1) (void)ace_event_record(stream, ev0);
+                err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2, &c->config, pargs, psizes, nargs, stream);
+                if (ev0 && ev1) {
+                    if (err == ACE_OK) err = ace_event_record(stream, ev1);
+                    if (err == ACE_OK) err = ace_event_sync(ev1);
+                } else if (err == ACE_OK) {
+                    err = at_pick_sync(dev, stream);
+                }
+                double us = ace_host_now_us() - t0;
+                if (err != ACE_OK) break;
+                if (batch == 0 || us < us_min) us_min = us;
+            }
+            if (err != ACE_OK) continue;
+
+            /* 结果采样并做逐位一致校验（与候选0比较） */
+            for (int i = 0; i < nargs; i++) if (priv[i] && orig[i] && blen[i]) ace_buffer_write(priv[i], orig[i], blen[i]);
+            err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2, &c->config, pargs, psizes, nargs, stream);
+            if (err == ACE_OK) err = at_pick_sync(dev, stream);
+            if (err != ACE_OK) continue;
+
+            int bit_exact = 1;
+            if (ci == 0) {
+                for (int i = 0; i < nargs; i++) {
+                    if (priv[i] && base_out[i] && blen[i]) ace_buffer_read(priv[i], base_out[i], blen[i]);
+                }
+            } else {
+                for (int i = 0; i < nargs; i++) {
+                    if (!priv[i] || !base_out[i] || !blen[i]) continue;
+                    unsigned char* tmp = (unsigned char*)malloc(blen[i]);
+                    if (!tmp) { bit_exact = 0; break; }
+                    ace_buffer_read(priv[i], tmp, blen[i]);
+                    if (memcmp(tmp, base_out[i], blen[i]) != 0) bit_exact = 0;
+                    free(tmp);
+                }
+            }
+            if (!bit_exact) {
+                if (at_debug_enabled()) printf("[ACE pick] candidate %d rejected: not bit-exact\n", ci);
+                continue;
+            }
+
+            if (!best_set || us_min < best_us) {
+                best_us = us_min;
+                winner = ci;
+                best_set = 1;
+            }
+            if (at_debug_enabled()) printf("[ACE pick] candidate %d %.2fus%s\n", ci, us_min, (ci==winner?" (best)":""));
+        }
+    }
+
+    /* 清理 */
+    for (int i = 0; i < nargs; i++) {
+        if (priv[i]) ace_buffer_free(priv[i]);
+        free(orig[i]);
+        free(base_out[i]);
+    }
+    if (ev0) ace_event_destroy(ev0);
+    if (ev1) ace_event_destroy(ev1);
+    if (stream) ace_stream_destroy(stream);
+
+    if (setup_err != ACE_OK && !best_set) {
+        /* 测量失败时回退首个候选（不缓存失败） */
+        const ace_kernel_candidate_t* c = &candidates[0];
+        return ace_kernel_launch(dev, c->kernel, c->dtype,
+                                 (ace_launch_config_t*)&c->config, args, sizes, nargs);
+    }
+
+    AT_LOCK();
+    at_pick_store(key, dguard, winner);
+    at_pick_persist(dev, key, dguard, winner);
+    AT_UNLOCK();
+
+    const ace_kernel_candidate_t* wc = &candidates[winner];
+    return ace_kernel_launch(dev, wc->kernel, wc->dtype,
+                             (ace_launch_config_t*)&wc->config, args, sizes, nargs);
 }

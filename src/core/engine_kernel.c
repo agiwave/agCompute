@@ -224,18 +224,53 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
      * 按实际设备与内核形态解析为具体 block/grid；显式配置始终优先。 */
     ace_launch_config_t auto_cfg;
     if (launch_cfg->block[0] == 0) {
-        size_t auto_n = launch_cfg->grid[0] ? launch_cfg->grid[0] : 1;
-        auto_cfg = ace_device_auto_launch_1d(actual_dev, kernel, auto_n);
-        /* OPT-O12：同上，仅自动几何入口参与内部调优 */
+        /* auto geometry sentinel:
+         * - block={0,1,1}: 1D auto, grid carries total/extents (linear GID)
+         * - block={0,0,1}: 2D auto, grid carries (nx,ny,1)
+         * - block={0,0,0}: 3D auto, grid carries (nx,ny,nz) */
+        size_t gx = launch_cfg->grid[0] ? launch_cfg->grid[0] : 1;
+        size_t gy = launch_cfg->grid[1] ? launch_cfg->grid[1] : 1;
+        size_t gz = launch_cfg->grid[2] ? launch_cfg->grid[2] : 1;
+        size_t auto_n = gx * gy * gz;
+        ace_launch_config_t auto_base = ace_device_auto_launch_1d(actual_dev, kernel, auto_n);
+        size_t total_block = auto_base.block[0] ? auto_base.block[0] : 256;
         const ace_compile_config_t* tuned_cfg = NULL;
-        auto_cfg = ace_autotune_resolve(actual_dev, kernel, dtype,
-                                        ace_resolve_dtype2(dtype, launch_cfg),
-                                        auto_n, &auto_cfg,
-                                        args, sizes, nargs, &tuned_cfg);
-        if (tuned_cfg) kernel_def.config = tuned_cfg;
-        auto_cfg.shared_mem = launch_cfg->shared_mem;
-        auto_cfg.dtype2 = launch_cfg->dtype2;
+        if (launch_cfg->block[1] == 0 && launch_cfg->block[2] == 0) {
+            /* 3D auto */
+            size_t bz = 1;
+            while (bz * 2 <= gz && bz * 2 <= 8 && (bz * 2) * 64 <= total_block) bz *= 2;
+            size_t rem = total_block / bz;
+            size_t by = 1;
+            while (by * 2 <= gy && by * 2 <= rem) by *= 2;
+            size_t bx = rem / by; if (bx < 1) bx = 1;
+            if (bx > gx) bx = gx ? gx : 1;
+            auto_cfg = (ace_launch_config_t){ .grid = {(gx+bx-1)/bx,(gy+by-1)/by,(gz+bz-1)/bz}, .block = {bx,by,bz}, .shared_mem = launch_cfg->shared_mem, .dtype2 = launch_cfg->dtype2 };
+        } else if (launch_cfg->block[1] == 0) {
+            /* 2D auto */
+            size_t by = 1;
+            while (by * 2 <= gy && by * 2 <= 16 && (total_block / (by * 2)) >= 16) by *= 2;
+            size_t bx = total_block / by; if (bx < 1) bx = 1;
+            if (bx > gx) bx = gx ? gx : 1;
+            auto_cfg = (ace_launch_config_t){ .grid = {(gx+bx-1)/bx,(gy+by-1)/by,gz}, .block = {bx,by,1}, .shared_mem = launch_cfg->shared_mem, .dtype2 = launch_cfg->dtype2 };
+        } else {
+            /* 1D auto (linear) */
+            auto_cfg = auto_base;
+            auto_cfg = ace_autotune_resolve(actual_dev, kernel, dtype,
+                                            ace_resolve_dtype2(dtype, launch_cfg),
+                                            auto_n, &auto_cfg,
+                                            args, sizes, nargs, &tuned_cfg);
+            if (tuned_cfg) kernel_def.config = tuned_cfg;
+            auto_cfg.shared_mem = launch_cfg->shared_mem;
+            auto_cfg.dtype2 = launch_cfg->dtype2;
+            launch_cfg = &auto_cfg;
+            goto _auto_done;
+        }
+        /* for 2D/3D auto: still allow autotune to tune 1D-equivalent block count by trying resolved 1D? skip for now, keep resolved shape */
+        (void)tuned_cfg;
+        (void)auto_n;
+        (void)dtype;
         launch_cfg = &auto_cfg;
+    _auto_done:;
     }
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, launch_cfg, NULL, &pc);
