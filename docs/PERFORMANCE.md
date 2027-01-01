@@ -923,55 +923,77 @@ verification failure, `2` on guard mismatch / invalid table.
   devices) and HIP. Metal and Windows hosts were not available for this increment and were not
   tested.
 
-#### 2.8.16 Internal Device Calibration: Effective-Parallelism Probe (OPT-A09)
+#### 2.8.16 Internal Device Calibration: Parallelism, Bandwidth & Block/Vector Sweep (OPT-A09)
 
 `src/core/engine_calibration.c` / `.h` implements the "the framework measures the device" part of
 A09 with **no public API or user-visible knob**: `ace_device_calibration_get()` (internal) measures
-how many concurrent threads a device needs to saturate compute, correcting placeholder properties
-that otherwise cause systematic under-subscription (Vulkan reports `compute_units=1` when no vendor
-property extension is available). Callers and kernel authors are unchanged.
+both how many concurrent threads a device needs to saturate compute (correcting placeholder
+properties that otherwise cause systematic under-subscription, e.g. Vulkan `compute_units=1` when no
+vendor property extension is available) and, through a second device-independent streaming probe,
+sustained bandwidth plus the fastest block size and `ACE_VEC_WIDTH` vector width. Callers and kernel
+authors are unchanged.
 
-- **Probe**: one portable kernel (`ace_calib_parallel_probe`, a dependent `float` FMA chain with a
-  runtime iteration count so compilers cannot unroll/close-form it) is JIT-compiled through the
-  backend's normal path and launched directly through backend ops (`mem_alloc` / `streams` /
-  `kernel_launch_async`). It bypasses `ace_profile_begin/end` (host profile callbacks never see it),
-  never enters the autotuner, uses its own private device buffer and touches no caller buffers.
-  Iterations auto-scale until a small batch takes ≥150 µs (well above launch/sync overhead), then
-  concurrent threads `T = block × {1…4096}` (block = 64, hardware-wave aligned) are swept with
-  min-of-batches timing. Time stays flat while all threads run concurrently and grows once the
-  pipeline saturates; the largest `T` within 1.35× of the shortest time is `effective_threads`.
-  M3 measurements: CUDA RTX A3000 `16384` (= 32 SM × 512), OpenCL same GPU `16384`, Vulkan NVIDIA
-  `4096`, Vulkan RADV VEGA20 `8192`, Vulkan Intel ARL `2048`, Vulkan llvmpipe `1024`, HIP gfx906
-  `16384`. CPU skips the timing probe: its physical-core topology is already calibrated in props
-  (commit `fb0ef43`) and the CPU backend has no JIT source path.
-- **Consumer**: `ace_device_suggest_grid()` keeps the property-derived grid and raises it to at
+- **Effective-parallelism probe**: one portable kernel (`ace_calib_parallel_probe`, a dependent
+  `float` FMA chain with a runtime iteration count so compilers cannot unroll/close-form it) is
+  JIT-compiled through the backend's normal path and launched directly through backend ops
+  (`mem_alloc` / `streams` / `kernel_launch_async`). It bypasses `ace_profile_begin/end` (host
+  profile callbacks never see it), never enters the autotuner, uses its own private device buffer
+  and touches no caller buffers. Iterations auto-scale until a small batch takes ≥150 µs (well above
+  launch/sync overhead), then concurrent threads `T = block × {1…4096}` (block = 64, hardware-wave
+  aligned) are swept with min-of-batches timing. Time stays flat while all threads run concurrently
+  and grows once the pipeline saturates; the largest `T` within 1.35× of the shortest time is
+  `effective_threads`. M3 measurements: CUDA RTX A3000 `16384` (= 32 SM × 512), OpenCL same GPU
+  `16384`, Vulkan NVIDIA `4096`, Vulkan RADV VEGA20 `8192`, Vulkan Intel ARL `2048`, Vulkan
+  llvmpipe `1024`, HIP gfx906 `16384`. CPU skips both timing probes: its physical-core topology is
+  already calibrated in props (commit `fb0ef43`) and the CPU backend has no JIT source path.
+- **Streaming bandwidth + block/vector-width sweep** (`ace_calib_bw_probe`): a device-independent
+  grid-stride stream kernel that reuses the `ACE_VEC_WIDTH` / `ACE_VEC_LOAD` / `ACE_VEC_STORE` DSL
+  (§2.8.15, OPT-C12), so the very same source compiles to aligned `float2`/`float4` on CUDA/HIP,
+  `vload2`/`vload4` on OpenCL and merged scalars on Vulkan. A 32 MiB input buffer plus a 512 KiB
+  output buffer exceeds typical L2, and a single full pass per timed launch (with warm-up and
+  min-of-batches timing) makes the measured time dominate launch/sync overhead. Block candidates
+  `{64, 256, 512}` (wave/thread-limit clamped) are swept at vector width 1; the fastest block is
+  then used to sweep vector widths `{2, 4}`, switching only on a ≥10% time advantage so noise cannot
+  invent a preference. Output: `sustained_bw_mbps`, `preferred_block`, `preferred_vector_width`.
+  The probe is optional: any failure leaves those dimensions 0 without invalidating
+  `effective_threads`. M3 measurements (sustained MB/s / block / vw): CUDA RTX A3000
+  566338 / 256 / 4, OpenCL same GPU 253514 / 256 / 4, Vulkan NVIDIA 561387 / 256 / 4, Vulkan RADV
+  589015 / 512 / 2, Vulkan Intel ARL 124298 / 512 / 4, Vulkan llvmpipe 10641 / 256 / 4, HIP gfx906
+  788356 / 512 / 4.
+- **Consumers**: `ace_device_suggest_grid()` keeps the property-derived grid and raises it to at
   least `ceil(effective_threads / block)`. This removes the Vulkan placeholder-CU under-subscription
   (Intel ARL previously suggested 1 workgroup; calibrated grid is >1 for block=256), while devices
   with reliable `compute_units`/`max_threads_per_cu` (CUDA/HIP/OpenCL) keep their larger existing
   grid. `ace_device_suggest_grid()` is in turn the starting point of the O12 persistent-grid
-  candidates for `NBLOCKS`/`GRID_X` kernels (§2.8.15), so the calibrated parallelism now directly
-  drives measured grid selection as well as explicit `suggest_grid()` callers.
-- **Persistence & integrity**: results persist atomically (temp+rename) as `# ACE-CALIBRATION v1`
+  candidates for `NBLOCKS`/`GRID_X` kernels (§2.8.15). O12 block-candidate generation additionally
+  tries `preferred_block` (wave/thread-limit clamped, baseline heuristic remains the first choice),
+  and vector-width candidate order puts the calibrated `preferred_vector_width` first. All
+  calibrated preferences remain **search hints only**: every non-default candidate still has to pass
+  the bit-exact + ≥3% gain gate, so calibration can never override correctness or measured payoff.
+- **Persistence & integrity**: results persist atomically (temp+rename) as `# ACE-CALIBRATION v2`
   files named `<backend>_<device-guard>.cal` under `ACE_CALIBRATION_DIR` or
-  `$XDG_CACHE_HOME/agcompute/calibration` (Windows: `%LOCALAPPDATA%\agcompute\calibration`). The
-  device guard is the same version/backend/arch/device/CU/wave/thread-resource/caps/device-lib hash
-  as O12 tables (driver version is not in generic props, same limitation as O12 tables); the value
-  line carries an FNV checksum. Guard mismatch, checksum mismatch, corrupt or malformed files are
-  silently ignored and re-probed. Probe failures/timeouts conservatively leave calibration
-  unavailable, so behavior is identical to before. Internal debug/A-B knobs only: `ACE_CALIBRATION=0`
-  (disable entirely, prop fallback), `ACE_CALIBRATION_PERSIST=0`, `ACE_CALIBRATION_DIR`,
-  `ACE_CALIBRATION_DEBUG=1` (prints sweep samples/result).
+  `$XDG_CACHE_HOME/agcompute/calibration` (Windows: `%LOCALAPPDATA%\agcompute\calibration`). v2 adds
+  `sustained_bw_mbps`, `preferred_block`, `preferred_vector_width` as optional lines; legacy v1
+  single-line files load with the optional dimensions left at 0. The device guard is the same
+  version/backend/arch/device/CU/wave/thread-resource/caps/device-lib hash as O12 tables (driver
+  version is not in generic props, same limitation as O12 tables); the payload lines carry an FNV
+  checksum. Guard mismatch, checksum mismatch, corrupt or malformed files are silently ignored and
+  re-probed. Probe failures/timeouts conservatively leave calibration unavailable, so behavior is
+  identical to before. Internal debug/A-B knobs only: `ACE_CALIBRATION=0` (disable entirely, prop
+  fallback), `ACE_CALIBRATION_PERSIST=0`, `ACE_CALIBRATION_DIR`, `ACE_CALIBRATION_DEBUG=1` (prints
+  sweep samples/result).
 - **Verification**: `Device_Calibration_Test` (24/24 over 8 devices: probe available/idempotent on
-  non-CPU devices, zero profile-callback leakage, `suggest_grid` ≥ calibrated lower bound and >1 on
-  placeholder-CU Vulkan, CPU unavailable); `Calibration_Persist_Write_Test` /
-  `Calibration_Persist_Read_Test` (two processes: cold write, warm disk hit, checksum-corrupted
-  cache rejected and re-probed through a fresh device handle); `Calibration_Disabled_Test`
-  (`ACE_CALIBRATION=0` restores the exact prop-derived grid and disables the probe). M3 cold probe
-  (persistence off) adds ~0.2 s once for all 7 non-CPU devices; warm persisted reads add <0.1 s per
-  process. Full `ctest` **41/41** in 43.8–50.7 s across two M3 runs on
-  CPU/CUDA/OpenCL/Vulkan ×4/HIP; Metal and Windows hosts were not available and were not tested.
-- **Remaining A09 items**: sustained-bandwidth probe, device-level block-size sweep, and
-  vector-width / occupancy consumers beyond `suggest_grid()` and the persistent-grid candidates.
+  non-CPU devices, calibrated fields in valid ranges, zero profile-callback leakage, `suggest_grid`
+  ≥ calibrated lower bound and >1 on placeholder-CU Vulkan, CPU unavailable);
+  `Calibration_Persist_Write_Test` / `Calibration_Persist_Read_Test` (two processes: cold v2 write,
+  warm disk hit, legacy v1 compatibility injection, checksum-corrupted cache rejected and re-probed
+  through a fresh device handle); `Calibration_Disabled_Test` (`ACE_CALIBRATION=0` restores the exact
+  prop-derived grid and disables the probe). M3 cold probe (persistence off) adds ~1 s once for all
+  7 non-CPU devices including the 32 MiB bandwidth sweep; warm persisted reads add <0.1 s per
+  process. Full `ctest` **42/42** on CPU/CUDA/OpenCL/Vulkan ×4/HIP; Metal and Windows hosts were
+  not available and were not tested.
+- **Remaining A09 items**: occupancy/VGPR-aware candidate derivation and driver-version identity
+  (shared with O12 tables).
 
 ---
 
@@ -1374,10 +1396,11 @@ correctness; env vars disable/force-override for A/B and troubleshooting (same s
 
 **Status (2027-01-01)**: landed probes are the OpenCL subgroup correctness self-check, CPU physical
 cores/topology, Vulkan vendor-extension CU/wave, the internal `ace_device_profile_t` normalization,
-and the effective-parallelism timing probe with a checksummed cross-process persisted calibration
-cache (`src/core/engine_calibration.c`, §2.8.16) consumed by `ace_device_suggest_grid()`. Remaining:
-sustained bandwidth probe, generic block/vector-width sweep, and feeding calibrated parallelism into
-autotune/occupancy candidate derivation.
+the effective-parallelism timing probe, and the streaming bandwidth + block/vector-width sweep probe
+with a checksummed cross-process persisted calibration cache (`src/core/engine_calibration.c`,
+§2.8.16). Calibrated results feed `ace_device_suggest_grid()` (and through it O12 persistent-grid
+candidates), O12 block candidates and vector-width candidate ordering, always under the bit-exact +
+≥3% gain gates. Remaining: occupancy/VGPR-aware candidate derivation and driver-version identity.
 
 ### 4.2 Autotuning (OPT-O12, P0)
 
@@ -1461,7 +1484,7 @@ bound temporary memory.
 
 | Stage | Opportunity | Tracker | Devices | Expected magnitude | Confidence | Note |
 |---|---|---|---|---|---|---|
-| **P0-1** | Device self-calibration subsystem (subgroup self-check, effective CU, CPU topology, bandwidth) | OPT-A09 | All | removes 2–10× systematic losses | High | Prerequisite for other automatic mechanisms; **effective-parallelism probe + checksummed persisted cache landed (2027-01-01, §2.8.16)**, consumed by `suggest_grid`; bandwidth/block-sweep probes remain |
+| **P0-1** | Device self-calibration subsystem (subgroup self-check, effective CU, CPU topology, bandwidth) | OPT-A09 | All | removes 2–10× systematic losses | High | Prerequisite for other automatic mechanisms; **effective-parallelism + streaming bandwidth/block/vector sweep probes + checksummed v2 persisted cache landed (2027-01-01, §2.8.16)**, consumed by `suggest_grid`, O12 block/vector candidate order; occupancy/VGPR-aware derivation remains |
 | **P0-2** | CPU SIMD/ISA multi-version code generation (remove per-element writes + vectorize + native FMA/AVX2/AVX-512) | OPT-B17, OPT-T13, OPT-C12 | CPU | compute 5–30×, bandwidth 2–4× | High | **AVX2+FMA tier landed (2026-12-30, §2.8.14, OPT-B17 `IMPLEMENTED`)**; remaining: AVX-512/VNNI/AMX (T13), explicit lane mapping (C12), GEMM tile loop |
 | **P0-3** | Internal autotuning (launch/compile config, hotspot-triggered, cached) | OPT-O12 | All | 1.1–2× | High | **Core landed (2027-01-01, §2.8.15, IMPLEMENTED)**; online search uses the internal device profile for profile-derived block candidates plus backend-declared compile knobs, connected to O10; vector-width/persistent-grid dimensions and deeper A09 probes remain future |
 | **P0-4** | Transparent submission batching / auto-graph mode | OPT-O13 | CUDA/HIP/Vulkan/OpenCL | decode +20–50% | Medium-high | Semantic boundary contract first |
@@ -1787,7 +1810,7 @@ protocol in §6.3.
 | OPT-A06 | Reproducible A/B harness (restart-per-arm, median of N, output-equality gate) | Strata `bench/prefill_ab.py`, `decode_ab.py`, `run_ab.sh`; 70 tuning configs; positive & negative results logged; main repo `BENCHMARK_PROTOCOL.md`, interleaved pairs and 10-prompt byte-identical gates | `tests/lib/ace_ab.h` + `tests/test_ab_harness.c`: fresh child process per arm, median of N trials, FNV-1a 64-bit output-equality gate; `AB_Harness_Test` runs `ACE_BUFFER_POOL` and `ACE_FORCE_CPU_ISA` A/B pairs | IMPLEMENTED | - | `AB_Harness_Test` PASS (gate accepts bit-identical arms, rejects intentional mismatch); negative single-call AVX2 `dot4_i8` result logged in §2.8.11; next: tiered gate (bitwise / bounded-drift per Q05) |
 | OPT-A07 | Device/architecture default configuration profiles (internal, user-override-wins, quality-gated) | Strata main `core/arch_defaults.cpp` + `arch_defaults.hpp`: per-arch tables for gfx1200/1201 (RDNA4), gfx1150/1151 (Strix Halo), gfx1103/780M, sm_86/70/60/120/121 of exact (bit-identical, with byte-identical verification notes and measured gains); bit-changing switches (`PF_GEMM`, `PF_FUSED`, `HIP_WMMA`, `HC_Q8`) only opt-in or KL-gated; user-set values never overridden; `STRATA_GFX*_DEFAULTS=0` / `STRATA_DEFAULTS=026` rollback; `nv_defaults.hpp` per-card tables; SM-count-conditional routing (RTX 5070 48 SM: `PF_FUSED` −4.7%) | Internal `ace_device_profile_t` now normalizes generic props/arch tier/capabilities/wave/thread/shared-memory limits for adaptive candidate and geometry selection, but no persisted per-arch default compile-config table yet | PARTIAL | P1 / G13 | Internal profile keyed by calibrated device identity (A09) + backend/driver/framework version; every entry carries a bit-exact or bounded-drift gate (Q05) with measured evidence; explicit caller `ace_compile_config_t`/`ace_launch_config_t` always wins; env rollback only for A/B; stale profile invalidates to the calibrated heuristic |
 | OPT-A08 | Phase attribution & negative-result reporting practice | Strata negative results: online softmax −7.6%, `I8_BLK_UNROLL=2` slower, `GDN_PP=2` slower | §7.6.4 records them; §4.8 and §8.11 record main-repo negative results; no automated reporting in ACE | OUT OF SCOPE | - | Methodology inherited via A05/A06, not a runtime API |
-| OPT-A09 | Runtime device self-calibration micro-probes (subgroup correctness, effective CU count, CPU topology/physical cores, sustained bandwidth, block-size sweep) | §4.1; Vulkan `compute_units` originally from limits → 1; OpenCL subgroups originally required env `ACE_OCL_SUBGROUPS=1` because driver built-ins misbehave; CPU originally reported logical cores; industry: P-core/SMT overflow can cut throughput 50%+; Strata main `arch_probe.hpp` + persisted profile cache with integrity check | Internal, no caller tuning API: OpenCL subgroup correctness self-probe on first device acquisition (compile + run a tiny kernel using the same subgroup built-ins as the native path, compare with scalar; failure or wrong results conservatively fall back to wave=1; probed width stored; `ACE_OCL_SUBGROUPS=0/1` debug override only); OpenCL vendor device-attribute extensions queried when present (NVIDIA compute capability/warp width, AMD GFXIP/wavefront/per-CU local memory); CPU `compute_units` = physical cores via affinity + sysfs (commit `fb0ef43`); Vulkan CU/tpc probed from vendor property extensions (`VK_AMD_shader_core_properties` / `VK_NV_shader_sm_builtins`, commit `fb0ef43`); normalized internally as `ace_device_profile_t` (arch tier, capabilities, wave, thread/shared-memory limits); **effective-parallelism timing probe** (`src/core/engine_calibration.c`, §2.8.16): portable dependent-FMA kernel launched through backend ops finds the thread count where throughput saturates (`effective_threads`), persisted atomically as `# ACE-CALIBRATION v1` `<backend>_<guard>.cal` with FNV checksum and the O12 device guard, consumed by `ace_device_suggest_grid()` as a grid lower bound and, through it, as the starting point of O12 persistent-grid candidates for `NBLOCKS`/`GRID_X` kernels (M3: CUDA/OpenCL/HIP 16384, Vulkan NVIDIA 4096, RADV 8192, Intel ARL 2048, llvmpipe 1024; CPU skips probe) | PARTIAL | P0 / G13 | Remaining: sustained bandwidth probe, block/vector-width sweep, further occupancy/vector-width consumers; all failures degrade to conservative defaults; `test_device_calibration` verifies self-probe consistency (`calibration_view`, `calibration_shuffle`, `calibration_parallelism`, OpenCL env override, `persist_write`/`persist_read` cross-process cache + checksum corruption fallback, `disabled` override) on available devices; `test_autotune` verifies profile normalization, device-adaptive candidates and grid-stride grid candidates derived from `suggest_grid` |
+| OPT-A09 | Runtime device self-calibration micro-probes (subgroup correctness, effective CU count, CPU topology/physical cores, sustained bandwidth, block-size sweep) | §4.1; Vulkan `compute_units` originally from limits → 1; OpenCL subgroups originally required env `ACE_OCL_SUBGROUPS=1` because driver built-ins misbehave; CPU originally reported logical cores; industry: P-core/SMT overflow can cut throughput 50%+; Strata main `arch_probe.hpp` + persisted profile cache with integrity check | Internal, no caller tuning API: OpenCL subgroup correctness self-probe on first device acquisition (compile + run a tiny kernel using the same subgroup built-ins as the native path, compare with scalar; failure or wrong results conservatively fall back to wave=1; probed width stored; `ACE_OCL_SUBGROUPS=0/1` debug override only); OpenCL vendor device-attribute extensions queried when present (NVIDIA compute capability/warp width, AMD GFXIP/wavefront/per-CU local memory); CPU `compute_units` = physical cores via affinity + sysfs (commit `fb0ef43`); Vulkan CU/tpc probed from vendor property extensions (`VK_AMD_shader_core_properties` / `VK_NV_shader_sm_builtins`, commit `fb0ef43`); normalized internally as `ace_device_profile_t` (arch tier, capabilities, wave, thread/shared-memory limits); **effective-parallelism timing probe** (`src/core/engine_calibration.c`, §2.8.16): portable dependent-FMA kernel launched through backend ops finds the thread count where throughput saturates (`effective_threads`), and a device-independent streaming bandwidth + block/vector-width sweep probe (reusing the OPT-C12 `ACE_VEC_WIDTH` DSL over a 32 MiB buffer, 1 full pass per timed launch; block `{64,256,512}` then vector width `{2,4}` with a ≥10% advantage gate) persisting `# ACE-CALIBRATION v2` `<backend>_<guard>.cal` (v1-compatible) with FNV checksum and the O12 device guard; `effective_threads` is consumed by `ace_device_suggest_grid()` as a grid lower bound and, through it, by O12 persistent-grid candidates for `NBLOCKS`/`GRID_X` kernels, while `preferred_block` / `preferred_vector_width` are consumed as O12 block candidates and vector-width candidate ordering (all still under bit-exact + ≥3% gain gates). M3: CUDA/OpenCL/HIP 16384, Vulkan NVIDIA 4096, RADV 8192, Intel ARL 2048, llvmpipe 1024; sustained MB/s / block / vw: CUDA 566338/256/4, OpenCL 253514/256/4, Vulkan NVIDIA 561387/256/4, RADV 589015/512/2, Intel ARL 124298/512/4, llvmpipe 10641/256/4, HIP 788356/512/4; CPU skips probes | PARTIAL | P0 / G13 | Remaining: occupancy/VGPR-aware candidate derivation and driver-version identity; all failures degrade to conservative defaults; `test_device_calibration` verifies self-probe consistency (`calibration_view`, `calibration_shuffle`, `calibration_parallelism`, calibrated field sanity, OpenCL env override, `persist_write`/`persist_read` cross-process v2 cache + v1 compatibility + checksum corruption fallback, `disabled` override) on available devices; `test_autotune` verifies profile normalization, device-adaptive candidates and grid-stride grid candidates derived from `suggest_grid` |
 #### Group I — Industry and Engine-Layer Algorithms (Disposition Register)
 
 Every widely cited LLM optimization from §7.3–§7.4 is registered here so that its relationship to
@@ -1960,6 +1983,10 @@ items are excluded. Detailed acceptance criteria live in §5.3. The magnitude-so
 | 2027-01-01 | OPT-O12 / OPT-O03 / OPT-A09 | refined | Persistent-grid candidates for grid-stride kernels (`NBLOCKS`/`GRID_X` in source): grid = `ace_device_suggest_grid()` (prop + OPT-A09 calibrated bound) ×1/×2/×4 below the full grid, persisted as 18th table column with 15/17-field legacy parsing, applied through `ace_autotune_resolve()` and clamped per shape; fixes to two session/guard bugs found while validating: (1) device guard-hash cache keyed by pointer reused the previous device's hash after `ace_device_release()` (new `instance_id` / template `serial`), (2) measurement sessions now device-sync after default-stream host-copy restores before launching on the non-blocking internal stream (previously intermittent CUDA bit-exact failures). `bench_autotune` `grid_stride` n=131072: OpenCL 512→128 1.15×, CUDA 512→192 1.14× when grid wins, Vulkan Intel 2.2× one run, llvmpipe 1.0–3.7× across runs, HIP/RADV/NVIDIA ~1×; `Autotune_Unit_Test` 64/64 (12× repeat stable), full `ctest` 41/41 on 8 devices (48.2 s; Metal/Windows untested). Remaining: vector-width dimension, tuned-gate order/drift robustness | this commit |
 
 | 2027-01-01 | OPT-C12 | `NOT IMPLEMENTED` → `IMPLEMENTED` | Device-agnostic vector-width polymorphism: `ACE_VEC_WIDTH` / `ACE_VEC_LOAD` / `ACE_VEC_STORE` DSL in `include/ace.h` and CUDA/HIP/OpenCL/Vulkan preludes (native aligned `float2`/`float4` / `vload2`/`vload4` with scalar bounds-checked fallback; GLSL coalesced scalar), `ace_compile_config_t.vector_width` + `ACE_COMPILE_KNOB_VECTOR_WIDTH` + cache key, O12 candidates {2,4} for kernels referencing the vector macros, 19th persisted column (15/17/18 legacy parsing), 64-candidate arrays; `Autotune_Unit_Test` 80/80 (2 new vector cases across 8 devices), `Portability_Test` 290 passed, full `ctest` 41/41 (45.66 s; Metal/Windows untested); `bench_autotune vec_scale` CPU 1.157×, Vulkan NVIDIA 1.024×, CUDA/OpenCL/HIP 0.94–0.99× (scalar kept, no regression) | this commit |
+
+| 2027-01-01 | OPT-O01 | `PARTIAL` → `IMPLEMENTED` | Device-independent `ACE_SHARED_DYN(type,name,count)` declaration: `ace_launch_config_t.shared_mem` / `kernel_def.shared_mem` carried into compile macros and all cache keys; CUDA/HIP auto >48 KB dynamic shared opt-in + carveout attributes; OpenCL/Vulkan/CPU equivalent compile-time-sized or allocated shared semantics; fixes OpenCL byte-count injection outside `config`, Vulkan `hoist_shared_decls()` for `ACE_SHARED_DYN`, and SPIR-V cache key missing `shared_mem`. `Dynamic_Smem_Test` 32 passed / 0 failed / 8 skipped (CUDA/HIP 64 KB + carveout verified), full `ctest` 42/42; Metal/Windows untested | `07edead` |
+
+| 2027-01-01 | OPT-A09 | refined (`PARTIAL`) | Streaming bandwidth + block/vector-width sweep probe (`ace_calib_bw_probe`) reusing the OPT-C12 `ACE_VEC_WIDTH` DSL on a 32 MiB buffer with single-pass timed launches; persists `# ACE-CALIBRATION v2` (v1-compatible, FNV checksummed, O12 device guard) adding `sustained_bw_mbps` / `preferred_block` / `preferred_vector_width` to `ace_device_calibration_t`; calibrated `preferred_block` and `preferred_vector_width` now seed O12 block candidates and vector-width candidate order under the unchanged bit-exact + ≥3% gain gates. M3: CUDA 566338 MB/s/256/4, OpenCL 253514/256/4, Vulkan NVIDIA 561387/256/4, RADV 589015/512/2, Intel ARL 124298/512/4, llvmpipe 10641/256/4, HIP 788356/512/4; `Device_Calibration_Test` 24/24 + persist v2/v1 + corruption fallback + disabled, full `ctest` 42/42 on 8 devices (Metal/Windows untested). Remaining: occupancy/VGPR-aware derivation | this commit |
 
 ### 6.4 Verification Coverage and Limitations
 

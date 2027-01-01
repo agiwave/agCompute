@@ -59,6 +59,9 @@ struct ace_device_ {
     int calib_available;          /* 1 = 存在有效校准结果 */
     int calib_from_persisted;     /* 1 = 结果来自持久化缓存 */
     size_t calib_effective_threads;
+    size_t calib_sustained_bw_mbps;
+    size_t calib_preferred_block;
+    int calib_preferred_vector_width;
 };
 
 struct ace_buffer_ {

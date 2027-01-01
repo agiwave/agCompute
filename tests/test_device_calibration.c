@@ -187,13 +187,28 @@ static int test_calibration_parallelism(ace_device_t dev, void* ud) {
                        "no calibration result on %s (%s)", p.name, p.arch);
     ACE_TEST_CHECK_MSG(cal.effective_threads >= 1,
                        "effective_threads=%zu on %s", cal.effective_threads, p.name);
+    ACE_TEST_CHECK_MSG(cal.sustained_bw_mbps > 0 && cal.preferred_block >= 1 &&
+                           (cal.preferred_vector_width == 1 ||
+                            cal.preferred_vector_width == 2 ||
+                            cal.preferred_vector_width == 4),
+                       "bandwidth/sweep calibration incomplete on %s "
+                       "(bw=%zu block=%zu vw=%d)",
+                       p.name, cal.sustained_bw_mbps, cal.preferred_block,
+                       cal.preferred_vector_width);
 
     ace_device_calibration_t cal2;
     memset(&cal2, 0, sizeof(cal2));
     ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal2) == 1);
-    ACE_TEST_CHECK_MSG(cal2.effective_threads == cal.effective_threads,
-                       "calibration not idempotent on %s: %zu vs %zu",
-                       p.name, cal2.effective_threads, cal.effective_threads);
+    ACE_TEST_CHECK_MSG(cal2.effective_threads == cal.effective_threads &&
+                           cal2.sustained_bw_mbps == cal.sustained_bw_mbps &&
+                           cal2.preferred_block == cal.preferred_block &&
+                           cal2.preferred_vector_width == cal.preferred_vector_width,
+                       "calibration not idempotent on %s: eff=%zu/%zu bw=%zu/%zu "
+                       "block=%zu/%zu vw=%d/%d",
+                       p.name, cal2.effective_threads, cal.effective_threads,
+                       cal2.sustained_bw_mbps, cal.sustained_bw_mbps,
+                       cal2.preferred_block, cal.preferred_block,
+                       cal2.preferred_vector_width, cal.preferred_vector_width);
 
     size_t block = 256;
     size_t grid = ace_device_suggest_grid(dev, block);
@@ -235,7 +250,9 @@ static int test_persist_write(ace_device_t dev, void* ud) {
     if (p.type == ACE_DEVICE_CPU) {
         ace_device_calibration_t cal;
         ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal) == 0);
-        ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0);
+        ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0 &&
+                       cal.sustained_bw_mbps == 0 && cal.preferred_block == 0 &&
+                       cal.preferred_vector_width == 0);
         return ACE_TEST_PASS;
     }
 
@@ -246,14 +263,28 @@ static int test_persist_write(ace_device_t dev, void* ud) {
 
     ace_device_calibration_t cal;
     ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal) == 1);
-    ACE_TEST_CHECK_MSG(cal.available && !cal.from_persisted && cal.effective_threads > 0,
-                       "cold calibration failed on %s (avail=%d persisted=%d eff=%zu)",
-                       p.name, cal.available, cal.from_persisted, cal.effective_threads);
+    ACE_TEST_CHECK_MSG(cal.available && !cal.from_persisted && cal.effective_threads > 0 &&
+                           cal.sustained_bw_mbps > 0,
+                       "cold calibration failed on %s (avail=%d persisted=%d eff=%zu bw=%zu)",
+                       p.name, cal.available, cal.from_persisted, cal.effective_threads,
+                       cal.sustained_bw_mbps);
     FILE* f = fopen(path, "r");
     ACE_TEST_CHECK_MSG(f != NULL, "calibration cache not written: %s", path);
-    if (f) fclose(f);
+    if (f) {
+        char buf[1024];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        buf[n] = '\0';
+        fclose(f);
+        ACE_TEST_CHECK_MSG(strstr(buf, "# ACE-CALIBRATION v2") != NULL &&
+                               strstr(buf, "sustained_bw_mbps=") != NULL &&
+                               strstr(buf, "preferred_block=") != NULL &&
+                               strstr(buf, "preferred_vector_width=") != NULL,
+                           "calibration cache missing v2 fields on %s", p.name);
+    }
     return ACE_TEST_PASS;
 }
+
+static int test_v1_compat(const char* path, const char* orig, ace_device_t dev);
 
 static int test_persist_read(ace_device_t dev, void* ud) {
     (void)ud;
@@ -262,7 +293,8 @@ static int test_persist_read(ace_device_t dev, void* ud) {
     if (p.type == ACE_DEVICE_CPU) {
         ace_device_calibration_t cal;
         ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal) == 0);
-        ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0);
+        ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0 &&
+                       cal.sustained_bw_mbps == 0);
         return ACE_TEST_PASS;
     }
 
@@ -270,9 +302,12 @@ static int test_persist_read(ace_device_t dev, void* ud) {
     ACE_TEST_CHECK(ace_device_calibration_cache_path(dev, path, sizeof(path)));
     ace_device_calibration_t cal;
     ACE_TEST_CHECK(ace_device_calibration_get(dev, &cal) == 1);
-    ACE_TEST_CHECK_MSG(cal.available && cal.from_persisted && cal.effective_threads > 0,
-                       "warm calibration not loaded from disk on %s (avail=%d persisted=%d eff=%zu)",
-                       p.name, cal.available, cal.from_persisted, cal.effective_threads);
+    ACE_TEST_CHECK_MSG(cal.available && cal.from_persisted && cal.effective_threads > 0 &&
+                           cal.sustained_bw_mbps > 0 && cal.preferred_block >= 1,
+                       "warm calibration not loaded from disk on %s (avail=%d persisted=%d "
+                       "eff=%zu bw=%zu block=%zu)",
+                       p.name, cal.available, cal.from_persisted, cal.effective_threads,
+                       cal.sustained_bw_mbps, cal.preferred_block);
 
     /* 破坏校验和（保留魔数与设备守卫），新设备对象必须拒绝缓存并重测 */
     char orig[512];
@@ -304,11 +339,64 @@ static int test_persist_read(ace_device_t dev, void* ud) {
     if (fresh) {
         ace_device_calibration_t cal2;
         ACE_TEST_CHECK(ace_device_calibration_get(fresh, &cal2) == 1);
-        ACE_TEST_CHECK_MSG(cal2.available && !cal2.from_persisted && cal2.effective_threads > 0,
-                           "corrupted cache not rejected on %s (avail=%d persisted=%d eff=%zu)",
-                           p.name, cal2.available, cal2.from_persisted, cal2.effective_threads);
+        ACE_TEST_CHECK_MSG(cal2.available && !cal2.from_persisted &&
+                               cal2.effective_threads > 0 && cal2.sustained_bw_mbps > 0,
+                           "corrupted cache not rejected on %s (avail=%d persisted=%d "
+                           "eff=%zu bw=%zu)",
+                           p.name, cal2.available, cal2.from_persisted,
+                           cal2.effective_threads, cal2.sustained_bw_mbps);
         ace_device_release(fresh);
     }
+    return test_v1_compat(path, orig, dev);
+}
+
+static unsigned long long test_cal_fnv(const char* s, unsigned long long h) {
+    const unsigned char* p = (const unsigned char*)s;
+    while (*p) {
+        h ^= (unsigned long long)*p++;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+/* v1 单行格式向后兼容：正确守卫与校验和时仍可读取，可选 v2 字段保持 0 */
+static int test_v1_compat(const char* path, const char* orig, ace_device_t dev) {
+    unsigned long long guard = 0;
+    long long eff = 0;
+    const char* eff_line = strstr(orig, "effective_threads=");
+    if (sscanf(orig, "# ACE-CALIBRATION v2\n# guard=%llx", &guard) != 1 ||
+        !eff_line || sscanf(eff_line, "effective_threads=%lld", &eff) != 1 ||
+        eff <= 0) {
+        return ACE_TEST_FAIL;
+    }
+    char guard_line[64], payload[128], ck_line[64];
+    snprintf(guard_line, sizeof(guard_line), "# guard=%016llx", guard);
+    snprintf(payload, sizeof(payload), "effective_threads=%lld\n", eff);
+    unsigned long long h = 14695981039346656037ull;
+    h = test_cal_fnv(payload, h);
+    snprintf(ck_line, sizeof(ck_line), "# checksum=%016llx", h);
+    FILE* f = fopen(path, "w");
+    ACE_TEST_CHECK_MSG(f != NULL, "cannot write v1 compat cache");
+    if (!f) return ACE_TEST_FAIL;
+    fprintf(f, "# ACE-CALIBRATION v1\n%s\n%s\n%s", guard_line, ck_line, payload);
+    fclose(f);
+
+    ace_device_t fresh = find_fresh_device(dev);
+    ACE_TEST_CHECK_MSG(fresh != NULL, "cannot re-enumerate device for v1 compat");
+    if (!fresh) return ACE_TEST_FAIL;
+    ace_device_calibration_t cal;
+    int got = ace_device_calibration_get(fresh, &cal);
+    ace_device_release(fresh);
+    ACE_TEST_CHECK_MSG(got == 1 && cal.from_persisted &&
+                           cal.effective_threads == (size_t)eff &&
+                           cal.sustained_bw_mbps == 0 && cal.preferred_block == 0 &&
+                           cal.preferred_vector_width == 0,
+                       "v1 compat failed: got=%d persisted=%d eff=%zu/%lld bw=%zu block=%zu",
+                       got, cal.from_persisted, cal.effective_threads, eff,
+                       cal.sustained_bw_mbps, cal.preferred_block);
+    /* 恢复 v2 缓存，避免影响同目录其它测试 */
+    FILE* rf = fopen(path, "w");
+    if (rf) { fputs(orig, rf); fclose(rf); }
     return ACE_TEST_PASS;
 }
 
@@ -319,7 +407,9 @@ static int test_disabled_case(ace_device_t dev, void* ud) {
     ace_device_calibration_t cal;
     ACE_TEST_CHECK_MSG(ace_device_calibration_get(dev, &cal) == 0,
                        "ACE_CALIBRATION=0 must disable probe on %s", p.name);
-    ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0);
+    ACE_TEST_CHECK(!cal.available && cal.effective_threads == 0 &&
+                   cal.sustained_bw_mbps == 0 && cal.preferred_block == 0 &&
+                   cal.preferred_vector_width == 0);
 
     size_t block = 256;
     size_t expect = 1;

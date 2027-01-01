@@ -16,12 +16,17 @@ extern "C" {
 #endif
 
 /* 内部校准结果（只读）。effective_threads 为实测“计算吞吐达到饱和所需的
- * 并发线程数”估计；未校准/设备无需校准（如 CPU）时 available=0，调用方
- * 保守回退到通用设备属性推导。 */
+ * 并发线程数”估计；sustained_bw_mbps / preferred_block /
+ * preferred_vector_width 由设备无关的流式带宽与 block/vector sweep 探针实测，
+ * 0 = 该维度未能校准（探针失败或设备无需校准）。未校准/设备无需校准（如 CPU）
+ * 时 available=0，调用方保守回退到通用设备属性推导。 */
 typedef struct {
     int available;              /* 1 = 存在有效校准结果 */
     int from_persisted;         /* 1 = 结果来自跨进程持久化缓存 */
     size_t effective_threads;   /* 饱和并发线程数估计（0=未知） */
+    size_t sustained_bw_mbps;   /* 流式读持续带宽估计（十进制 MB/s，0=未知） */
+    size_t preferred_block;     /* sweep 实测最快的块大小（0=未知） */
+    int preferred_vector_width; /* sweep 实测最快的向量宽度（0/1/2/4，0=未知） */
 } ace_device_calibration_t;
 
 /* 获取设备校准结果：首次访问执行一次轻量微探针（结果按设备守卫与校验和

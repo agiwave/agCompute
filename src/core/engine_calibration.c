@@ -48,13 +48,21 @@
     #define CAL_RENAME(a,b) rename((a), (b))
 #endif
 
-#define ACE_CALIB_MAGIC      "# ACE-CALIBRATION v1"
+#define ACE_CALIB_MAGIC      "# ACE-CALIBRATION v2"
+#define ACE_CALIB_MAGIC_V1   "# ACE-CALIBRATION v1"
 #define CAL_PROBE_ID         0x7ACEC001
 #define CAL_PROBE_NAME       "ace_calib_parallel_probe"
 #define CAL_PROBE_BLOCK      64
 #define CAL_MAX_BLOCKS       4096
 /* 单次微探针的设备缓冲上限（float 元素数）：64 × 4096 = 256K 元素 = 1 MiB */
 #define CAL_MAX_ELEMS        ((size_t)CAL_PROBE_BLOCK * (size_t)CAL_MAX_BLOCKS)
+
+/* 设备无关流式带宽 / block / vector-width sweep 探针 */
+#define CAL_BW_ID            0x7ACEC002
+#define CAL_BW_NAME          "ace_calib_bw_probe"
+/* 8M float = 32 MiB 流式读缓冲，显著超过常见 L2，避免测到 L2 命中带宽；
+ * 输出仅按 BID 写回每块一个累加值，故 out 缓冲远小于 in。 */
+#define CAL_BW_ELEMS         ((size_t)1 << 23)
 
 /* ============================================================================
  * Env knobs (cached once; internal A/B switches, no public API)
@@ -98,6 +106,8 @@ static unsigned long long cal_guard_hash(ace_device_t dev) {
     char guard[512];
     ace_autotune_guard_string(dev, guard, sizeof(guard));
     unsigned long long h = 14695981039346656037ull;
+    /* 格式版本纳入守卫：v1→v2 升级后旧单行缓存自动失配并重测。 */
+    cal_fnv_str(&h, ACE_CALIB_MAGIC);
     cal_fnv_str(&h, guard);
     return h;
 }
@@ -165,8 +175,9 @@ int ace_device_calibration_cache_path(ace_device_t dev, char* out, size_t cap) {
     return 1;
 }
 
-/* 读取持久化结果：校验魔数、设备守卫与校验和，任一不符返回 0（调用方重测） */
-static int cal_load(ace_device_t dev, size_t* eff_out) {
+/* 读取持久化结果：校验魔数（兼容 v1 单行）、设备守卫与 FNV 校验和，
+ * 任一不符或数值异常返回 0（调用方重测）。缺失的可选 v2 字段保持 0。 */
+static int cal_load(ace_device_t dev, ace_device_calibration_t* out) {
     char path[1200];
     if (!ace_device_calibration_cache_path(dev, path, sizeof(path))) return 0;
     FILE* f = fopen(path, "r");
@@ -176,15 +187,18 @@ static int cal_load(ace_device_t dev, size_t* eff_out) {
     int magic = 0, guard_ok = 0, have_ck = 0;
     unsigned long long file_guard = 0, file_ck = 0;
     unsigned long long expect_guard = cal_guard_hash(dev);
-    long long eff = -1;
-    char payload[128] = "";
+    char payload[512] = "";
+    size_t plen = 0;
+    ace_device_calibration_t r;
+    memset(&r, 0, sizeof(r));
     while (fgets(line, sizeof(line), f)) {
         size_t len = strlen(line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
             line[--len] = '\0';
         if (len == 0) continue;
         if (line[0] == '#') {
-            if (strcmp(line, ACE_CALIB_MAGIC) == 0) {
+            if (strcmp(line, ACE_CALIB_MAGIC) == 0 ||
+                strcmp(line, ACE_CALIB_MAGIC_V1) == 0) {
                 magic = 1;
             } else if (sscanf(line, "# guard=%llx", &file_guard) == 1) {
                 guard_ok = (file_guard == expect_guard);
@@ -194,25 +208,41 @@ static int cal_load(ace_device_t dev, size_t* eff_out) {
             continue;
         }
         long long v = 0;
-        if (sscanf(line, "effective_threads=%lld", &v) == 1 && v > 0 &&
-            v <= (long long)(CAL_MAX_ELEMS * 64)) {
-            eff = v;
-            snprintf(payload, sizeof(payload), "effective_threads=%lld\n", v);
-        } else {
-            eff = -1;
+        int matched = 0;
+        if (sscanf(line, "effective_threads=%lld", &v) == 1) {
+            if (v <= 0 || v > (long long)(CAL_MAX_ELEMS * 64)) break;
+            r.effective_threads = (size_t)v;
+            matched = 1;
+        } else if (sscanf(line, "sustained_bw_mbps=%lld", &v) == 1) {
+            if (v < 0 || v > 10000000LL) break;
+            r.sustained_bw_mbps = (size_t)v;
+            matched = 1;
+        } else if (sscanf(line, "preferred_block=%lld", &v) == 1) {
+            if (v < 1 || v > 65536) break;
+            r.preferred_block = (size_t)v;
+            matched = 1;
+        } else if (sscanf(line, "preferred_vector_width=%lld", &v) == 1) {
+            if (v != 0 && v != 1 && v != 2 && v != 4) break;
+            r.preferred_vector_width = (int)v;
+            matched = 1;
+        }
+        if (matched) {
+            int w = snprintf(payload + plen, sizeof(payload) - plen, "%s\n", line);
+            if (w <= 0 || (size_t)w >= sizeof(payload) - plen) break;
+            plen += (size_t)w;
         }
     }
     fclose(f);
-    if (!magic || !guard_ok || !have_ck || eff <= 0) return 0;
+    if (!magic || !guard_ok || !have_ck || r.effective_threads == 0 || plen == 0) return 0;
     unsigned long long h = 14695981039346656037ull;
     cal_fnv_str(&h, payload);
     if (h != file_ck) return 0;
-    *eff_out = (size_t)eff;
+    *out = r;
     return 1;
 }
 
-static void cal_store(ace_device_t dev, size_t eff) {
-    if (eff == 0) return;
+static void cal_store(ace_device_t dev, const ace_device_calibration_t* cal) {
+    if (!cal || cal->effective_threads == 0) return;
     if (!cal_persist_enabled()) return;
     char path[1200];
     if (!ace_device_calibration_cache_path(dev, path, sizeof(path))) return;
@@ -220,8 +250,15 @@ static void cal_store(ace_device_t dev, size_t eff) {
     cal_dir_of(path, dir, sizeof(dir));
     (void)cal_mkdir_p(dir);
 
-    char payload[128];
-    snprintf(payload, sizeof(payload), "effective_threads=%zu\n", eff);
+    char payload[512];
+    int plen = snprintf(payload, sizeof(payload),
+                        "effective_threads=%zu\n"
+                        "sustained_bw_mbps=%zu\n"
+                        "preferred_block=%zu\n"
+                        "preferred_vector_width=%d\n",
+                        cal->effective_threads, cal->sustained_bw_mbps,
+                        cal->preferred_block, cal->preferred_vector_width);
+    if (plen <= 0 || (size_t)plen >= sizeof(payload)) return;
     unsigned long long h = 14695981039346656037ull;
     cal_fnv_str(&h, payload);
 
@@ -261,8 +298,10 @@ typedef struct {
     ace_device_t dev;
     const ace_backend_ops_t* ops;
     ace_kernel_def_t kdef;
+    const ace_compile_config_t* cfg; /* 可选编译配置（带宽探针切换 ACE_VEC_WIDTH） */
     void* stream;   /* 后端原生流句柄；无流能力时为 NULL */
-    void* buf;      /* 后端原生缓冲对象 */
+    void* buf;      /* 后端原生缓冲对象（有效并行度探针输出 / 带宽探针 in） */
+    void* buf2;     /* 带宽探针 out；NULL 表示 3 参有效并行度探针 */
     size_t block;
 } cal_probe_ctx_t;
 
@@ -282,16 +321,19 @@ static ace_error_t cal_launch_n(cal_probe_ctx_t* c, int n, int iters, int repeat
     cfg.block[0] = c->block; cfg.block[1] = 1; cfg.block[2] = 1;
     cfg.shared_mem = 0;
     cfg.dtype2 = ACE_DTYPE_AUTO;
-    void* args[3] = { &n, &iters, c->buf };
-    size_t sizes[3] = { sizeof(int), sizeof(int), 0 };
+    c->kdef.config = c->cfg;
+    void* args[4] = { &n, &iters, c->buf, c->buf2 };
+    size_t sizes[4] = { sizeof(int), sizeof(int), 0, 0 };
+    int nargs = c->buf2 ? 4 : 3;
 
     for (int r = 0; r < repeats; r++) {
         ace_error_t err;
         if (c->stream && c->ops->kernel_launch_async) {
             err = c->ops->kernel_launch_async(c->dev->handle, &c->kdef, &cfg,
-                                              args, sizes, 3, c->stream);
+                                              args, sizes, nargs, c->stream);
         } else if (c->ops->kernel_launch) {
-            err = c->ops->kernel_launch(c->dev->handle, &c->kdef, &cfg, args, sizes, 3);
+            err = c->ops->kernel_launch(c->dev->handle, &c->kdef, &cfg,
+                                        args, sizes, nargs);
         } else {
             return ACE_ERROR_NOT_SUPPORTED;
         }
@@ -436,6 +478,173 @@ static int cal_probe_effective_threads(ace_device_t dev, const ace_device_props_
 }
 
 /* ============================================================================
+ * Portable streaming-bandwidth / block / vector-width sweep probe (OPT-A09)
+ *
+ * 复用 OPT-C12 的设备无关 ACE_VEC_WIDTH / ACE_VEC_LOAD DSL：内核按 stride
+ * 顺序流式遍历整个缓冲，迭代地址随 k 递增（编译器无法外提循环），写回 acc
+ * 防止死代码消除。同一探针同时测得：
+ *  - sustained_bw_mbps：设备实测持续读带宽（十进制 MB/s）；
+ *  - preferred_block / preferred_vector_width：block×向量宽度组合的最快值。
+ * 结果仅作框架内部相对决策，不臆造硬件规格；任一失败保守返回 0。
+ * ============================================================================ */
+
+static const char* const CAL_BW_SRC =
+    "void ace_calib_bw_probe(int n, int iters, const float* src, float* dst) {\n"
+    "    int stride = GRID_X * BSIZE * ACE_VEC_WIDTH;\n"
+    "    float acc = 0.0f;\n"
+    "    for (int k = 0; k < iters; ++k) {\n"
+    "        int base = GID * ACE_VEC_WIDTH + k * stride;\n"
+    "        if (base + ACE_VEC_WIDTH > n) break;\n"
+    "        ACE_VEC_LOAD(src, base, n, vals);\n"
+    "        for (int j = 0; j < ACE_VEC_WIDTH; ++j) acc += vals[j];\n"
+    "    }\n"
+    "    dst[BID] = acc;\n"
+    "}\n";
+
+static size_t cal_align_block(size_t want, size_t wave, size_t thread_limit) {
+    if (thread_limit > 0 && want > thread_limit) want = thread_limit;
+    if (wave > 1 && want >= wave) want = (want / wave) * wave;
+    if (want == 0) want = wave > 0 ? wave : 1;
+    return want;
+}
+
+static int cal_probe_bw_and_sweep(ace_device_t dev, const ace_device_props_t* p,
+                                  size_t* bw_out, size_t* block_out, int* vw_out) {
+    if (!dev || !dev->backend || !p || !bw_out || !block_out || !vw_out) return 0;
+    const ace_backend_ops_t* ops = &dev->backend->ops;
+    if (!ops->mem_alloc || !ops->mem_free) return 0;
+    if (!ops->kernel_launch && !ops->kernel_launch_async) return 0;
+
+    size_t wave = p->warp_size > 1 ? (size_t)p->warp_size : 1;
+    size_t limit = p->max_threads > 0 ? (size_t)p->max_threads : 0;
+    if (p->max_threads_per_cu > 0 &&
+        (limit == 0 || (size_t)p->max_threads_per_cu < limit))
+        limit = (size_t)p->max_threads_per_cu;
+
+    /* 输出缓冲按可能的最小块大小分配，避免 wave/线程上限收窄时
+     * dst[BID] 越界（BID 最大为 ceil(CAL_BW_ELEMS / min_block)）。 */
+    size_t min_block = cal_align_block(64, wave, limit);
+    size_t out_elems = CAL_BW_ELEMS / (min_block > 0 ? min_block : 1) + 1;
+
+    void* buf_in = NULL;
+    void* buf_out = NULL;
+    if (ops->mem_alloc(dev->handle, CAL_BW_ELEMS * sizeof(float), &buf_in) != ACE_OK ||
+        !buf_in)
+        return 0;
+    if (ops->mem_alloc(dev->handle, out_elems * sizeof(float), &buf_out) != ACE_OK ||
+        !buf_out) {
+        ops->mem_free(dev->handle, buf_in);
+        return 0;
+    }
+
+    cal_probe_ctx_t c;
+    memset(&c, 0, sizeof(c));
+    c.dev = dev;
+    c.ops = ops;
+    c.buf = buf_in;
+    c.buf2 = buf_out;
+    c.block = cal_align_block(256, wave, limit);
+    c.kdef.id = CAL_BW_ID;
+    c.kdef.name = CAL_BW_NAME;
+    c.kdef.src = CAL_BW_SRC;
+    c.kdef.dtype = (int)ACE_DTYPE_FLOAT32;
+    c.kdef.dtype2 = (int)ACE_DTYPE_FLOAT32;
+    c.kdef.cpu_launch = NULL;
+    c.kdef.config = NULL;
+    if (ops->streams && ops->streams->create) {
+        if (ops->streams->create(dev->handle, &c.stream) != ACE_OK) c.stream = NULL;
+    }
+
+    /* 32 MiB 单遍流式遍历已显著高于启动/同步开销：内核 stride=grid*block*vw，
+     * 一次遍历即覆盖整个缓冲（k>=1 直接 break），故固定 iters=1，带宽按单遍
+     * 字节数计算，不乘任何迭代次数。 */
+    const int iters = 1;
+    int success = 0;
+    ace_error_t err = cal_launch_n(&c, (int)CAL_BW_ELEMS, iters, 1);
+    if (err == ACE_OK) err = cal_sync(&c);
+
+    if (err == ACE_OK) {
+        /* block sweep（固定标量向量宽度 1）：3 个候选，尽量兼顾不同 wave/CU */
+        const size_t bvals[3] = { 64, 256, 512 };
+        size_t blocks[3];
+        int nb = 0;
+        for (int i = 0; i < 3; i++) {
+            size_t b = cal_align_block(bvals[i], wave, limit);
+            int dup = 0;
+            for (int j = 0; j < nb; j++) if (blocks[j] == b) dup = 1;
+            if (!dup && nb < 3) blocks[nb++] = b;
+        }
+        ace_compile_config_t vcfg = ace_compile_default();
+        size_t best_block = 0;
+        double best_us = 0.0;
+        for (int i = 0; i < nb; i++) {
+            c.block = blocks[i];
+            c.cfg = &vcfg; /* vector_width=1 */
+            int ok = 0;
+            double per = cal_measure(&c, (int)(CAL_BW_ELEMS / 1), iters, 2, 2, &ok);
+            if (!ok) { nb = 0; break; }
+            if (cal_debug_enabled())
+                printf("[ACE calibration] %s: bw probe block=%zu vw=1 time=%.1f us\n",
+                       p->name, c.block, per);
+            if (best_us <= 0.0 || per < best_us) {
+                best_us = per;
+                best_block = c.block;
+            }
+        }
+        if (best_block > 0 && best_us > 0.0) {
+            /* vector-width sweep（固定最快 block）：{2,4}，默认 1 为基线 */
+            c.block = best_block;
+            size_t winner_block = best_block;
+            int winner_vw = 1;
+            double winner_us = best_us;
+            const int vvals[2] = { 2, 4 };
+            for (int i = 0; i < 2; i++) {
+                vcfg.vector_width = vvals[i];
+                c.cfg = &vcfg;
+                int ok = 0;
+                double per = cal_measure(&c, (int)(CAL_BW_ELEMS / (size_t)vvals[i]),
+                                         iters, 2, 2, &ok);
+                if (!ok) { winner_vw = 0; break; }
+                if (cal_debug_enabled())
+                    printf("[ACE calibration] %s: bw probe block=%zu vw=%d time=%.1f us\n",
+                           p->name, c.block, vvals[i], per);
+                /* 10% 以上的耗时优势才切换向量宽度，避免噪声导致臆造偏好 */
+                if (per < winner_us * 0.9) {
+                    winner_us = per;
+                    winner_vw = vvals[i];
+                    winner_block = c.block;
+                }
+            }
+            if (winner_vw > 0) {
+                double bytes = (double)CAL_BW_ELEMS * (double)sizeof(float);
+                double mbps = bytes / (winner_us * 1e-6) / 1e6;
+                if (mbps > 0.0 && mbps < 1e7) {
+                    *bw_out = (size_t)mbps;
+                    *block_out = winner_block;
+                    *vw_out = winner_vw;
+                    success = 1;
+                }
+            }
+        }
+    }
+
+    (void)cal_sync(&c);
+    if (c.stream && ops->streams && ops->streams->destroy)
+        ops->streams->destroy(c.stream);
+    ops->mem_free(dev->handle, buf_out);
+    ops->mem_free(dev->handle, buf_in);
+
+    if (cal_debug_enabled()) {
+        if (success)
+            printf("[ACE calibration] %s: sustained_bw=%zu MB/s preferred_block=%zu vw=%d\n",
+                   p->name, *bw_out, *block_out, *vw_out);
+        else
+            printf("[ACE calibration] %s: bandwidth/sweep probe unavailable\n", p->name);
+    }
+    return success;
+}
+
+/* ============================================================================
  * Public-to-core entry
  * ============================================================================ */
 
@@ -449,6 +658,9 @@ int ace_device_calibration_get(ace_device_t dev, ace_device_calibration_t* out) 
         out->available = dev->calib_available;
         out->from_persisted = dev->calib_from_persisted;
         out->effective_threads = dev->calib_effective_threads;
+        out->sustained_bw_mbps = dev->calib_sustained_bw_mbps;
+        out->preferred_block = dev->calib_preferred_block;
+        out->preferred_vector_width = dev->calib_preferred_vector_width;
         return dev->calib_available ? 1 : 0;
     }
     if (st == 1) return 0; /* 另一线程正在探测：本次保守回退 */
@@ -458,29 +670,35 @@ int ace_device_calibration_get(ace_device_t dev, ace_device_calibration_t* out) 
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return 0;
 
-    int avail = 0, persisted = 0;
-    size_t eff = 0;
+    ace_device_calibration_t r;
+    memset(&r, 0, sizeof(r));
     ace_device_props_t p;
     if (ace_device_props(dev, &p) == ACE_OK && p.type != ACE_DEVICE_CPU) {
-        if (cal_load(dev, &eff)) {
-            avail = 1;
-            persisted = 1;
+        if (cal_load(dev, &r)) {
+            r.available = 1;
+            r.from_persisted = 1;
         } else {
-            if (cal_probe_effective_threads(dev, &p, &eff)) {
-                avail = 1;
-                persisted = 0;
-                cal_store(dev, eff);
+            if (cal_probe_effective_threads(dev, &p, &r.effective_threads)) {
+                r.available = 1;
+                r.from_persisted = 0;
+                /* 带宽与 block/vector sweep 是可选维度：失败仅保留该维度为 0，
+                 * 不影响已测得的有效并行度结果。 */
+                (void)cal_probe_bw_and_sweep(dev, &p, &r.sustained_bw_mbps,
+                                             &r.preferred_block,
+                                             &r.preferred_vector_width);
+                cal_store(dev, &r);
             }
         }
     }
 
-    dev->calib_available = avail;
-    dev->calib_from_persisted = persisted;
-    dev->calib_effective_threads = eff;
+    dev->calib_available = r.available;
+    dev->calib_from_persisted = r.from_persisted;
+    dev->calib_effective_threads = r.effective_threads;
+    dev->calib_sustained_bw_mbps = r.sustained_bw_mbps;
+    dev->calib_preferred_block = r.preferred_block;
+    dev->calib_preferred_vector_width = r.preferred_vector_width;
     __atomic_store_n(&dev->calib_state, 2, __ATOMIC_RELEASE);
 
-    out->available = avail;
-    out->from_persisted = persisted;
-    out->effective_threads = eff;
-    return avail ? 1 : 0;
+    *out = r;
+    return r.available ? 1 : 0;
 }

@@ -17,6 +17,7 @@
  */
 #include "engine_internal.h"
 #include "engine_autotune.h"
+#include "engine_calibration.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -813,6 +814,14 @@ int ace_autotune_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
         prof.thread_limit = (size_t)shared_cap;
     }
 
+    /* OPT-A09：优先探索实测校准出的最快块大小；仍受波对齐/线程上限与
+     * 逐位一致 + ≥3% 增益门禁约束，不改变默认启发式基线首项。 */
+    if (ok && !prof.is_cpu) {
+        ace_device_calibration_t cal;
+        if (ace_device_calibration_get(dev, &cal) && cal.preferred_block > 0)
+            at_push_block(pool, &npool, 16, cal.preferred_block, &prof);
+    }
+
     if (ok) {
         if (prof.is_cpu) {
             if (needs_block) {
@@ -939,8 +948,15 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
         }
         if (bi == 0 && (knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH) &&
             (tunables & ACE_AUTOTUNE_KNOB_VECTOR) && count < max_out) {
-            /* OPT-C12：向量宽度维度绑定启发式基线块，逐位一致 + ≥3% 增益门禁 */
-            const int vvals[2] = { 2, 4 };
+            /* OPT-C12：向量宽度维度绑定启发式基线块，逐位一致 + ≥3% 增益门禁。
+             * OPT-A09：校准实测偏好宽度优先探索（仅调整顺序，不改变门禁）。 */
+            int vvals[2] = { 2, 4 };
+            ace_device_calibration_t cal;
+            if (ace_device_calibration_get(dev, &cal) &&
+                (cal.preferred_vector_width == 2 || cal.preferred_vector_width == 4)) {
+                vvals[0] = cal.preferred_vector_width;
+                vvals[1] = cal.preferred_vector_width == 2 ? 4 : 2;
+            }
             for (int vi = 0; vi < 2 && count < max_out; vi++) {
                 c.config = ace_compile_default();
                 c.config.vector_width = vvals[vi];

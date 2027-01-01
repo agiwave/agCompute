@@ -27,11 +27,14 @@ internalizes dispatch. Every item is verified by `ctest` before commit.
   private-buffer snapshots with bit-exact + ≥3% gain gates and version-guarded seed tables), 2D/3D
   auto launch geometry (profile-aware thread limit and wave alignment), and
   `ace_kernel_launch_pick` equivalent-candidate auto-selection,
-  internal device self-calibration effective-parallelism probe with checksummed cross-process
-  persisted cache (OPT-A09, `src/core/engine_calibration.c`: portable micro-probe measures the
-  compute-saturation thread count; `ace_device_suggest_grid()` uses it as a lower bound, fixing
-  Vulkan placeholder `compute_units=1` under-subscription, and feeds the O12 persistent-grid
-  candidates),
+  internal device self-calibration probes with checksummed cross-process persisted cache
+  (OPT-A09, `src/core/engine_calibration.c`: portable dependent-FMA micro-probe measures the
+  compute-saturation thread count, and a device-independent streaming probe over the OPT-C12
+  `ACE_VEC_WIDTH` DSL measures sustained bandwidth plus fastest block/vector width;
+  `ace_device_suggest_grid()` uses `effective_threads` as a lower bound, fixing Vulkan placeholder
+  `compute_units=1` under-subscription and feeding O12 persistent-grid candidates, while
+  `preferred_block`/`preferred_vector_width` prioritize O12 block/vector candidate order under the
+  bit-exact + ≥3% gain gate),
   internal device buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
   lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast indexing, Vulkan stream-host
   callback (OPT-P05).
