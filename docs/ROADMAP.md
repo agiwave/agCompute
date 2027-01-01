@@ -17,10 +17,11 @@ internalizes dispatch. Every item is verified by `ctest` before commit.
 - **Internal runtime mechanisms**: launch-geometry auto-tuning (OPT-O10 / partial OPT-B16),
   hotspot-triggered internal launch/compile autotuner (OPT-O12, core landed 2027-01-01 and extended
   with the internal device profile: default-on `ACE_AUTOTUNE=0`-disableable profile-derived block
-  candidates plus compile-config variants limited to backend-declared knobs, on private-buffer
-  snapshots with bit-exact + ≥3% gain gates and version-guarded seed tables), 2D/3D auto launch
-  geometry (profile-aware thread limit and wave alignment), and
-  `ace_kernel_launch_pick` equivalent-candidate auto-selection,
+  candidates plus compile-config variants limited to backend-declared knobs, parameterized kernels
+  using device-agnostic `ACE_TILE`/`ACE_UNROLL` macros with compile-config-only tuning even on
+  explicit-block and 2D/3D launch paths, on private-buffer snapshots with bit-exact + ≥3% gain gates
+  and version-guarded seed tables), 2D/3D auto launch geometry (profile-aware thread limit and wave
+  alignment), and `ace_kernel_launch_pick` equivalent-candidate auto-selection,
   internal device buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
   lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast indexing, Vulkan stream-host
   callback (OPT-P05).

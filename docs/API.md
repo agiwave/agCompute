@@ -522,6 +522,45 @@ for (int k = 0; k < n; ++k) { ... }
 - Supported on all five backends: CPU (Clang/GCC pragma), CUDA/HIP (unroll pragma), OpenCL (unrolled by the Clang compiler, ignored by other compilers), Vulkan (GLSL has no equivalent, removed during translation and left to the shader compiler).
 - Because `ACE_KERNEL` source goes through macro stringification, `#pragma` cannot be written directly in kernel source; use the macros above to control unrolling and avoid compiler-specific syntax.
 
+### ACE_TILE / ACE_UNROLL (compile-time tuning knobs)
+
+Device-agnostic compile-time integer constants for kernels whose blocking or loop-unrolling
+factor should follow the device and shape. Authors write a single kernel source; the framework
+selects the value per `(kernel, dtype, device, shape)` internally — callers and kernel source
+never branch on device, vendor or backend.
+
+```c
+ACE_KERNEL(row_tile_scale,
+    void row_tile_scale(int n, ACE_T alpha, const ACE_T* in, ACE_T* out) {
+        int i = GID;
+        if (i < n) {
+            float acc = 0.0f;
+            for (int t = 0; t < ACE_TILE; ++t)
+                acc += k_to_float(in[i]) * k_to_float(alpha) * (1.0f / (float)ACE_TILE);
+            out[i] = k_from_float(acc);
+        }
+    }
+)
+```
+
+- Both macros are always defined and default to `1`, so a kernel is correct without any tuning
+  (CPU uses the fixed default; it does not consume `ace_compile_config_t`).
+- On GPU backends the framework detects that the kernel source references `ACE_TILE` /
+  `ACE_UNROLL` and, after the kernel becomes hot, searches device-profile-derived compile
+  candidates (tile values scaled by the device wave width, unroll depth by architecture tier,
+  plus the backend's declared compile knobs) on private buffer snapshots. A candidate is adopted
+  only if it is **bit-identical** to the baseline and **≥3%** faster, re-confirmed back-to-back.
+- Tuning applies on **every launch form**, including explicit `ACE_1D_BLOCK(n, b)`,
+  `ace_launch_2d/3d` and multi-dimensional auto geometry: the framework only selects compile
+  configuration and never changes the caller's grid/block/shared memory.
+- An explicit template compile configuration (`ace_kernel_set_config`) always wins and disables
+  automatic selection for that kernel. Default-on (`ACE_AUTOTUNE=0` disables); results are cached
+  in-process and optionally persisted with the version/device-guarded table (same mechanism as
+  autonomous block tuning; see `docs/PERFORMANCE.md` §2.8.15).
+- `ACE_TILE` / `ACE_UNROLL` are reserved names for this protocol; use them as compile-time
+  constants in loop bounds / expressions (avoid using them to size shared-memory declarations if
+  the value could exceed the device's shared-memory budget).
+
 ### ACE_KERNEL_MIXED
 
 Defines a dual-type kernel that uses both `ACE_T` (primary type, given by `dtype` in `ace_kernel_launch`) and `ACE_T2` (secondary type, given by `ace_launch_config_t.dtype2`).

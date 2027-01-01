@@ -311,6 +311,15 @@ static inline void ace_device_prelude(const ace_kernel_device_env_t* env,
         "#ifndef ACE_WAVE_SIZE\n"
         "#define ACE_WAVE_SIZE %u\n"
         "#endif\n"
+        /* 编译期调优参数：内核用 ACE_TILE/ACE_UNROLL 表达与设备无关的分块/展开
+         * 自由度，框架自动调优时以后端编译选项覆写为实测最优值；未调优时
+         * 缺省 1 语义始终正确。 */
+        "#ifndef ACE_TILE\n"
+        "#define ACE_TILE 1\n"
+        "#endif\n"
+        "#ifndef ACE_UNROLL\n"
+        "#define ACE_UNROLL 1\n"
+        "#endif\n"
         "#ifndef ACE_ARCH_IS\n"
         "#define ACE_ARCH_IS(x) ((ACE_DEVICE_ARCH_TIER == (x)) ? 1 : 0)\n"
         "#endif\n"

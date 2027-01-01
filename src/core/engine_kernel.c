@@ -45,6 +45,7 @@ ace_kernel_t ace_kernel_register_cpu(const char* name, const char* src,
     g_templates[g_template_count].config = ace_compile_default();
     g_templates[g_template_count].has_config = 0;
     g_templates[g_template_count].needs_block = -1;
+    g_templates[g_template_count].tunable_mask = -1;
     g_template_count++;
 
     return (ace_kernel_t)(intptr_t)g_template_count;
@@ -96,7 +97,16 @@ ace_error_t engine_kernel_resolve_config(ace_device_t dev, ace_kernel_t kernel,
         return ACE_OK;
     }
     *out_cfg = *requested;
-    if (requested->block[0] != 0) return ACE_OK;
+    if (requested->block[0] != 0) {
+        /* 显式/MakeLaunch 路径：块几何完全由调用方决定，但内核若声明了
+         * 设备无关的调优宏（ACE_TILE/ACE_UNROLL），框架可在不改动几何的
+         * 前提下自动选择编译配置（显式编译配置仍优先）。 */
+        if (allow_autotune && out_compile_cfg) {
+            *out_compile_cfg = ace_autotune_resolve_compile(
+                dev, kernel, dtype, dtype2, requested, args, sizes, nargs);
+        }
+        return ACE_OK;
+    }
 
     size_t gx = requested->grid[0] ? requested->grid[0] : 1;
     size_t gy = requested->grid[1] ? requested->grid[1] : 1;
@@ -152,6 +162,10 @@ ace_error_t engine_kernel_resolve_config(ace_device_t dev, ace_kernel_t kernel,
             .shared_mem = requested->shared_mem,
             .dtype2 = requested->dtype2
         };
+        if (allow_autotune && out_compile_cfg) {
+            *out_compile_cfg = ace_autotune_resolve_compile(
+                dev, kernel, dtype, dtype2, out_cfg, args, sizes, nargs);
+        }
         return ACE_OK;
     }
     if (requested->block[1] == 0) {
@@ -177,6 +191,10 @@ ace_error_t engine_kernel_resolve_config(ace_device_t dev, ace_kernel_t kernel,
             .shared_mem = requested->shared_mem,
             .dtype2 = requested->dtype2
         };
+        if (allow_autotune && out_compile_cfg) {
+            *out_compile_cfg = ace_autotune_resolve_compile(
+                dev, kernel, dtype, dtype2, out_cfg, args, sizes, nargs);
+        }
         return ACE_OK;
     }
 
@@ -342,10 +360,8 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
         actual_dev, kernel, dtype, ace_resolve_dtype2(dtype, launch_cfg),
         launch_cfg, args, sizes, nargs, 1, &auto_cfg, &tuned_cfg);
     if (resolve_err != ACE_OK) return resolve_err;
-    if (launch_cfg->block[0] == 0) {
-        if (tuned_cfg) kernel_def.config = tuned_cfg;
-        launch_cfg = &auto_cfg;
-    }
+    if (tuned_cfg) kernel_def.config = tuned_cfg;
+    if (launch_cfg->block[0] == 0) launch_cfg = &auto_cfg;
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, launch_cfg, NULL, &pc);
     /* 有视图参数（offset>0）时必须走 kernel_launch_ex；后端不支持时报 NOT_SUPPORTED

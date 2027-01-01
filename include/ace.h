@@ -620,6 +620,18 @@ typedef struct {
 #define ACE_WAVE_SIZE ACE_DEVICE_WARP_SIZE
 #endif
 
+/* 编译期调优参数（内核作者可用的设备无关自由度）：
+ * 内核中用 ACE_TILE / ACE_UNROLL 作为编译期整数常量（例如分块行数、循环展开
+ * 因子）；未启用/未调优时缺省为 1，语义始终正确。GPU 后端由框架按设备画像
+ * 与形状自动搜索并覆写为实测最优值（逐位一致且 ≥3% 增益才采纳），CPU 后端
+ * 静态编译固定为 1；显式 ace_compile_config_t 始终优先。 */
+#ifndef ACE_TILE
+#define ACE_TILE 1
+#endif
+#ifndef ACE_UNROLL
+#define ACE_UNROLL 1
+#endif
+
 /* 能力位掩码默认值（OPT-T04）：CPU 静态路径编译期未知任何硬件矩阵/点积
  * 能力，全部为 0（内核走可移植路径）；GPU 后端 JIT 时注入实际值。
  * ACE_HAS_* 与 ace_backend_api.h 前奏中的定义保持一致。 */

@@ -66,6 +66,20 @@ ACE_API int ace_autotune_candidates(ace_device_t dev, ace_kernel_t kernel, size_
 ACE_API int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
                                            ace_autotune_choice_t* out, int max_out);
 
+/* 内核源码引用的编译期调优宏位掩码（ACE_AUTOTUNE_KNOB_*）：
+ * 内核用 ACE_TILE / ACE_UNROLL 表达设备无关的分块/展开自由度时非零，
+ * 框架据此开启编译配置自动调优；普通内核为 0，不付出任何调优开销。 */
+#define ACE_AUTOTUNE_KNOB_TILE   1
+#define ACE_AUTOTUNE_KNOB_UNROLL 2
+ACE_API int ace_autotune_kernel_tunables(ace_kernel_t kernel);
+
+/* 固定启动几何（显式 block 或多维自动几何）下的编译配置候选：
+ * 只返回由设备画像与后端 compile_knobs 推导、且对应内核实际引用的调优宏
+ * 的编译变体；块尺寸保持不变。供内部解析与测试使用。 */
+ACE_API int ace_autotune_compile_candidates(ace_device_t dev, ace_kernel_t kernel,
+                                            size_t block,
+                                            ace_autotune_choice_t* out, int max_out);
+
 /* 核心层自动几何入口。返回最终启动配置；若选中带编译配置的条目，
  * *out_config 指向内部表项（只读，生命周期至 ace_cleanup），否则为 NULL。
  * 未开启 ACE_AUTOTUNE 或模板存在显式配置时原样返回 heuristic（零开销）。
@@ -75,6 +89,17 @@ ACE_API ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t 
                                                  size_t n, const ace_launch_config_t* heuristic,
                                                  void** args, const size_t* sizes, int nargs,
                                                  const ace_compile_config_t** out_config);
+
+/* 固定启动几何路径的编译配置自适配（显式 block / 2D / 3D 自动几何）：
+ * 不改动调用方给定的 grid/block/shared_mem/dtype2，仅在以下条件全部满足时
+ * 按设备画像与形状搜索编译配置（逐位一致且 ≥3% 增益 + 二次确认，带持久化
+ * 守卫与剖析隔离）：内核引用了 ACE_TILE/ACE_UNROLL、模板未设置显式编译配置、
+ * 后端声明并消费编译字段、ACE_AUTOTUNE 开启（默认）且达到热点阈值。
+ * 返回选中的内部只读配置指针（生命周期至 ace_cleanup）；无则返回 NULL。
+ * 调用方未达到热点时仅一次缓存查询，零额外编译/启动。 */
+ACE_API const ace_compile_config_t* ace_autotune_resolve_compile(
+    ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
+    const ace_launch_config_t* launch_cfg, void** args, const size_t* sizes, int nargs);
 
 /* 解表读写：read 会校验文件头 guard 与当前设备一致性，guard_ok=0 时
  * 返回 0 条记录（调用方回退到启发式）；write 原子替换同守卫表文件。 */
@@ -97,6 +122,12 @@ typedef struct ace_autotune_session_s ace_autotune_session_t;
 ACE_API ace_autotune_session_t* ace_autotune_session_create(
     ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
     size_t n, void** args, const size_t* sizes, int nargs,
+    const ace_autotune_choice_t* baseline);
+/* 以给定完整启动几何（多维 grid/block、shared_mem）建立测量会话：
+ * 候选编译配置在相同几何上测量，块尺寸保持不变。 */
+ACE_API ace_autotune_session_t* ace_autotune_session_create_geom(
+    ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
+    const ace_launch_config_t* geom, void** args, const size_t* sizes, int nargs,
     const ace_autotune_choice_t* baseline);
 ACE_API void ace_autotune_session_destroy(ace_autotune_session_t* s);
 

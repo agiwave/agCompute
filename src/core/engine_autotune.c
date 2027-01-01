@@ -18,6 +18,7 @@
 #include "engine_internal.h"
 #include "engine_autotune.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -480,9 +481,9 @@ int ace_autotune_load_seed_table(const char* path, ace_device_t dev, int* loaded
     return added;
 }
 
-static int at_lookup_seed_locked(ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
-                                 ace_device_t dev, size_t bucket,
-                                 ace_autotune_choice_t* out) {
+static int at_lookup_seed_key(ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
+                              ace_device_t dev, unsigned long long bucket,
+                              ace_autotune_choice_t* out) {
     unsigned long long dg = at_device_guard_hash(dev);
     unsigned long long kh = ace_autotune_kernel_hash(kernel);
     AT_LOCK();
@@ -490,7 +491,7 @@ static int at_lookup_seed_locked(ace_kernel_t kernel, ace_dtype_t dtype, ace_dty
         const ace_autotune_record_t* r = &g_at_seeds[i].rec;
         if (g_at_seeds[i].device_guard == dg && r->kernel_hash == kh &&
             r->dtype == (int)dtype && r->dtype2 == (int)dtype2 &&
-            r->bucket == (unsigned long long)bucket) {
+            r->bucket == bucket) {
             if (out) *out = r->choice;
             AT_UNLOCK();
             return 1;
@@ -502,7 +503,8 @@ static int at_lookup_seed_locked(ace_kernel_t kernel, ace_dtype_t dtype, ace_dty
 
 int ace_autotune_lookup_seed(ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
                              ace_device_t dev, size_t bucket, ace_autotune_choice_t* out) {
-    return at_lookup_seed_locked(kernel, dtype, dtype2, dev, bucket, out);
+    return at_lookup_seed_key(kernel, dtype, dtype2, dev,
+                              (unsigned long long)bucket, out);
 }
 
 /* ============================================================================
@@ -513,6 +515,123 @@ int ace_autotune_supports_compile_cfg(ace_device_t dev) {
     const char* be = (dev && dev->backend) ? dev->backend->ops.backend_name : NULL;
     /* CPU 后端运行预编译函数指针，不消费 JIT ace_compile_config_t */
     return be && strcmp(be, "CPU") != 0;
+}
+
+static int at_choice_equal(const ace_autotune_choice_t* a, const ace_autotune_choice_t* b);
+static void at_push_choice(ace_autotune_choice_t* out, int* count, int max,
+                           const ace_autotune_choice_t* c);
+
+/* 源码标识符（非子串）检测：避免误判 ACE_TILE_EXTRA 之类的近似名 */
+static int at_src_has_ident(const char* src, const char* ident) {
+    if (!src || !ident || !ident[0]) return 0;
+    size_t n = strlen(ident);
+    const char* p = src;
+    while ((p = strstr(p, ident)) != NULL) {
+        int before_ok = (p == src) ||
+            !(isalnum((unsigned char)p[-1]) || p[-1] == '_');
+        unsigned char after = (unsigned char)p[n];
+        int after_ok = !(isalnum(after) || after == '_');
+        if (before_ok && after_ok) return 1;
+        p += n;
+    }
+    return 0;
+}
+
+int ace_autotune_kernel_tunables(ace_kernel_t kernel) {
+    kernel_template_t* tmpl = engine_get_template(kernel);
+    if (!tmpl || !tmpl->src) return 0;
+    if (tmpl->tunable_mask >= 0) return tmpl->tunable_mask;
+    int mask = 0;
+    if (at_src_has_ident(tmpl->src, "ACE_TILE")) mask |= ACE_AUTOTUNE_KNOB_TILE;
+    if (at_src_has_ident(tmpl->src, "ACE_UNROLL")) mask |= ACE_AUTOTUNE_KNOB_UNROLL;
+    tmpl->tunable_mask = mask;
+    return mask;
+}
+
+/* 设备画像推导的分块候选（2 的幂，上限随 wave 宽度扩展；无 wave 时上限 64）。
+ * 与 ACE_TILE 的语义无关，只提供覆盖常见 tile 规模的一小组试验值，
+ * 由实测门禁筛选，避免内核作者手工枚举。 */
+static int at_tile_values(const ace_device_profile_t* prof, int* out, int max_out) {
+    int max_tile = (prof && prof->has_wave) ? (int)(prof->wave * 2) : 64;
+    if (max_tile < 32) max_tile = 32;
+    if (max_tile > 128) max_tile = 128;
+    int n = 0;
+    for (int t = 4; t <= max_tile && n < max_out; t <<= 1) out[n++] = t;
+    return n;
+}
+
+/* 固定几何（显式 block / 多维自动几何）下的编译配置候选生成：
+ * 只写后端 compile_knobs 声明的字段，且只对内核源码实际引用的调优宏
+ * （ACE_TILE/ACE_UNROLL）生成对应维度的变体；其余通用后端字段一并探索。
+ * 块尺寸不变，交给实测门禁判断是否值得采纳。 */
+static int at_fixed_compile_candidates(ace_device_t dev, ace_kernel_t kernel,
+                                       const ace_device_profile_t* prof, size_t block,
+                                       int tunables, ace_autotune_choice_t* out, int max_out) {
+    if (!out || max_out <= 0 || !dev || !dev->backend || !prof) return 0;
+    unsigned int knobs = dev->backend->ops.compile_knobs;
+    if (!knobs) return 0;
+    int count = 0;
+    ace_autotune_choice_t c;
+    c.block = block;
+
+    if ((knobs & ACE_COMPILE_KNOB_UNROLL) && (tunables & ACE_AUTOTUNE_KNOB_UNROLL)) {
+        const int uvals[3] = { 2, 4, 8 };
+        int nu = 1;
+        if (prof->arch_tier >= ACE_ARCH_TIER_MODERN) nu = 2;
+        if (prof->arch_tier >= ACE_ARCH_TIER_ADVANCED) nu = 3;
+        for (int u = 0; u < nu && count < max_out; u++) {
+            c.config = ace_compile_default();
+            c.config.unroll = uvals[u];
+            at_push_choice(out, &count, max_out, &c);
+        }
+    }
+    if ((knobs & ACE_COMPILE_KNOB_TILE) && (tunables & ACE_AUTOTUNE_KNOB_TILE)) {
+        int tiles[8];
+        int nt = at_tile_values(prof, tiles, 6);
+        for (int ti = 0; ti < nt && count < max_out; ti++) {
+            c.config = ace_compile_default();
+            c.config.tile_size = tiles[ti];
+            at_push_choice(out, &count, max_out, &c);
+        }
+    }
+    if ((knobs & ACE_COMPILE_KNOB_FAST_MATH) && count < max_out) {
+        c.config = ace_compile_default();
+        c.config.fast_math = 1;
+        at_push_choice(out, &count, max_out, &c);
+    }
+    if ((knobs & ACE_COMPILE_KNOB_MAX_THREADS) && count < max_out) {
+        if (prof->thread_limit >= block && prof->thread_limit <= 65536) {
+            c.config = ace_compile_default();
+            c.config.max_threads = (int)prof->thread_limit;
+            at_push_choice(out, &count, max_out, &c);
+        }
+    }
+    if ((knobs & ACE_COMPILE_KNOB_MAX_REGS) && count < max_out) {
+        c.config = ace_compile_default();
+        if (prof->resident_waves >= 32) c.config.max_regs = 64;
+        else if (prof->resident_waves >= 16) c.config.max_regs = 96;
+        else c.config.max_regs = 128;
+        at_push_choice(out, &count, max_out, &c);
+    }
+    if ((knobs & ACE_COMPILE_KNOB_OPT_LEVEL) && count < max_out) {
+        c.config = ace_compile_default();
+        c.config.opt_level = prof->arch_tier >= ACE_ARCH_TIER_MODERN ? 3 : 2;
+        at_push_choice(out, &count, max_out, &c);
+    }
+    return count;
+}
+
+int ace_autotune_compile_candidates(ace_device_t dev, ace_kernel_t kernel,
+                                    size_t block, ace_autotune_choice_t* out, int max_out) {
+    if (!out || max_out <= 0 || block == 0) return 0;
+    if (!dev || !dev->backend || !ace_autotune_supports_compile_cfg(dev)) return 0;
+    unsigned int knobs = dev->backend->ops.compile_knobs;
+    if (!knobs) return 0;
+    int tunables = ace_autotune_kernel_tunables(kernel);
+    if (!tunables) return 0;
+    ace_device_profile_t prof;
+    if (!ace_device_profile_get(dev, &prof) || prof.is_cpu) return 0;
+    return at_fixed_compile_candidates(dev, kernel, &prof, block, tunables, out, max_out);
 }
 
 static void at_push_block(size_t* pool, int* npool, int max,
@@ -526,8 +645,6 @@ static void at_push_block(size_t* pool, int* npool, int max,
         if (pool[i] == b) return;
     pool[(*npool)++] = b;
 }
-
-static int at_choice_equal(const ace_autotune_choice_t* a, const ace_autotune_choice_t* b);
 
 int ace_autotune_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
                             ace_autotune_choice_t* out, int max_out) {
@@ -609,6 +726,7 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
     ace_device_profile_t prof;
     if (!knobs || !dev || !ace_device_profile_get(dev, &prof)) return count;
     if (prof.is_cpu || !ace_autotune_supports_compile_cfg(dev)) return count;
+    int tunables = ace_autotune_kernel_tunables(kernel);
 
     /* 编译配置变体优先绑定启发式基线块，其次绑定首个替代块；每个变体
      * 只改动后端实际消费的单个字段（坐标搜索，避免组合爆炸）。 */
@@ -629,10 +747,21 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
             }
         }
         if ((knobs & ACE_COMPILE_KNOB_TILE) && count < max_out) {
-            /* tile 与硬件 wave 宽度对齐；无 wave 上报设备采用通用 32。 */
-            c.config = ace_compile_default();
-            c.config.tile_size = prof.has_wave ? (int)prof.wave : 32;
-            at_push_choice(out, &count, max_out, &c);
+            if (tunables & ACE_AUTOTUNE_KNOB_TILE) {
+                /* 内核显式以 ACE_TILE 参数化：探索设备画像允许的 tile 序列 */
+                int tiles[8];
+                int nt = at_tile_values(&prof, tiles, 6);
+                for (int ti = 0; ti < nt && count < max_out; ti++) {
+                    c.config = ace_compile_default();
+                    c.config.tile_size = tiles[ti];
+                    at_push_choice(out, &count, max_out, &c);
+                }
+            } else {
+                /* tile 与硬件 wave 宽度对齐；无 wave 上报设备采用通用 32。 */
+                c.config = ace_compile_default();
+                c.config.tile_size = prof.has_wave ? (int)prof.wave : 32;
+                at_push_choice(out, &count, max_out, &c);
+            }
         }
         if ((knobs & ACE_COMPILE_KNOB_FAST_MATH) && count < max_out) {
             c.config = ace_compile_default();
@@ -691,6 +820,8 @@ struct ace_autotune_session_s {
     double baseline_us;
     int baseline_ready;
     int valid;
+    ace_launch_config_t geom;   /* 固定几何调优：候选共用该 grid/block/shared_mem */
+    int has_geom;
 };
 
 static ace_error_t at_launch(ace_autotune_session_t* s, const ace_autotune_choice_t* choice,
@@ -701,7 +832,12 @@ static ace_error_t at_launch(ace_autotune_session_t* s, const ace_autotune_choic
     s->eff_config = choice->config;
     def.config = (ace_autotune_supports_compile_cfg(s->dev) && at_config_nondefault(&choice->config))
                      ? &s->eff_config : NULL;
-    ace_launch_config_t cfg = ace_launch_1d(s->n, choice->block);
+    ace_launch_config_t cfg;
+    if (s->has_geom) {
+        cfg = s->geom;
+    } else {
+        cfg = ace_launch_1d(s->n, choice->block);
+    }
     void* stream_handle = s->stream ? s->stream->handle : NULL;
 
     for (int r = 0; r < repeats; r++) {
@@ -809,9 +945,10 @@ static int at_outputs_equal(const ace_autotune_session_t* s, unsigned char** can
     return 1;
 }
 
-ace_autotune_session_t* ace_autotune_session_create(
+static ace_autotune_session_t* at_session_create_impl(
     ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
-    size_t n, void** args, const size_t* sizes, int nargs,
+    size_t n, const ace_launch_config_t* geom,
+    void** args, const size_t* sizes, int nargs,
     const ace_autotune_choice_t* baseline) {
     if (!dev || !kernel || !dev->backend || !args || !sizes || nargs <= 0 ||
         nargs > AT_MAX_INVOKE_ARGS || !baseline) return NULL;
@@ -824,6 +961,11 @@ ace_autotune_session_t* ace_autotune_session_create(
     s->n = n;
     s->nargs = nargs;
     s->baseline = *baseline;
+    if (geom) {
+        s->geom = *geom;
+        s->geom.dtype2 = dtype2;
+        s->has_geom = 1;
+    }
 
     s->kdef.id = (int)(intptr_t)kernel;
     s->kdef.name = tmpl->name;
@@ -910,6 +1052,22 @@ ace_autotune_session_t* ace_autotune_session_create(
     }
     s->valid = 1;
     return s;
+}
+
+ace_autotune_session_t* ace_autotune_session_create(
+    ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
+    size_t n, void** args, const size_t* sizes, int nargs,
+    const ace_autotune_choice_t* baseline) {
+    return at_session_create_impl(dev, kernel, dtype, dtype2, n, NULL,
+                                  args, sizes, nargs, baseline);
+}
+
+ace_autotune_session_t* ace_autotune_session_create_geom(
+    ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
+    const ace_launch_config_t* geom, void** args, const size_t* sizes, int nargs,
+    const ace_autotune_choice_t* baseline) {
+    return at_session_create_impl(dev, kernel, dtype, dtype2, 0, geom,
+                                  args, sizes, nargs, baseline);
 }
 
 void ace_autotune_session_destroy(ace_autotune_session_t* s) {
@@ -1097,7 +1255,7 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
     /* 离线种子表（版本守卫 + ≥3% 增益 + 逐位一致门禁） */
     at_ensure_seeds_loaded(dev);
     ace_autotune_choice_t seed;
-    if (at_lookup_seed_locked(kernel, dtype, dtype2, dev, bucket, &seed)) {
+    if (at_lookup_seed_key(kernel, dtype, dtype2, dev, (unsigned long long)bucket, &seed)) {
         AT_LOCK();
         at_entry_t* se = at_get_or_create_entry(guard, khash, (int)dtype, (int)dtype2,
                                                 (unsigned long long)bucket);
@@ -1173,6 +1331,167 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
                best_gain);
     }
     return adopted ? ace_launch_1d(n, best.block) : *heuristic;
+}
+
+/* ============================================================================
+ * 固定几何路径的编译配置自适配（显式 block / 2D / 3D 自动几何）
+ *
+ * 与自动 1D 路径共用私有快照、逐位一致 + ≥3% 增益 + 二次确认门禁、版本
+ * 守卫解表与剖析隔离；区别只在于启动几何由调用方/多维解析给定，本路径
+ * 仅选择编译配置（ACE_TILE/ACE_UNROLL 等），绝不改动 grid/block/shared_mem。
+ * 缓存键用最高位标记固定几何命名空间，与自动 1D 路径的形状桶互不碰撞，
+ * 并纳入完整 (bucket, block, grid, shared_mem) 摘要以区分形状/几何。
+ * ============================================================================ */
+
+#define AT_FIXED_KEY_FLAG 0x8000000000000000ull
+
+static size_t at_safe_mul(size_t a, size_t b) {
+    if (a == 0 || b == 0) return 0;
+    if (a > ((size_t)-1) / b) return (size_t)-1;
+    return a * b;
+}
+
+static unsigned long long at_fixed_geom_key(const ace_launch_config_t* cfg, size_t total_n) {
+    unsigned long long h = 14695981039346656037ull;
+    fnv_u64(&h, (unsigned long long)ace_autotune_shape_bucket(total_n));
+    for (int i = 0; i < 3; i++) fnv_u64(&h, (unsigned long long)cfg->block[i]);
+    for (int i = 0; i < 3; i++) fnv_u64(&h, (unsigned long long)cfg->grid[i]);
+    fnv_u64(&h, (unsigned long long)cfg->shared_mem);
+    return AT_FIXED_KEY_FLAG | (h & 0x1fffffffffffffffull);
+}
+
+const ace_compile_config_t* ace_autotune_resolve_compile(
+    ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
+    const ace_launch_config_t* launch_cfg, void** args, const size_t* sizes, int nargs) {
+    if (!at_enabled() || !dev || !dev->backend || !kernel || !launch_cfg)
+        return NULL;
+    kernel_template_t* tmpl = engine_get_template(kernel);
+    if (!tmpl || !tmpl->src || tmpl->has_config)
+        return NULL; /* 显式编译配置始终优先 */
+    int tunables = ace_autotune_kernel_tunables(kernel);
+    if (!tunables) return NULL; /* 普通内核零开销退出 */
+    unsigned int knobs = dev->backend->ops.compile_knobs;
+    if (!knobs || !ace_autotune_supports_compile_cfg(dev)) return NULL;
+    if (!args || !sizes || nargs <= 0 || nargs > AT_MAX_INVOKE_ARGS) return NULL;
+
+    size_t block_total = 1;
+    for (int i = 0; i < 3; i++) {
+        size_t v = launch_cfg->block[i] ? launch_cfg->block[i] : 1;
+        block_total = at_safe_mul(block_total, v);
+    }
+    if (block_total == 0 || block_total == (size_t)-1) return NULL;
+    size_t total_n = block_total;
+    for (int i = 0; i < 3; i++) {
+        size_t v = launch_cfg->grid[i] ? launch_cfg->grid[i] : 1;
+        total_n = at_safe_mul(total_n, v);
+    }
+    if (total_n == 0) total_n = block_total;
+
+    ace_device_profile_t prof;
+    if (!ace_device_profile_get(dev, &prof) || prof.is_cpu) return NULL;
+
+    unsigned long long guard = ace_autotune_guard_hash(dev, kernel);
+    unsigned long long khash = ace_autotune_kernel_hash(kernel);
+    unsigned long long key = at_fixed_geom_key(launch_cfg, total_n);
+
+    AT_LOCK();
+    at_entry_t* e = at_find_entry(guard, khash, (int)dtype, (int)dtype2, key);
+    if (e && e->populated) {
+        const ace_compile_config_t* cached =
+            (e->choice.block > 0 && at_config_nondefault(&e->choice.config))
+                ? &e->choice.config : NULL;
+        AT_UNLOCK();
+        return cached;
+    }
+    if (!e) e = at_get_or_create_entry(guard, khash, (int)dtype, (int)dtype2, key);
+    if (e) e->calls++;
+    unsigned int calls = e ? e->calls : 1u;
+    AT_UNLOCK();
+
+    /* 离线种子表（守卫/增益/逐位一致门禁已在加载时过滤） */
+    at_ensure_seeds_loaded(dev);
+    ace_autotune_choice_t seed;
+    if (at_lookup_seed_key(kernel, dtype, dtype2, dev, key, &seed) &&
+        seed.block > 0 && at_config_nondefault(&seed.config)) {
+        AT_LOCK();
+        at_entry_t* se = at_get_or_create_entry(guard, khash, (int)dtype, (int)dtype2, key);
+        const ace_compile_config_t* result = NULL;
+        if (se && !se->populated) {
+            se->choice = seed;
+            se->choice.block = block_total;
+            se->populated = 1;
+        }
+        if (se && se->populated && se->choice.block > 0 &&
+            at_config_nondefault(&se->choice.config))
+            result = &se->choice.config;
+        AT_UNLOCK();
+        if (at_debug_enabled()) {
+            printf("[ACE autotune] compile seed hit: kernel=%s block=%zu tile=%d unroll=%d\n",
+                   tmpl->name, block_total, seed.config.tile_size, seed.config.unroll);
+        }
+        if (result) return result;
+    }
+
+    if (calls < (unsigned int)at_hot_threshold()) return NULL;
+
+    ace_autotune_choice_t baseline;
+    baseline.block = block_total;
+    baseline.config = ace_compile_default();
+    ace_autotune_choice_t candidates[32];
+    int ncand = at_fixed_compile_candidates(dev, kernel, &prof, block_total,
+                                            tunables, candidates, 32);
+    if (ncand <= 0) return NULL;
+
+    ace_autotune_choice_t best = baseline;
+    double best_gain = 0.0;
+    int confirmed = 0;
+    ace_autotune_session_t* sess = ace_autotune_session_create_geom(
+        dev, kernel, dtype, dtype2, launch_cfg, args, sizes, nargs, &baseline);
+    if (sess) {
+        int ok = ace_autotune_search_best(dev, kernel, sess, &baseline,
+                                          candidates, ncand, at_repeats(),
+                                          ACE_AUTOTUNE_MIN_GAIN_PCT, &best, &best_gain);
+        ace_autotune_session_destroy(sess);
+        if (ok) confirmed = 1;
+    }
+    int adopted = confirmed && at_config_nondefault(&best.config);
+
+    const ace_compile_config_t* result = NULL;
+    AT_LOCK();
+    at_entry_t* te = at_get_or_create_entry(guard, khash, (int)dtype, (int)dtype2, key);
+    if (te) {
+        te->populated = 1;
+        te->choice = adopted ? best : baseline;
+        te->choice.block = adopted ? block_total : 0; /* 0 = 已探测，无达标候选 */
+        if (adopted && at_config_nondefault(&te->choice.config))
+            result = &te->choice.config;
+    }
+    AT_UNLOCK();
+
+    if (adopted && at_persist_enabled()) {
+        ace_autotune_record_t row;
+        memset(&row, 0, sizeof(row));
+        snprintf(row.kernel_name, sizeof(row.kernel_name), "%s", tmpl->name);
+        row.kernel_hash = khash;
+        row.dtype = (int)dtype;
+        row.dtype2 = (int)dtype2;
+        row.bucket = key;
+        row.shape_n = total_n;
+        row.choice = best;
+        row.choice.block = block_total;
+        row.gain_pct = best_gain;
+        row.bit_exact = 1;
+        char path[1200];
+        at_persist_path(dev, path, sizeof(path));
+        (void)ace_autotune_write_table(path, dev, &row, 1, 1);
+    }
+    if (at_debug_enabled()) {
+        printf("[ACE autotune] compile kernel=%s block=%zu -> %s(tile=%d unroll=%d fm=%d) gain=%.2f%%\n",
+               tmpl->name, block_total, adopted ? "adopt " : "keep default ",
+               adopted ? best.config.tile_size : 0, adopted ? best.config.unroll : 0,
+               adopted ? best.config.fast_math : 0, best_gain);
+    }
+    return result;
 }
 
 /* ============================================================================

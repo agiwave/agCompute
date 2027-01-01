@@ -40,6 +40,32 @@ ACE_KERNEL(at_block_dep,
     }
 )
 
+/* 设备无关参数化内核：ACE_TILE 表达编译期分块自由度，未调优时缺省 1；
+ * 输入取小整数与 0.5 系数，任意 2 的幂 tile（4..128）下结果逐位一致。 */
+ACE_KERNEL(at_tunable_scale,
+    void at_tunable_scale(int n, ACE_T alpha, const ACE_T* in, ACE_T* out) {
+        int i = GID;
+        if (i < n) {
+            float acc = 0.0f;
+            for (int t = 0; t < ACE_TILE; ++t) {
+                acc += k_to_float(in[i]) * k_to_float(alpha) * (1.0f / (float)ACE_TILE);
+            }
+            out[i] = k_from_float(acc);
+        }
+    }
+)
+
+ACE_KERNEL(at_unroll_probe,
+    void at_unroll_probe(int n, ACE_T* out) {
+        int i = GID;
+        if (i < n) {
+            float acc = 0.0f;
+            for (int r = 0; r < ACE_UNROLL; ++r) acc += 0.0f;
+            out[i] = k_from_float(k_to_float(out[i]) + acc);
+        }
+    }
+)
+
 typedef struct {
     int count;
     size_t last_block;
@@ -386,6 +412,99 @@ static int case_default_off_no_tuning(ace_device_t dev, void* ud) {
     return ACE_TEST_PASS;
 }
 
+static int case_tunable_knobs(ace_device_t dev, void* ud) {
+    (void)ud;
+    ACE_TEST_CHECK(ace_autotune_kernel_tunables(_ace_get_at_tunable_scale()) ==
+                   ACE_AUTOTUNE_KNOB_TILE);
+    ACE_TEST_CHECK(ace_autotune_kernel_tunables(_ace_get_at_unroll_probe()) ==
+                   ACE_AUTOTUNE_KNOB_UNROLL);
+    ACE_TEST_CHECK(ace_autotune_kernel_tunables(_ace_get_at_acc_scale()) == 0);
+
+    ace_autotune_choice_t cc[16];
+    ACE_TEST_CHECK(ace_autotune_compile_candidates(dev, _ace_get_at_acc_scale(),
+                                                   64, cc, 16) == 0);
+    int nc = ace_autotune_compile_candidates(dev, _ace_get_at_tunable_scale(),
+                                             64, cc, 16);
+    unsigned int knobs = dev->backend ? dev->backend->ops.compile_knobs : 0u;
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+    if (p.type == ACE_DEVICE_CPU || knobs == 0) {
+        ACE_TEST_CHECK(nc == 0);
+    } else {
+        ACE_TEST_CHECK_MSG(nc > 0, "tunable kernel produced no compile candidates");
+    }
+    for (int i = 0; i < nc; i++) {
+        ACE_TEST_CHECK(cc[i].block == 64);
+        const ace_compile_config_t* c = &cc[i].config;
+        if (c->tile_size) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_TILE) != 0);
+        if (c->unroll) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_UNROLL) != 0);
+        if (c->fast_math) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_FAST_MATH) != 0);
+        if (c->max_threads) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MAX_THREADS) != 0);
+        if (c->max_regs) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MAX_REGS) != 0);
+        if (c->opt_level) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_OPT_LEVEL) != 0);
+        /* 内核未引用 ACE_UNROLL：不生成无效展开变体 */
+        ACE_TEST_CHECK_MSG(c->unroll == 0, "unused ACE_UNROLL variant generated");
+    }
+
+    /* 单元模式环境 ACE_AUTOTUNE=0：固定几何路径必须零介入 */
+    ace_launch_config_t lc = ace_launch_1d(4096, 64);
+    ACE_TEST_CHECK(ace_autotune_resolve_compile(dev, _ace_get_at_tunable_scale(),
+                                                ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32,
+                                                &lc, NULL, NULL, 0) == NULL);
+    return ACE_TEST_PASS;
+}
+
+/* 全后端验证：固定几何编译候选必须可编译、可启动，且在该参数化内核上
+ * 逐位一致。这里直接使用内部测量会话（不依赖 ACE_AUTOTUNE 开关），
+ * 覆盖 tile=4..128 以及后端声明的其它编译字段。 */
+static int case_compile_candidate_bitexact(ace_device_t dev, void* ud) {
+    (void)ud;
+    const int n = 1024;
+    ace_kernel_t k = _ace_get_at_tunable_scale();
+    acc_args_t a;
+    ACE_TEST_CHECK(acc_alloc(dev, &a, n));
+
+    ace_autotune_choice_t cands[16];
+    int nc = ace_autotune_compile_candidates(dev, k, 64, cands, 16);
+    if (nc <= 0) { acc_free(&a); return ACE_TEST_PASS; }
+
+    ace_launch_config_t lc = ace_launch_1d((size_t)n, 64);
+    ace_autotune_choice_t base = { 64, ace_compile_default() };
+    ace_autotune_session_t* s = ace_autotune_session_create_geom(
+        dev, k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, &lc,
+        a.args, a.sizes, 4, &base);
+    ACE_TEST_CHECK_MSG(s != NULL, "geom session create failed");
+    double base_us = 0.0;
+    ACE_TEST_CHECK(ace_autotune_session_baseline(s, 2, &base_us) == ACE_OK);
+    ACE_TEST_CHECK(base_us > 0.0);
+    for (int i = 0; i < nc; i++) {
+        double us = 0.0, gain = 0.0;
+        int exact = -1;
+        ace_error_t err = ace_autotune_session_measure(s, &cands[i], 2, &us, &exact, &gain);
+        if (err != ACE_OK) {
+            ace_test_failf(__FILE__, __LINE__,
+                           "candidate %d (tile=%d unroll=%d fm=%d) failed on %s: err=%d",
+                           i, cands[i].config.tile_size, cands[i].config.unroll,
+                           cands[i].config.fast_math, "device", (int)err);
+            ace_autotune_session_destroy(s);
+            acc_free(&a);
+            return ACE_TEST_FAIL;
+        }
+        if (exact != 1) {
+            ace_test_failf(__FILE__, __LINE__,
+                           "candidate %d (tile=%d unroll=%d fm=%d) not bit-exact",
+                           i, cands[i].config.tile_size, cands[i].config.unroll,
+                           cands[i].config.fast_math);
+            ace_autotune_session_destroy(s);
+            acc_free(&a);
+            return ACE_TEST_FAIL;
+        }
+    }
+    ace_autotune_session_destroy(s);
+    acc_free(&a);
+    return ACE_TEST_PASS;
+}
+
 /* ============================================================================
  * online 模式测试（ACE_AUTOTUNE=1）
  * ============================================================================ */
@@ -523,6 +642,51 @@ static int case_explicit_config_wins(ace_device_t dev, void* ud) {
     return ACE_TEST_PASS;
 }
 
+static int case_explicit_block_compile(ace_device_t dev, void* ud) {
+    (void)ud;
+    const int n = 4096;
+    ace_kernel_t k = _ace_get_at_tunable_scale();
+    acc_args_t a;
+    ACE_TEST_CHECK(acc_alloc(dev, &a, n));
+
+    /* 显式 block（agServe 风格 MakeLaunch1D）：框架只自适配编译配置，
+     * 绝不改动调用方给定的块几何；调优试验不经剖析回调、不污染缓冲。 */
+    ace_launch_config_t lc = ace_launch_1d((size_t)n, 64);
+    memset(&g_probe, 0, sizeof(g_probe));
+    ace_kernel_profile_set(tune_on_profile, ACE_PROFILE_HOST, NULL);
+    for (int i = 0; i < 12; i++) {
+        ACE_TEST_CHECK(ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &lc,
+                                         a.args, a.sizes, 4) == ACE_OK);
+    }
+    ace_kernel_profile_set(NULL, 0, NULL);
+    ACE_TEST_CHECK_MSG(g_probe.count == 12, "profile callbacks=%d expected 12",
+                       g_probe.count);
+    ACE_TEST_CHECK(g_probe.first_block == 64 && g_probe.last_block == 64);
+    ACE_TEST_CHECK(g_probe.block_changed == 0);
+
+    size_t bytes = (size_t)n * sizeof(float);
+    float* after = (float*)malloc(bytes);
+    ACE_TEST_CHECK(after != NULL);
+    ACE_TEST_CHECK(ace_buffer_read(a.out, after, bytes) == ACE_OK);
+    for (int i = 0; i < n; i++) {
+        float want = (float)(i % 31) * a.alpha;
+        ACE_TEST_NEAR(after[i], want, 1e-4f);
+    }
+    free(after);
+
+    /* 显式编译配置（模板级）始终优先：固定几何解析不得覆盖 */
+    ace_compile_config_t cc = ace_compile_default();
+    cc.unroll = 2;
+    ACE_TEST_CHECK(ace_kernel_set_config(k, &cc) == ACE_OK);
+    const ace_compile_config_t* tuned = ace_autotune_resolve_compile(
+        dev, k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, &lc, a.args, a.sizes, 4);
+    ACE_TEST_CHECK(tuned == NULL);
+    ACE_TEST_CHECK(ace_kernel_set_config(k, NULL) == ACE_OK);
+
+    acc_free(&a);
+    return ACE_TEST_PASS;
+}
+
 int main(int argc, char** argv) {
     const char* mode = argc > 1 ? argv[1] : "unit";
     if (strcmp(mode, "online") == 0) {
@@ -530,6 +694,7 @@ int main(int argc, char** argv) {
             { "offline_seed_first_call", case_offline_seed_first_call, NULL },
             { "hotspot_trigger_semantics", case_hotspot_trigger_and_caller_semantics, NULL },
             { "explicit_config_wins", case_explicit_config_wins, NULL },
+            { "explicit_block_compile", case_explicit_block_compile, NULL },
         };
         return ace_test_run_devices("AutotuneOnline", cases, sizeof(cases) / sizeof(cases[0]));
     }
@@ -542,6 +707,8 @@ int main(int argc, char** argv) {
         { "session_isolation_bitexact", case_session_isolation, NULL },
         { "bitexact_negative_gate", case_bitexact_negative_gate, NULL },
         { "default_off_no_tuning", case_default_off_no_tuning, NULL },
+        { "tunable_knobs", case_tunable_knobs, NULL },
+        { "compile_candidate_bitexact", case_compile_candidate_bitexact, NULL },
     };
     int rc = ace_test_run_once("AutotuneUnitOnce", unit_once,
                               sizeof(unit_once) / sizeof(unit_once[0]));
