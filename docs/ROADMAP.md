@@ -21,13 +21,16 @@ internalizes dispatch. Every item is verified by `ctest` before commit.
   using device-agnostic `ACE_TILE`/`ACE_UNROLL` macros with compile-config-only tuning even on
   explicit-block and 2D/3D launch paths, profile-derived occupancy (`min_blocks_per_cu`) and
   shared-memory carveout candidates on CUDA/HIP with `ACE_SHARED` literal capacity as a block-sweep
-  safety bound, on private-buffer snapshots with bit-exact + ≥3% gain gates and version-guarded seed
-  tables), 2D/3D auto launch geometry (profile-aware thread limit and wave alignment), and
+  safety bound, persistent-grid candidates for `NBLOCKS`/`GRID_X` grid-stride kernels derived from
+  `ace_device_suggest_grid()` (clamped below the full grid, 18th persisted column), on
+  private-buffer snapshots with bit-exact + ≥3% gain gates and version-guarded seed tables), 2D/3D
+  auto launch geometry (profile-aware thread limit and wave alignment), and
   `ace_kernel_launch_pick` equivalent-candidate auto-selection,
   internal device self-calibration effective-parallelism probe with checksummed cross-process
   persisted cache (OPT-A09, `src/core/engine_calibration.c`: portable micro-probe measures the
   compute-saturation thread count; `ace_device_suggest_grid()` uses it as a lower bound, fixing
-  Vulkan placeholder `compute_units=1` under-subscription),
+  Vulkan placeholder `compute_units=1` under-subscription, and feeds the O12 persistent-grid
+  candidates),
   internal device buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
   lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast indexing, Vulkan stream-host
   callback (OPT-P05).

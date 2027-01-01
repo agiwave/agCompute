@@ -348,7 +348,7 @@ static int verify_table(const char* path, ace_device_t dev, double min_gain, int
             continue;
         }
         ace_launch_config_t hcfg = ace_device_auto_launch_1d(dev, g_kernels[kid].get(), n);
-        ace_autotune_choice_t base = { hcfg.block[0], ace_compile_default() };
+        ace_autotune_choice_t base = { hcfg.block[0], ace_compile_default(), 0 };
         double measured_gain = 0.0;
         int exact = 0;
         ace_autotune_session_t* sess = ace_autotune_session_create(
@@ -465,7 +465,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             ace_launch_config_t hcfg = ace_device_auto_launch_1d(dev, kernel, n);
-            ace_autotune_choice_t base = { hcfg.block[0], ace_compile_default() };
+            ace_autotune_choice_t base = { hcfg.block[0], ace_compile_default(), 0 };
             ace_autotune_session_t* sess = ace_autotune_session_create(
                 dev, kernel, dtype, dtype, n, a.args, a.sizes, a.nargs, &base);
             if (!sess) {

@@ -65,14 +65,45 @@ static void env_set(const char* k, const char* v) {
 }
 
 static size_t g_obs_block = 0;
+static size_t g_obs_grid = 0;
 static void bench_probe(const ace_kernel_profile_record_t* r, void* ud) {
     (void)ud;
     g_obs_block = r->block[0];
+    g_obs_grid = r->grid[0];
 }
+
+/* 网格步进内核（引用 NBLOCKS）：验证 O12 在块尺寸之外还探索持久化网格规模 */
+ACE_KERNEL(at_bench_grid_scale,
+    void at_bench_grid_scale(int n, const ACE_T* in, ACE_T* out) {
+        int stride = NBLOCKS * BSIZE;
+        for (int i = GID; i < n; i += stride) {
+            float v = k_to_float(in[i]);
+            for (int r = 0; r < 8; ++r) v = v * 1.0001f + 0.0001f;
+            out[i] = k_from_float(v);
+        }
+    }
+)
 
 static double time_fixed(ace_device_t dev, ace_kernel_t k, size_t block, size_t n,
                          void** args, size_t* sizes, int nargs, int iters) {
     ace_launch_config_t cfg = ace_launch_1d(n, block);
+    double best = 1e30;
+    for (int b = 0; b < 5; b++) {
+        double t0 = now_us();
+        for (int i = 0; i < iters; i++) {
+            ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &cfg, args, sizes, nargs);
+        }
+        ace_device_sync(dev);
+        double dt = (now_us() - t0) / (double)iters;
+        if (dt < best) best = dt;
+    }
+    return best;
+}
+
+static double time_fixed_grid(ace_device_t dev, ace_kernel_t k, size_t block, size_t grid,
+                              size_t n, void** args, size_t* sizes, int nargs, int iters) {
+    ace_launch_config_t cfg = ace_launch_1d(n, block);
+    if (grid > 0) cfg.grid[0] = grid;
     double best = 1e30;
     for (int b = 0; b < 5; b++) {
         double t0 = now_us();
@@ -139,6 +170,52 @@ static int bench_hot(ace_device_t dev, ace_kernel_t k, const char* label, size_t
     double speedup = tu > 0.0 ? bu / tu : 1.0;
     printf("%s,hot,speedup,%.3f,block=%zu/%.2fus,block=%zu/%.2fus\n",
            label, speedup, base_block, bu, tuned_block, tu);
+    if (speedup > *best_speedup) *best_speedup = speedup;
+
+    ace_buffer_free(in);
+    ace_buffer_free(out);
+    return 1;
+}
+
+static int bench_grid(ace_device_t dev, size_t n, double* best_speedup) {
+    ace_kernel_t k = _ace_get_at_bench_grid_scale();
+    size_t bytes = n * sizeof(float);
+    ace_buffer_t in = NULL, out = NULL;
+    if (ace_buffer_alloc(dev, bytes, &in) != ACE_OK ||
+        ace_buffer_alloc(dev, bytes, &out) != ACE_OK) {
+        if (in) ace_buffer_free(in);
+        if (out) ace_buffer_free(out);
+        return 0;
+    }
+    float* host = (float*)calloc(n, sizeof(float));
+    if (host) {
+        for (size_t i = 0; i < n; i++) host[i] = 0.25f;
+        ace_buffer_write(in, host, bytes);
+        free(host);
+    }
+    int bn = (int)n;
+    void* args[] = { &bn, in, out };
+    size_t sizes[] = { sizeof(int), ACE_ARG_BUFFER, ACE_ARG_BUFFER };
+
+    size_t base_block = ace_device_auto_launch_1d(dev, k, n).block[0];
+    size_t base_grid = (n + base_block - 1) / base_block;
+    ace_launch_config_t auto_cfg = ace_launch_1d(n, 0);
+    for (int i = 0; i < 10; i++)
+        ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &auto_cfg, args, sizes, 3);
+
+    g_obs_block = base_block;
+    g_obs_grid = base_grid;
+    ace_kernel_profile_set(bench_probe, ACE_PROFILE_HOST, NULL);
+    ace_kernel_launch(dev, k, ACE_DTYPE_FLOAT32, &auto_cfg, args, sizes, 3);
+    ace_kernel_profile_set(NULL, 0, NULL);
+    size_t tuned_block = g_obs_block;
+    size_t tuned_grid = g_obs_grid;
+
+    double bu = time_fixed_grid(dev, k, base_block, base_grid, n, args, sizes, 3, 40);
+    double tu = time_fixed_grid(dev, k, tuned_block, tuned_grid, n, args, sizes, 3, 40);
+    double speedup = tu > 0.0 ? bu / tu : 1.0;
+    printf("%s,grid,speedup,%.3f,block=%zu grid=%zu/%.2fus,block=%zu grid=%zu/%.2fus\n",
+           "grid_stride", speedup, base_block, base_grid, bu, tuned_block, tuned_grid, tu);
     if (speedup > *best_speedup) *best_speedup = speedup;
 
     ace_buffer_free(in);
@@ -274,6 +351,7 @@ int main(int argc, char** argv) {
             bench_hot(dev, _ace_get_at_bench_reduce(), "reduction_4k", 4096, 1, &best_speedup);
             bench_hot(dev, _ace_get_at_bench_reduce(), "reduction_16k", 16384, 1, &best_speedup);
             bench_hot(dev, _ace_get_at_bench_scale(), "scale_4k", 4096, 0, &best_speedup);
+            bench_grid(dev, (size_t)1 << 17, &best_speedup);
             bench_cold(dev);
             printf("# device=%s:%d best_hot_speedup=%.3f\n", names[t], idx, best_speedup);
             ace_device_release(dev);

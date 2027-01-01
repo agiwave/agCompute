@@ -47,6 +47,11 @@ ace_kernel_t ace_kernel_register_cpu(const char* name, const char* src,
     g_templates[g_template_count].needs_block = -1;
     g_templates[g_template_count].tunable_mask = -1;
     g_templates[g_template_count].shared_block_cap = -1;
+    g_templates[g_template_count].grid_stride = -1;
+    {
+        static unsigned long long template_serial_seq = 0;
+        g_templates[g_template_count].serial = ++template_serial_seq;
+    }
     g_template_count++;
 
     return (ace_kernel_t)(intptr_t)g_template_count;

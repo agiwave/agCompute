@@ -65,6 +65,10 @@ ace_error_t ace_device_get(ace_device_type_t type, int idx, ace_device_t* dev) {
     ace_device_t d = (ace_device_t)calloc(1, sizeof(*d));
     if (!d) return ACE_ERROR_MEM;
 
+    {
+        static unsigned long long device_instance_seq = 0;
+        d->instance_id = ++device_instance_seq;
+    }
     d->backend = b;
 
     if (b->ops.device_get) {

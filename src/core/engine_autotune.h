@@ -33,6 +33,9 @@ extern "C" {
 typedef struct {
     size_t block;                  /* 1D block 线程数 */
     ace_compile_config_t config;   /* 编译配置；全 0 表示沿用后端自动 launch_bounds */
+    size_t grid;                   /* 1D grid 块数；0 = 按 n/block 推导（默认满网格）。
+                                    * 仅对网格步进内核（源码引用 NBLOCKS/GRID_X）
+                                    * 生成，且必须小于默认满网格，否则忽略。 */
 } ace_autotune_choice_t;
 
 /* 解表行（与版本守卫头一起读写） */

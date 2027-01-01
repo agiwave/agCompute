@@ -46,6 +46,8 @@ typedef struct backend_entry_s backend_entry_t;
 struct ace_device_ {
     backend_entry_t* backend;
     void* handle;
+    unsigned long long instance_id; /* 进程内唯一设备实例号：防止设备释放后句柄
+                                     * 地址被复用导致按指针缓存的守卫哈希串设备 */
     /* 静态硬件属性缓存（ace_device_props 每次重复调用后端十几次驱动属性查询，
      * 单次可达数百微秒；total_memory/max_threads 等均为不变量，动态可用显存走
      * ace_device_memory_info 不经过此处） */
@@ -96,6 +98,8 @@ typedef struct {
     int needs_block;              /* 块级屏障/共享内存需求缓存：-1=未探测，0/1=结果 */
     int tunable_mask;             /* 源码引用的编译期调优宏位掩码：-1=未探测 */
     int shared_block_cap;         /* ACE_SHARED 字面量元素数下界：-1=未探测，0=未知 */
+    int grid_stride;              /* 源码引用 NBLOCKS/GRID_X（网格步进内核）：-1=未探测 */
+    unsigned long long serial;    /* 注册序号（ace_cleanup 后重用槽位时不复用哈希缓存） */
 } kernel_template_t;
 
 /* 预编译内核模板（直通路径；src 为 NULL） */

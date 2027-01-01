@@ -82,11 +82,61 @@ ACE_KERNEL(at_unroll_probe,
     }
 )
 
+/* 网格步进内核：源码引用 NBLOCKS，每个元素恰好计算一次，结果与 grid 大小
+ * 无关（逐位一致），用于验证持久化网格策略候选的生成、测量与持久化。 */
+ACE_KERNEL(at_grid_stride_scale,
+    void at_grid_stride_scale(int n, ACE_T alpha, const ACE_T* in, ACE_T* out) {
+        int stride = NBLOCKS * BSIZE;
+        for (int i = GID; i < n; i += stride) {
+            out[i] = k_from_float(k_to_float(in[i]) * k_to_float(alpha));
+        }
+    }
+)
+
+/* 设备守卫哈希缓存必须区分“同一地址上的新设备实例”：ace_device_release 后
+ * 堆地址常被下一个设备复用，仅按指针缓存会把旧设备的调优条目错配到新设备。 */
+static int case_device_guard_cache_reuse(ace_device_t dev, void* ud) {
+    (void)dev; (void)ud;
+    ace_kernel_t k = _ace_get_at_acc_scale();
+    ace_device_type_t other_type = ACE_DEVICE_COUNT;
+    for (int t = 0; t < (int)ACE_DEVICE_ALL; t++) {
+        int cnt = 0;
+        if (t == (int)ACE_DEVICE_CPU) continue;
+        if (ace_device_count((ace_device_type_t)t, &cnt) == ACE_OK && cnt > 0) {
+            other_type = (ace_device_type_t)t;
+            break;
+        }
+    }
+    if (other_type == ACE_DEVICE_COUNT) return ACE_TEST_SKIP;
+
+    int checked = 0;
+    for (int iter = 0; iter < 4; iter++) {
+        ace_device_t a = NULL, b = NULL;
+        if (ace_device_get(ACE_DEVICE_CPU, 0, &a) != ACE_OK || !a) return ACE_TEST_FAIL;
+        char sa[512], sb[512];
+        ace_autotune_guard_string(a, sa, sizeof(sa));
+        unsigned long long ha = ace_autotune_guard_hash(a, k);
+        ace_device_release(a);
+
+        if (ace_device_get(other_type, 0, &b) != ACE_OK || !b) return ACE_TEST_FAIL;
+        ace_autotune_guard_string(b, sb, sizeof(sb));
+        unsigned long long hb = ace_autotune_guard_hash(b, k);
+        ACE_TEST_CHECK_MSG(strcmp(sa, sb) != 0, "guard strings unexpectedly equal");
+        ACE_TEST_CHECK_MSG(ha != hb,
+                           "stale device guard hash reused across device instances");
+        checked++;
+        ace_device_release(b);
+    }
+    ACE_TEST_CHECK(checked == 4);
+    return ACE_TEST_PASS;
+}
+
 typedef struct {
     int count;
     size_t last_block;
     size_t first_block;
     size_t prev_block;
+    size_t last_grid;
     int block_changed;
 } tune_probe_t;
 
@@ -99,6 +149,7 @@ static void tune_on_profile(const ace_kernel_profile_record_t* r, void* ud) {
     if (r->block[0] != g_probe.first_block) g_probe.block_changed = 1;
     g_probe.prev_block = g_probe.last_block;
     g_probe.last_block = r->block[0];
+    g_probe.last_grid = r->grid[0];
     g_probe.count++;
 }
 
@@ -264,7 +315,7 @@ static int case_session_isolation(ace_device_t dev, void* ud) {
     ace_buffer_read(a.out, out_before, bytes);
 
     ace_launch_config_t h = ace_device_auto_launch_1d(dev, k, n);
-    ace_autotune_choice_t base = { h.block[0], ace_compile_default() };
+    ace_autotune_choice_t base = { h.block[0], ace_compile_default(), 0 };
     ace_autotune_session_t* s = ace_autotune_session_create(
         dev, k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, (size_t)n,
         a.args, a.sizes, 4, &base);
@@ -275,7 +326,7 @@ static int case_session_isolation(ace_device_t dev, void* ud) {
 
     /* 基线与多次候选测量后，调用方原始输入/输出缓冲必须分毫未动 */
     size_t alt_b = find_alt_block(dev, k, n, base.block);
-    ace_autotune_choice_t cand = { alt_b, ace_compile_default() };
+    ace_autotune_choice_t cand = { alt_b, ace_compile_default(), 0 };
     double us = 0.0, gain = 0.0;
     int exact = 0;
     ACE_TEST_CHECK(ace_autotune_session_measure(s, &cand, 4, &us, &exact, &gain) == ACE_OK);
@@ -307,14 +358,14 @@ static int case_bitexact_negative_gate(ace_device_t dev, void* ud) {
     size_t sizes[] = { sizeof(int), ACE_ARG_BUFFER };
 
     /* 显式用 block=128 做基线、block=32 做候选：out[i] 依赖 BID，必然逐位不一致 */
-    ace_autotune_choice_t base = { 128, ace_compile_default() };
+    ace_autotune_choice_t base = { 128, ace_compile_default(), 0 };
     ace_autotune_session_t* s = ace_autotune_session_create(
         dev, k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, (size_t)n,
         args, sizes, 2, &base);
     if (!s) { ace_buffer_free(bout); return ACE_TEST_SKIP; }
     double us = 0.0, gain = 0.0;
     int exact = -1;
-    ace_autotune_choice_t cand = { 32, ace_compile_default() };
+    ace_autotune_choice_t cand = { 32, ace_compile_default(), 0 };
     ace_error_t err = ace_autotune_session_measure(s, &cand, 2, &us, &exact, &gain);
     ace_autotune_session_destroy(s);
     ace_buffer_free(bout);
@@ -343,7 +394,11 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
         rows[i].bit_exact = 1;
     }
     rows[0].gain_pct = 12.5;  /* 达标 */
+    rows[0].choice.grid = 77;
     rows[1].gain_pct = 1.5;   /* 增益不足 */
+    rows[1].choice.config.min_blocks_per_cu = 4;
+    rows[1].choice.config.shared_carveout = 100;
+    rows[1].choice.grid = 33;
     rows[2].gain_pct = 20.0; rows[2].bit_exact = 0; /* 非逐位一致 */
 
     ACE_TEST_CHECK(ace_autotune_write_table(path, dev, rows, 3, 0) == 1);
@@ -352,6 +407,10 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
     int have = ace_autotune_read_table(path, dev, back, 8, &guard_ok, &count);
     ACE_TEST_CHECK(guard_ok == 1 && have == 3 && count == 3);
     ACE_TEST_CHECK(back[0].choice.block == 64 && back[0].shape_n == 4096);
+    ACE_TEST_CHECK(back[0].choice.grid == 77);
+    ACE_TEST_CHECK(back[1].choice.config.min_blocks_per_cu == 4);
+    ACE_TEST_CHECK(back[1].choice.config.shared_carveout == 100);
+    ACE_TEST_CHECK(back[1].choice.grid == 33);
     ACE_TEST_CHECK(back[2].choice.block == 128);
     ACE_TEST_CHECK(fabs(back[0].gain_pct - 12.5) < 0.01);
 
@@ -398,6 +457,45 @@ static int case_table_guard_and_seeds(ace_device_t dev, void* ud) {
     guard_ok = 0; count = -1;
     have = ace_autotune_read_table(path, dev, back, 8, &guard_ok, &count);
     ACE_TEST_CHECK(guard_ok == 1 && have == 0);
+
+    /* 向后兼容：17 字段（无 grid）与 15 字段（无 min_blocks/carveout/grid）
+     * 旧行可解析，新字段取默认 0 */
+    remove(path);
+    ACE_TEST_CHECK(ace_autotune_write_table(path, dev, rows, 3, 0) == 1);
+    const char* legacy_path = "test_autotune_unit_legacy.tbl";
+    FILE* fl = fopen(path, "r");
+    FILE* fg = fopen(legacy_path, "w");
+    ACE_TEST_CHECK(fl && fg);
+    int datarow = 0;
+    while (fgets(line, sizeof(line), fl)) {
+        if (line[0] == '#') { fputs(line, fg); continue; }
+        if (datarow < 2) {
+            size_t len = strlen(line);
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+                line[--len] = '\0';
+            int strip = (datarow == 0) ? 1 : 3; /* 18 -> 17 / 15 字段 */
+            for (int k = 0; k < strip; k++) {
+                char* sp = strrchr(line, ' ');
+                if (sp) *sp = '\0';
+            }
+            fprintf(fg, "%s\n", line);
+        }
+        datarow++;
+    }
+    fclose(fl);
+    fclose(fg);
+    guard_ok = 0; count = -1;
+    int have_legacy = ace_autotune_read_table(legacy_path, dev, back, 8, &guard_ok, &count);
+    ACE_TEST_CHECK(guard_ok == 1 && have_legacy == 2 && count == 2);
+    if (have_legacy == 2) {
+        ACE_TEST_CHECK(back[0].choice.block == 64);
+        ACE_TEST_CHECK(back[0].choice.grid == 0);
+        ACE_TEST_CHECK(back[1].choice.block == 96);
+        ACE_TEST_CHECK(back[1].choice.grid == 0);
+        ACE_TEST_CHECK(back[1].choice.config.min_blocks_per_cu == 0);
+        ACE_TEST_CHECK(back[1].choice.config.shared_carveout == 0);
+    }
+    remove(legacy_path);
 
     remove(path);
     remove(bad_path);
@@ -534,7 +632,7 @@ static int case_compile_candidate_bitexact(ace_device_t dev, void* ud) {
     if (nc <= 0) { acc_free(&a); return ACE_TEST_PASS; }
 
     ace_launch_config_t lc = ace_launch_1d((size_t)n, 64);
-    ace_autotune_choice_t base = { 64, ace_compile_default() };
+    ace_autotune_choice_t base = { 64, ace_compile_default(), 0 };
     ace_autotune_session_t* s = ace_autotune_session_create_geom(
         dev, k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, &lc,
         a.args, a.sizes, 4, &base);
@@ -583,7 +681,7 @@ static int case_compile_candidate_bitexact(ace_device_t dev, void* ud) {
     int nbc = ace_autotune_compile_candidates(dev, bk, 64, bcands, 16);
     if (nbc > 0) {
         ace_launch_config_t blc = ace_launch_1d((size_t)bn, 64);
-        ace_autotune_choice_t bbase = { 64, ace_compile_default() };
+        ace_autotune_choice_t bbase = { 64, ace_compile_default(), 0 };
         ace_autotune_session_t* bs = ace_autotune_session_create_geom(
             dev, bk, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, &blc,
             bargs, bsizes, 2, &bbase);
@@ -619,6 +717,94 @@ static int case_compile_candidate_bitexact(ace_device_t dev, void* ud) {
     return ACE_TEST_PASS;
 }
 
+/* 持久化网格策略候选：仅网格步进内核（源码引用 NBLOCKS/GRID_X）生成，
+ * 严格小于默认满网格并由设备校准/画像推导的饱和网格缩放得到。 */
+static int case_grid_candidates(ace_device_t dev, void* ud) {
+    (void)ud;
+    const size_t n = (size_t)1 << 20;
+    ace_kernel_t gk = _ace_get_at_grid_stride_scale();
+    ace_autotune_choice_t sc[48];
+    int nsc = ace_autotune_search_candidates(dev, gk, n, sc, 48);
+    ACE_TEST_CHECK(nsc >= 1 && nsc <= 48);
+    size_t b0 = sc[0].block;
+    size_t full = (n + b0 - 1) / b0;
+    size_t sg = ace_device_suggest_grid(dev, b0);
+    int ngrid = 0;
+    for (int i = 0; i < nsc; i++) {
+        ACE_TEST_CHECK(sc[i].block > 0);
+        if (sc[i].grid == 0) continue;
+        ngrid++;
+        ACE_TEST_CHECK(sc[i].grid >= 1 && sc[i].grid < full);
+        ACE_TEST_CHECK(sc[i].block == b0);
+        if (sg < full) ACE_TEST_CHECK(sc[i].grid >= sg);
+    }
+    if (sg < full)
+        ACE_TEST_CHECK_MSG(ngrid > 0,
+                           "grid-stride kernel got no grid candidates (full=%zu suggest=%zu)",
+                           full, sg);
+
+    /* 普通内核（不引用 NBLOCKS/GRID_X）不得产生 grid 候选 */
+    ace_kernel_t ok = _ace_get_at_acc_scale();
+    ace_autotune_choice_t oc[48];
+    int noc = ace_autotune_search_candidates(dev, ok, n, oc, 48);
+    for (int i = 0; i < noc; i++) ACE_TEST_CHECK(oc[i].grid == 0);
+
+    /* 很小形状：满网格不大于饱和网格，不产生无效网格候选 */
+    ace_autotune_choice_t small[16];
+    int nsm = ace_autotune_search_candidates(dev, gk, 64, small, 16);
+    for (int i = 0; i < nsm; i++) ACE_TEST_CHECK(small[i].grid == 0);
+    return ACE_TEST_PASS;
+}
+
+/* 网格步进内核的网格候选必须可启动、完整覆盖且逐位一致 */
+static int case_grid_candidate_bitexact(ace_device_t dev, void* ud) {
+    (void)ud;
+    const int n = 1 << 18;
+    ace_kernel_t k = _ace_get_at_grid_stride_scale();
+    ace_autotune_choice_t cands[48];
+    int nc = ace_autotune_search_candidates(dev, k, (size_t)n, cands, 48);
+    int ng = 0;
+    for (int i = 0; i < nc; i++) if (cands[i].grid > 0) ng++;
+    if (ng == 0) return ACE_TEST_PASS;
+
+    acc_args_t a;
+    ACE_TEST_CHECK(acc_alloc(dev, &a, n));
+    ace_launch_config_t h = ace_device_auto_launch_1d(dev, k, (size_t)n);
+    ace_autotune_choice_t base = { h.block[0], ace_compile_default(), 0 };
+    ace_autotune_session_t* s = ace_autotune_session_create(
+        dev, k, ACE_DTYPE_FLOAT32, ACE_DTYPE_FLOAT32, (size_t)n,
+        a.args, a.sizes, 4, &base);
+    ACE_TEST_CHECK_MSG(s != NULL, "grid session create failed");
+    double base_us = 0.0;
+    ACE_TEST_CHECK(ace_autotune_session_baseline(s, 2, &base_us) == ACE_OK);
+    ACE_TEST_CHECK(base_us > 0.0);
+    for (int i = 0; i < nc; i++) {
+        if (cands[i].grid == 0) continue;
+        double us = 0.0, gain = 0.0;
+        int exact = -1;
+        ace_error_t err = ace_autotune_session_measure(s, &cands[i], 2, &us, &exact, &gain);
+        if (err != ACE_OK) {
+            ace_test_failf(__FILE__, __LINE__,
+                           "grid candidate %d (block=%zu grid=%zu) failed: err=%d",
+                           i, cands[i].block, cands[i].grid, (int)err);
+            ace_autotune_session_destroy(s);
+            acc_free(&a);
+            return ACE_TEST_FAIL;
+        }
+        if (exact != 1) {
+            ace_test_failf(__FILE__, __LINE__,
+                           "grid candidate %d (block=%zu grid=%zu) not bit-exact",
+                           i, cands[i].block, cands[i].grid);
+            ace_autotune_session_destroy(s);
+            acc_free(&a);
+            return ACE_TEST_FAIL;
+        }
+    }
+    ace_autotune_session_destroy(s);
+    acc_free(&a);
+    return ACE_TEST_PASS;
+}
+
 /* ============================================================================
  * online 模式测试（ACE_AUTOTUNE=1）
  * ============================================================================ */
@@ -633,19 +819,39 @@ static int case_offline_seed_first_call(ace_device_t dev, void* ud) {
 
     char path[160];
     snprintf(path, sizeof(path), "test_autotune_seed_%p.tbl", (void*)dev);
-    ace_autotune_record_t row;
-    memset(&row, 0, sizeof(row));
-    snprintf(row.kernel_name, sizeof(row.kernel_name), "%s", "at_acc_scale");
-    row.kernel_hash = ace_autotune_kernel_hash(k);
-    row.dtype = ACE_DTYPE_FLOAT32;
-    row.dtype2 = ACE_DTYPE_FLOAT32;
-    row.bucket = (unsigned long long)bucket;
-    row.shape_n = (size_t)n;
-    row.choice.block = seed_block;
-    row.choice.config = ace_compile_default();
-    row.gain_pct = 10.0;
-    row.bit_exact = 1;
-    ACE_TEST_CHECK(ace_autotune_write_table(path, dev, &row, 1, 0) == 1);
+    ace_autotune_record_t rows[2];
+    memset(rows, 0, sizeof(rows));
+    ace_autotune_record_t* row = &rows[0];
+    snprintf(row->kernel_name, sizeof(row->kernel_name), "%s", "at_acc_scale");
+    row->kernel_hash = ace_autotune_kernel_hash(k);
+    row->dtype = ACE_DTYPE_FLOAT32;
+    row->dtype2 = ACE_DTYPE_FLOAT32;
+    row->bucket = (unsigned long long)bucket;
+    row->shape_n = (size_t)n;
+    row->choice.block = seed_block;
+    row->choice.config = ace_compile_default();
+    row->gain_pct = 10.0;
+    row->bit_exact = 1;
+
+    /* 第二条种子行：网格步进内核，持久化 grid 候选须经解析路径生效 */
+    ace_kernel_t gk = _ace_get_at_grid_stride_scale();
+    ace_launch_config_t gh = ace_device_auto_launch_1d(dev, gk, (size_t)n);
+    size_t full_g = ((size_t)n + gh.block[0] - 1) / gh.block[0];
+    size_t seed_grid = full_g > 1 ? 1 : 0;
+    if (full_g > 2) seed_grid = 2;
+    ace_autotune_record_t* grow = &rows[1];
+    snprintf(grow->kernel_name, sizeof(grow->kernel_name), "%s", "at_grid_stride_scale");
+    grow->kernel_hash = ace_autotune_kernel_hash(gk);
+    grow->dtype = ACE_DTYPE_FLOAT32;
+    grow->dtype2 = ACE_DTYPE_FLOAT32;
+    grow->bucket = (unsigned long long)bucket;
+    grow->shape_n = (size_t)n;
+    grow->choice.block = gh.block[0];
+    grow->choice.config = ace_compile_default();
+    grow->choice.grid = seed_grid;
+    grow->gain_pct = 10.0;
+    grow->bit_exact = 1;
+    ACE_TEST_CHECK(ace_autotune_write_table(path, dev, rows, 2, 0) == 1);
     setenv("ACE_AUTOTUNE_TABLE", path, 1);
 
     acc_args_t a;
@@ -674,6 +880,30 @@ static int case_offline_seed_first_call(ace_device_t dev, void* ud) {
     }
     free(after);
     acc_free(&a);
+
+    /* 网格种子：解析结果应用持久化网格，网格步进内核算完所有元素 */
+    if (seed_grid > 0) {
+        acc_args_t ga;
+        ACE_TEST_CHECK(acc_alloc(dev, &ga, n));
+        memset(&g_probe, 0, sizeof(g_probe));
+        ace_kernel_profile_set(tune_on_profile, ACE_PROFILE_HOST, NULL);
+        ACE_TEST_CHECK(ace_kernel_invoke(dev, gk, ACE_DTYPE_FLOAT32, (size_t)n,
+                                         ga.args, ga.sizes, 4) == ACE_OK);
+        ace_kernel_profile_set(NULL, 0, NULL);
+        ACE_TEST_CHECK(g_probe.count == 1);
+        ACE_TEST_CHECK_MSG(g_probe.last_grid == seed_grid,
+                           "seed grid=%zu applied grid=%zu", seed_grid, g_probe.last_grid);
+        ACE_TEST_CHECK(g_probe.last_block == gh.block[0]);
+        float* gout = (float*)malloc(bytes);
+        ACE_TEST_CHECK(gout != NULL);
+        ace_buffer_read(ga.out, gout, bytes);
+        for (int i = 0; i < n; i++) {
+            float want = (float)(i % 31) * a.alpha;
+            ACE_TEST_NEAR(gout[i], want, 1e-4f);
+        }
+        free(gout);
+        acc_free(&ga);
+    }
     remove(path);
     return ACE_TEST_PASS;
 }
@@ -815,6 +1045,7 @@ int main(int argc, char** argv) {
 
     ace_test_case_t unit_once[] = {
         { "shape_bucket", case_shape_bucket, NULL },
+        { "device_guard_cache_reuse", case_device_guard_cache_reuse, NULL },
     };
     ace_test_case_t unit_dev[] = {
         { "candidates", case_candidates, NULL },
@@ -823,6 +1054,8 @@ int main(int argc, char** argv) {
         { "default_off_no_tuning", case_default_off_no_tuning, NULL },
         { "tunable_knobs", case_tunable_knobs, NULL },
         { "compile_candidate_bitexact", case_compile_candidate_bitexact, NULL },
+        { "grid_candidates", case_grid_candidates, NULL },
+        { "grid_candidate_bitexact", case_grid_candidate_bitexact, NULL },
     };
     int rc = ace_test_run_once("AutotuneUnitOnce", unit_once,
                               sizeof(unit_once) / sizeof(unit_once[0]));

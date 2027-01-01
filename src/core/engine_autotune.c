@@ -119,14 +119,21 @@ static void fnv_u64(unsigned long long* h, unsigned long long v) {
 
 unsigned long long ace_autotune_kernel_hash(ace_kernel_t kernel) {
     kernel_template_t* tmpl = engine_get_template(kernel);
-    static struct { kernel_template_t* tmpl; unsigned long long h; } cache[128];
+    static struct { kernel_template_t* tmpl; unsigned long long serial; unsigned long long h; } cache[128];
     static int count = 0;
-    for (int i = 0; i < count; i++) if (cache[i].tmpl == tmpl) return cache[i].h;
+    unsigned long long serial = tmpl ? tmpl->serial : 0;
+    for (int i = 0; i < count; i++)
+        if (cache[i].tmpl == tmpl && cache[i].serial == serial) return cache[i].h;
     unsigned long long h = 14695981039346656037ull;
     fnv_str(&h, tmpl && tmpl->name ? tmpl->name : "(unknown)");
     fnv_str(&h, tmpl && tmpl->src ? tmpl->src : "");
     fnv_u64(&h, (unsigned long long)ace_device_lib_version());
-    if (count < 128) { cache[count].tmpl = tmpl; cache[count].h = h; count++; }
+    if (count < 128) {
+        cache[count].tmpl = tmpl;
+        cache[count].serial = serial;
+        cache[count].h = h;
+        count++;
+    }
     return h;
 }
 
@@ -147,14 +154,23 @@ void ace_autotune_guard_string(ace_device_t dev, char* out, size_t cap) {
 }
 
 static unsigned long long at_device_guard_hash(ace_device_t dev) {
-    static struct { ace_device_t dev; unsigned long long h; } cache[64];
+    /* 缓存键包含设备实例号：ace_device_release 释放后堆地址可被下一个设备复用，
+     * 仅按指针缓存会把旧设备的守卫哈希（及调优条目）错配到新设备上。 */
+    unsigned long long id = dev ? dev->instance_id : 0;
+    static struct { ace_device_t dev; unsigned long long id; unsigned long long h; } cache[64];
     static int count = 0;
-    for (int i = 0; i < count; i++) if (cache[i].dev == dev) return cache[i].h;
+    for (int i = 0; i < count; i++)
+        if (cache[i].dev == dev && cache[i].id == id) return cache[i].h;
     char guard[512];
     ace_autotune_guard_string(dev, guard, sizeof(guard));
     unsigned long long h = 14695981039346656037ull;
     fnv_str(&h, guard);
-    if (count < 64) { cache[count].dev = dev; cache[count].h = h; count++; }
+    if (count < 64) {
+        cache[count].dev = dev;
+        cache[count].id = id;
+        cache[count].h = h;
+        count++;
+    }
     return h;
 }
 
@@ -302,12 +318,13 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
     int mb = 0, carve = 0;
     double gain = 0.0;
     unsigned long long shape_n = 0;
+    unsigned long long grid = 0;
     int n = sscanf(line,
-                   "%127s %llu %d %d %llu %llu %d %d %d %d %d %d %d %lf %d %d %d",
+                   "%127s %llu %d %d %llu %llu %d %d %d %d %d %d %d %lf %d %d %d %llu",
                    kname, &khash, &dtype, &dtype2, &bucket, &shape_n,
                    &block, &mt, &mr, &ol, &unroll, &tile, &fm,
-                   &gain, &bit_exact, &mb, &carve);
-    if ((n != 15 && n != 17) || block <= 0) return 0;
+                   &gain, &bit_exact, &mb, &carve, &grid);
+    if ((n != 15 && n != 17 && n != 18) || block <= 0) return 0;
     memset(r, 0, sizeof(*r));
     snprintf(r->kernel_name, sizeof(r->kernel_name), "%s", kname);
     r->kernel_hash = khash;
@@ -324,6 +341,7 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
     r->choice.config.fast_math = fm;
     r->choice.config.min_blocks_per_cu = mb;
     r->choice.config.shared_carveout = carve;
+    r->choice.grid = (n == 18 && grid > 0 && grid <= (1ull << 30)) ? (size_t)grid : 0;
     r->gain_pct = gain;
     r->bit_exact = bit_exact ? 1 : 0;
     return 1;
@@ -331,13 +349,14 @@ static int at_parse_record(const char* line, ace_autotune_record_t* r) {
 
 static void at_format_record(char* buf, size_t cap, const ace_autotune_record_t* r) {
     snprintf(buf, cap,
-             "%.127s %llu %d %d %llu %zu %zu %d %d %d %d %d %d %.3f %d %d %d",
+             "%.127s %llu %d %d %llu %zu %zu %d %d %d %d %d %d %.3f %d %d %d %zu",
              r->kernel_name, r->kernel_hash, r->dtype, r->dtype2, r->bucket,
              (size_t)r->shape_n, r->choice.block, r->choice.config.max_threads, r->choice.config.max_regs,
              r->choice.config.opt_level, r->choice.config.unroll,
              r->choice.config.tile_size, r->choice.config.fast_math,
              r->gain_pct, r->bit_exact ? 1 : 0,
-             r->choice.config.min_blocks_per_cu, r->choice.config.shared_carveout);
+             r->choice.config.min_blocks_per_cu, r->choice.config.shared_carveout,
+             r->choice.grid);
 }
 
 int ace_autotune_read_table(const char* path, ace_device_t dev,
@@ -416,7 +435,7 @@ int ace_autotune_write_table(const char* path, ace_device_t dev,
     fprintf(f, "# guard_string=%s\n", guard);
     fprintf(f, "# columns=kernel,kernel_hash,dtype,dtype2,bucket,shape_n,block,max_threads,"
                "max_regs,opt_level,unroll,tile_size,fast_math,gain_pct,bit_exact,"
-               "min_blocks,shared_carveout\n");
+               "min_blocks,shared_carveout,grid\n");
     char buf[AT_LINE_MAX];
     for (int i = 0; i < total; i++) {
         at_format_record(buf, sizeof(buf), &merged[i]);
@@ -554,6 +573,34 @@ int ace_autotune_kernel_tunables(ace_kernel_t kernel) {
     return mask;
 }
 
+/* 网格步进内核检测：源码引用 NBLOCKS 或 GRID_X 即表明启动网格大小参与了
+ * 索引计算（典型模式 for (i = GID; i < n; i += NBLOCKS * BSIZE)），只有这类
+ * 内核才允许把 1D grid 大小作为自动调优维度；普通 GID<n 内核改小 grid 会
+ * 漏算元素。即使检测命中，所有候选仍须通过逐位一致门禁才会被采纳。 */
+static int at_kernel_grid_stride(ace_kernel_t kernel) {
+    kernel_template_t* tmpl = engine_get_template(kernel);
+    if (!tmpl || !tmpl->src) return 0;
+    if (tmpl->grid_stride >= 0) return tmpl->grid_stride;
+    int v = (at_src_has_ident(tmpl->src, "NBLOCKS") ||
+             at_src_has_ident(tmpl->src, "GRID_X")) ? 1 : 0;
+    tmpl->grid_stride = v;
+    return v;
+}
+
+/* 由选择项构造 1D 启动配置：block 生效；grid>0 时覆盖 grid[0]（网格步进
+ * 内核的持久化网格候选），并按当前形状裁剪到默认满网格以内，避免多余空闲块。 */
+static ace_launch_config_t at_choice_launch(size_t n, const ace_autotune_choice_t* c) {
+    ace_launch_config_t cfg = ace_launch_1d(n, c->block);
+    if (c->grid > 0 && c->block > 0) {
+        size_t full = (n + c->block - 1) / c->block;
+        size_t g = c->grid;
+        if (full > 0 && g > full) g = full;
+        if (g < 1) g = 1;
+        cfg.grid[0] = g;
+    }
+    return cfg;
+}
+
 /* 设备画像推导的分块候选（2 的幂，上限随 wave 宽度扩展；无 wave 时上限 64）。
  * 与 ACE_TILE 的语义无关，只提供覆盖常见 tile 规模的一小组试验值，
  * 由实测门禁筛选，避免内核作者手工枚举。 */
@@ -642,7 +689,9 @@ static int at_fixed_compile_candidates(ace_device_t dev, ace_kernel_t kernel,
     if (!knobs) return 0;
     int count = 0;
     ace_autotune_choice_t c;
+    memset(&c, 0, sizeof(c));
     c.block = block;
+    c.config = ace_compile_default();
 
     if ((knobs & ACE_COMPILE_KNOB_UNROLL) && (tunables & ACE_AUTOTUNE_KNOB_UNROLL)) {
         const int uvals[3] = { 2, 4, 8 };
@@ -790,6 +839,7 @@ int ace_autotune_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
     for (int i = 0; i < count; i++) {
         out[i].block = pool[i];
         out[i].config = ace_compile_default();
+        out[i].grid = 0;
     }
     return count;
 }
@@ -814,6 +864,30 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
     int count = 0;
     for (int i = 0; i < nb && count < max_out; i++) at_push_choice(out, &count, max_out, &blocks[i]);
 
+    /* 持久化网格策略候选（OPT-O03/O12）：仅对网格步进内核（源码引用
+     * NBLOCKS/GRID_X）探索小于默认满网格的 grid 规模，起点为设备校准/画像
+     * 推导的饱和驻留网格（ace_device_suggest_grid，Vulkan 等占位 compute_units
+     * 由 OPT-A09 有效并行度探针修正），再按 2/4 倍覆盖中间策略区间；默认满
+     * 网格仍是基线，所有候选经逐位一致与 ≥3% 增益门禁。 */
+    if (kernel && nb > 0 && n > 0 && count < max_out && at_kernel_grid_stride(kernel)) {
+        size_t b0 = blocks[0].block;
+        size_t full = b0 ? (n + b0 - 1) / b0 : 0;
+        if (full > 1) {
+            size_t pg = ace_device_suggest_grid(dev, b0);
+            if (pg < 1) pg = 1;
+            for (int mult = 1; mult <= 4 && count < max_out; mult <<= 1) {
+                size_t g = pg > ((size_t)-1) / (size_t)mult ? (size_t)-1 : pg * (size_t)mult;
+                if (g >= full) break;
+                ace_autotune_choice_t gc;
+                memset(&gc, 0, sizeof(gc));
+                gc.block = b0;
+                gc.config = ace_compile_default();
+                gc.grid = g;
+                at_push_choice(out, &count, max_out, &gc);
+            }
+        }
+    }
+
     unsigned int knobs = (dev && dev->backend) ? dev->backend->ops.compile_knobs : 0u;
     ace_device_profile_t prof;
     if (!knobs || !dev || !ace_device_profile_get(dev, &prof)) return count;
@@ -825,7 +899,7 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
     int nbase = nb < 2 ? nb : 2;
     for (int bi = 0; bi < nbase && count < max_out; bi++) {
         size_t b = blocks[bi].block;
-        ace_autotune_choice_t c = { b, ace_compile_default() };
+        ace_autotune_choice_t c = { b, ace_compile_default(), 0 };
 
         if ((knobs & ACE_COMPILE_KNOB_UNROLL) && (tunables & ACE_AUTOTUNE_KNOB_UNROLL)) {
             int uvals[3] = {2, 4, 8};
@@ -939,6 +1013,14 @@ static ace_error_t at_launch(ace_autotune_session_t* s, const ace_autotune_choic
         cfg = s->geom;
     } else {
         cfg = ace_launch_1d(s->n, choice->block);
+        size_t g = choice->grid;
+        if (g > 0) {
+            size_t full = (s->n + choice->block - 1) / choice->block;
+            if (full > 0 && g > full) g = full;
+            if (g < 1) g = 1;
+            cfg.grid[0] = g;
+        }
+        if (cfg.grid[0] == 0) cfg.grid[0] = 1;
     }
     void* stream_handle = s->stream ? s->stream->handle : NULL;
 
@@ -976,6 +1058,19 @@ static ace_error_t at_restore(ace_autotune_session_t* s, unsigned char** src) {
     return ACE_OK;
 }
 
+/* 恢复私有缓冲并确保拷入对内部流可见：ace_buffer_write 走宿主→设备默认流
+ * 拷贝（CUDA 页锁定外的页内存 HtoD 返回时 DMA 仍在排队），而测量在自建非阻塞流
+ * 上启动，默认流与非阻塞流之间没有顺序保证；不设备级同步就可能在输入尚未到位
+ * 时启动内核，或让迟到的拷贝覆盖刚写出的输出（表现为间歇性逐位不一致）。
+ * 仅在存在独立内部流时需要；无流时走同步启动路径，默认流本身有序。 */
+static ace_error_t at_restore_synced(ace_autotune_session_t* s, unsigned char** src) {
+    ace_error_t err = at_restore(s, src);
+    if (err != ACE_OK) return err;
+    if (s->stream && s->dev && s->dev->backend && s->dev->backend->ops.finish)
+        err = ace_device_sync(s->dev);
+    return err;
+}
+
 static ace_error_t at_read_private(ace_autotune_session_t* s, unsigned char** dst) {
     for (int i = 0; i < s->nbufs; i++) {
         if (s->buf_len[i] == 0) continue;
@@ -987,9 +1082,8 @@ static ace_error_t at_read_private(ace_autotune_session_t* s, unsigned char** ds
 
 static double at_timed_launch(ace_autotune_session_t* s, const ace_autotune_choice_t* choice,
                               int repeats, ace_error_t* out_err) {
-    ace_error_t err = at_restore(s, s->initial_in);
+    ace_error_t err = at_restore_synced(s, s->initial_in);
     if (err != ACE_OK) { *out_err = err; return 0.0; }
-    (void)at_sync_all(s);
 
     /* 内部流事件定界 + 宿主单调时钟：事件包住整批启动，ev1 同步后停止计时，
      * 不经过 ace_profile_begin/end，因此宿主侧剖析回调零污染。 */
@@ -1009,6 +1103,7 @@ static double at_timed_launch(ace_autotune_session_t* s, const ace_autotune_choi
 
 static int at_choice_equal(const ace_autotune_choice_t* a, const ace_autotune_choice_t* b) {
     return a->block == b->block &&
+           a->grid == b->grid &&
            a->config.tile_size == b->config.tile_size &&
            a->config.unroll == b->config.unroll &&
            a->config.fast_math == b->config.fast_math &&
@@ -1035,7 +1130,7 @@ static double at_measure_min(ace_autotune_session_t* s, const ace_autotune_choic
 
 static ace_error_t at_warmup(ace_autotune_session_t* s, const ace_autotune_choice_t* choice) {
     /* 未计时预热：使 JIT 编译发生在计时区间之外 */
-    ace_error_t err = at_restore(s, s->initial_in);
+    ace_error_t err = at_restore_synced(s, s->initial_in);
     if (err != ACE_OK) return err;
     err = at_launch(s, choice, 1);
     if (err == ACE_OK) err = at_sync_all(s);
@@ -1211,7 +1306,7 @@ ace_error_t ace_autotune_session_baseline(ace_autotune_session_t* s, int repeats
     if (err != ACE_OK) return err;
 
     /* 基线单次输出快照：与候选在同一份初始输入上做单次执行比对 */
-    err = at_restore(s, s->initial_in);
+    err = at_restore_synced(s, s->initial_in);
     if (err != ACE_OK) return err;
     err = at_launch(s, &s->baseline, 1);
     if (err == ACE_OK) err = at_sync_all(s);
@@ -1253,7 +1348,7 @@ ace_error_t ace_autotune_session_measure(ace_autotune_session_t* s,
     if (err != ACE_OK) return err;
 
     /* 逐位一致门禁：相同初始输入单次执行，与基线输出逐字节比对 */
-    err = at_restore(s, s->initial_in);
+    err = at_restore_synced(s, s->initial_in);
     if (err != ACE_OK) return err;
     err = at_launch(s, choice, 1);
     if (err == ACE_OK) err = at_sync_all(s);
@@ -1346,9 +1441,11 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
     if (e && e->populated) {
         int has_cfg = at_config_nondefault(&e->choice.config);
         size_t chosen_block = e->choice.block;
+        ace_launch_config_t chosen = ace_launch_1d(1, 1);
+        if (chosen_block > 0) chosen = at_choice_launch(n, &e->choice);
         if (out_config && has_cfg) *out_config = &e->choice.config;
         AT_UNLOCK();
-        return chosen_block > 0 ? ace_launch_1d(n, chosen_block) : *heuristic;
+        return chosen_block > 0 ? chosen : *heuristic;
     }
     if (!e) e = at_get_or_create_entry(guard, khash, (int)dtype, (int)dtype2,
                                        (unsigned long long)bucket);
@@ -1368,10 +1465,10 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
             *out_config = &se->choice.config;
         AT_UNLOCK();
         if (at_debug_enabled()) {
-            printf("[ACE autotune] seed hit: kernel=%s bucket=%zu block=%zu\n",
-                   tmpl->name, bucket, seed.block);
+            printf("[ACE autotune] seed hit: kernel=%s bucket=%zu block=%zu grid=%zu\n",
+                   tmpl->name, bucket, seed.block, seed.grid);
         }
-        return ace_launch_1d(n, seed.block);
+        return at_choice_launch(n, &seed);
     }
 
     if (calls < (unsigned int)at_hot_threshold()) return *heuristic;
@@ -1381,6 +1478,7 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
     ace_autotune_choice_t baseline;
     baseline.block = heuristic->block[0];
     baseline.config = ace_compile_default();
+    baseline.grid = 0;
     ace_autotune_choice_t best = baseline;
     double best_gain = 0.0;
     int best_gain_confirmed = 0;
@@ -1429,12 +1527,12 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
         (void)ace_autotune_write_table(path, dev, &row, 1, 1);
     }
     if (at_debug_enabled()) {
-        printf("[ACE autotune] kernel=%s bucket=%zu default_block=%zu -> %s%zu (gain=%.2f%%)\n",
+        printf("[ACE autotune] kernel=%s bucket=%zu default_block=%zu -> %s%zu (grid=%zu gain=%.2f%%)\n",
                tmpl->name, bucket, heuristic->block[0],
                adopted ? "block=" : "keep block=", adopted ? best.block : heuristic->block[0],
-               best_gain);
+               adopted ? best.grid : heuristic->grid[0], best_gain);
     }
-    return adopted ? ace_launch_1d(n, best.block) : *heuristic;
+    return adopted ? at_choice_launch(n, &best) : *heuristic;
 }
 
 /* ============================================================================
@@ -1541,6 +1639,7 @@ const ace_compile_config_t* ace_autotune_resolve_compile(
     ace_autotune_choice_t baseline;
     baseline.block = block_total;
     baseline.config = ace_compile_default();
+    baseline.grid = 0;
     ace_autotune_choice_t candidates[32];
     int ncand = at_fixed_compile_candidates(dev, kernel, &prof, block_total,
                                             tunables, candidates, 32);
@@ -1788,12 +1887,19 @@ void ace_autotune_pick_stats(unsigned long long* hits, unsigned long long* misse
     AT_UNLOCK();
 }
 
-static void at_pick_restore_inputs(ace_buffer_t* priv, unsigned char** orig,
-                                   const size_t* blen, int nargs) {
+/* 恢复私有输入并同步设备后再由内部流启动：默认流上的宿主→设备拷贝对页内存
+ * 返回时 DMA 可能尚未完成，内部非阻塞流与之无序（同 at_restore_synced）。 */
+static ace_error_t at_pick_restore_synced(ace_device_t dev, ace_buffer_t* priv,
+                                          unsigned char** orig, const size_t* blen, int nargs) {
     for (int i = 0; i < nargs; i++) {
-        if (priv[i] && orig[i] && blen[i])
-            (void)ace_buffer_write(priv[i], orig[i], blen[i]);
+        if (priv[i] && orig[i] && blen[i]) {
+            ace_error_t err = ace_buffer_write(priv[i], orig[i], blen[i]);
+            if (err != ACE_OK) return err;
+        }
     }
+    if (dev && dev->backend && dev->backend->ops.finish)
+        return ace_device_sync(dev);
+    return ACE_OK;
 }
 
 /* 解析候选自动几何并直接调用后端启动（不经过 public launch / 剖析回调）。 */
@@ -1881,9 +1987,10 @@ static ace_error_t at_pick_measure(ace_device_t dev, const ace_kernel_candidate_
                                    ace_stream_t stream, ace_event_t ev0, ace_event_t ev1,
                                    double* us_out) {
     *us_out = 0.0;
-    at_pick_restore_inputs(priv, orig, blen, nargs);
-    ace_error_t err = at_pick_launch_one(dev, c->kernel, c->dtype, dtype2,
-                                         &c->config, pargs, psizes, nargs, stream);
+    ace_error_t err = at_pick_restore_synced(dev, priv, orig, blen, nargs);
+    if (err != ACE_OK) return err;
+    err = at_pick_launch_one(dev, c->kernel, c->dtype, dtype2,
+                             &c->config, pargs, psizes, nargs, stream);
     if (err == ACE_OK) err = at_pick_sync(dev, stream);
     if (err != ACE_OK) return err;
 
@@ -1891,8 +1998,8 @@ static ace_error_t at_pick_measure(ace_device_t dev, const ace_kernel_candidate_
      * 调度与频率抖动。事件仅界定批次，不经过公共剖析路径。 */
     double us_min = 0.0;
     for (int batch = 0; batch < AT_PICK_TIMING_BATCHES; batch++) {
-        at_pick_restore_inputs(priv, orig, blen, nargs);
-        (void)at_pick_sync(dev, stream);
+        err = at_pick_restore_synced(dev, priv, orig, blen, nargs);
+        if (err != ACE_OK) return err;
         double t0 = ace_host_now_us();
         int use_events = (ev0 && ev1);
         if (use_events && ace_event_record(stream, ev0) != ACE_OK)
@@ -2056,9 +2163,10 @@ ace_error_t ace_kernel_launch_pick(ace_device_t dev,
         double base_us = 0.0;
 
         /* 候选 0：先执行一次取得基线输出，再计时 */
-        at_pick_restore_inputs(priv, orig, blen, nargs);
-        setup_err = at_pick_launch_one(dev, c0->kernel, c0->dtype, dt2_0,
-                                       &c0->config, pargs, psizes, nargs, stream);
+        setup_err = at_pick_restore_synced(dev, priv, orig, blen, nargs);
+        if (setup_err == ACE_OK)
+            setup_err = at_pick_launch_one(dev, c0->kernel, c0->dtype, dt2_0,
+                                           &c0->config, pargs, psizes, nargs, stream);
         if (setup_err == ACE_OK) setup_err = at_pick_sync(dev, stream);
         if (setup_err == ACE_OK) {
             for (int i = 0; i < nargs; i++) {
@@ -2088,9 +2196,10 @@ ace_error_t ace_kernel_launch_pick(ace_device_t dev,
             ace_dtype_t dt2 = ace_resolve_dtype2(c->dtype, &c->config);
 
             /* 先做逐位一致校验，避免为语义不等价候选浪费时间 */
-            at_pick_restore_inputs(priv, orig, blen, nargs);
-            ace_error_t err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2,
-                                                 &c->config, pargs, psizes, nargs, stream);
+            ace_error_t err = at_pick_restore_synced(dev, priv, orig, blen, nargs);
+            if (err == ACE_OK)
+                err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2,
+                                         &c->config, pargs, psizes, nargs, stream);
             if (err == ACE_OK) err = at_pick_sync(dev, stream);
             if (err != ACE_OK) {
                 if (at_debug_enabled())
