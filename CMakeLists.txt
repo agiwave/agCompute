@@ -76,6 +76,9 @@ add_subdirectory(src/hip)
 # 示例
 add_subdirectory(examples)
 
+# 校准工具 (OPT-A04)
+add_subdirectory(tools)
+
 # 测试
 if(ACE_BUILD_TESTS)
     add_subdirectory(tests)
