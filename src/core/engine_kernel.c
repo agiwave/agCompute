@@ -269,6 +269,7 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
     ace_launch_config_t cfg = ace_device_auto_launch_1d(actual_dev, kernel, n);
+    kernel_def.shared_mem = cfg.shared_mem;
     /* OPT-O12：自动几何路径上的内部启动配置调优（显式配置/编译配置始终优先，
      * 默认关闭；开启后热点触发，调优试验不经过剖析回调）。 */
     const ace_compile_config_t* tuned_cfg = NULL;
@@ -368,6 +369,7 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
     if (resolve_err != ACE_OK) return resolve_err;
     if (tuned_cfg) kernel_def.config = tuned_cfg;
     if (launch_cfg->block[0] == 0) launch_cfg = &auto_cfg;
+    kernel_def.shared_mem = launch_cfg->shared_mem;
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, launch_cfg, NULL, &pc);
     /* 有视图参数（offset>0）时必须走 kernel_launch_ex；后端不支持时报 NOT_SUPPORTED

@@ -280,6 +280,9 @@ static const char* ACE_GPU_VECTOR_PREFIX =
     "    uint4 _vv; _vv.x = (a); _vv.y = (b); _vv.z = (c); _vv.w = (d); \\\n"
     "    *reinterpret_cast<uint4*>((unsigned int*)(p) + (i)*4) = _vv; \\\n"
     "} while (0)\n"
+    /* OPT-O01：设备无关动态共享内存声明；CUDA/HIP 走运行时 extern __shared__，
+     * 启动字节数由 ace_launch_config_t.shared_mem 给出（>48KB 自动 opt-in） */
+    "#define ACE_SHARED_DYN(type, name, count) extern __shared__ __align__(16) type name[]\n"
     "#define k_vdot4_i8(a0, a1, a2, a3, b0, b1, b2, b3) \\\n"
     "    k_dot4_i8((a0), (b0), k_dot4_i8((a1), (b1), \\\n"
     "              k_dot4_i8((a2), (b2), k_dot4_i8((a3), (b3), 0))))\n"

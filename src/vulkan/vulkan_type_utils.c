@@ -173,9 +173,13 @@ static void hoist_shared_decls(char* body, char* decls, size_t decls_cap) {
     size_t used = 0;
     char* p = body;
     while ((p = strstr(p, "ACE_SHARED")) != NULL) {
-        char* q = p + strlen("ACE_SHARED");
+        /* ACE_SHARED_DYN 以 ACE_SHARED 为前缀，须优先识别并按启动期
+         * 编译器注入的 ACE_DYN_SHARED_ELEMS 定长提升为全局 shared 声明。 */
+        int is_dyn = (strncmp(p, "ACE_SHARED_DYN", strlen("ACE_SHARED_DYN")) == 0);
+        size_t mlen = is_dyn ? strlen("ACE_SHARED_DYN") : strlen("ACE_SHARED");
+        char* q = p + mlen;
         while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
-        if (*q != '(') { p += strlen("ACE_SHARED"); continue; }
+        if (*q != '(') { p += mlen; continue; }
 
         char* close = NULL;
         int depth = 0;
@@ -214,8 +218,15 @@ static void hoist_shared_decls(char* body, char* decls, size_t decls_cap) {
         }
 
         if (nargs == 3) {
-            int written = snprintf(decls + used, decls_cap - used,
+            int written;
+            if (is_dyn) {
+                written = snprintf(decls + used, decls_cap - used,
+                                   "shared %s %s[ACE_DYN_SHARED_ELEMS];\n",
+                                   args[0], args[1]);
+            } else {
+                written = snprintf(decls + used, decls_cap - used,
                                    "shared %s %s[%s];\n", args[0], args[1], args[2]);
+            }
             if (written > 0 && (size_t)written < decls_cap - used) {
                 used += (size_t)written;
             }
@@ -1717,6 +1728,8 @@ char* vk_translate_to_glsl(const vk_device_internal_t* dev, const char* name, co
         "#define fminf(a, b) min(a, b)\n"
         "#define rsqrtf(x) inversesqrt(x)\n"
         "#define ACE_SHARED(type, name, size) shared type name[size]\n"
+        "#define ACE_SHARED_DYN(type, name, count) shared type name[ACE_DYN_SHARED_ELEMS]\n"
+
         "#define BARRIER() ace_barrier()\n"
         "%s\n" /* shared_decls */
         "%s\n" /* k_zero */

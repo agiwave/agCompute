@@ -52,6 +52,7 @@ set_source_files_properties(
     test_device_calibration.c
     test_compile_cache.c
     test_kernel_pick.c
+    test_dynamic_smem.c
     PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}"
 )
 
@@ -152,6 +153,18 @@ set_tests_properties(MultiDevice_Test PROPERTIES LABELS "Core;MultiDevice" TIMEO
 
 add_test(NAME Portability_Test COMMAND test_portability)
 set_tests_properties(Portability_Test PROPERTIES LABELS "Core;Portability" TIMEOUT 300)
+
+# OPT-O01: portable dynamic shared memory (>48KB opt-in + carveout on CUDA/HIP)
+add_executable(test_dynamic_smem test_dynamic_smem.c)
+target_include_directories(test_dynamic_smem PRIVATE
+    ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/core)
+if(WIN32)
+    target_link_libraries(test_dynamic_smem PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_dynamic_smem PRIVATE ace_test ace_core m)
+endif()
+add_test(NAME Dynamic_Smem_Test COMMAND test_dynamic_smem)
+set_tests_properties(Dynamic_Smem_Test PROPERTIES LABELS "Core;Memory" TIMEOUT 300)
 
 add_executable(test_qwen4_kernels test_qwen4_kernels.c)
 if(WIN32)

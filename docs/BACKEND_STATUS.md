@@ -277,6 +277,25 @@ alignment and backend/driver implicit shared-memory overhead (NVIDIA OpenCL `ptx
 `ACE_ERROR_NOT_SUPPORTED`. Verified on CPU/CUDA/OpenCL/Vulkan (4 devices)/HIP by
 `Portability_Test`: `shared_adaptive`, `shared_adaptive_cap`, `shared_adaptive_limits`.
 
+### Dynamic shared memory (`ACE_SHARED_DYN`, OPT-O01)
+
+`ACE_SHARED_DYN(type, name, count)` is a device-agnostic declaration whose size is supplied by
+`ace_launch_config_t.shared_mem` (bytes), not by a compile-time constant in the kernel source:
+
+| Backend | Lowering | >48 KB opt-in / carveout |
+|---|---|---|
+| CUDA | `extern __shared__ __align__(16) type name[]` | `cuFuncSetAttribute(..., CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES)` when `shared_mem > 48 KB`; optional `shared_carveout` via `CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT` |
+| HIP | same | `hipFuncSetAttribute(..., hipFuncAttributeMaxDynamicSharedMemorySize)`; carveout via `hipFuncAttributePreferredSharedMemoryCarveout` |
+| OpenCL | `__local type name[(ACE_DYN_SHARED_BYTES)/sizeof(type)]`, byte count injected into `clBuildProgram` options | determined by launch config / device local memory limit |
+| Vulkan | `shared type name[ACE_DYN_SHARED_ELEMS]` hoisted to global scope by `hoist_shared_decls()`; element count injected as a shaderc macro | compile-time sized by `shared_mem/4`; no runtime opt-in |
+| CPU | `ace_cpu_shared_alloc()` from the block shared buffer sized by `cfg.shared_mem` | no opt-in needed |
+
+`kernel_def.shared_mem` participates in `ace_kernel_cache_key` and in every backend's persistent
+compile-cache key (`ACE_DYN_SHARED_BYTES` / `ACE_DYN_SHARED_ELEMS`), so switching sizes between
+launches never aliases a stale compiled specialization. `tests/test_dynamic_smem.c`
+(`Dynamic_Smem_Test`) verifies 8/16/8-again/64 KB round-trips plus 64 KB with `shared_carveout=100`:
+32 passed, 0 failed, 8 skipped (skips are devices whose opt-in/per-CU limit is below 64 KB).
+
 ## Adaptive Runtime Contract
 
 Portable runtime APIs never return `ACE_ERROR_NOT_SUPPORTED`: the core layer (`src/core/engine_runtime.c`,

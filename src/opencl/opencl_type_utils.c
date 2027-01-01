@@ -315,6 +315,8 @@ static const char* OCL_VECTOR_PREFIX =
     "#define k_vstore4f_a(p, i, a, b, c, d) k_vstore4f(p, i, a, b, c, d)\n"
     "#define k_vload4u_a(p, i, a, b, c, d) k_vload4u(p, i, a, b, c, d)\n"
     "#define k_vstore4u_a(p, i, a, b, c, d) k_vstore4u(p, i, a, b, c, d)\n"
+    /* OPT-O01：动态共享内存按启动 shared_mem 编译期定长（OpenCL 无运行时动态 local） */
+    "#define ACE_SHARED_DYN(type, name, count) __local type name[(ACE_DYN_SHARED_BYTES) / sizeof(type)] __attribute__((aligned(16)))\n"
     "#define k_vdot4_i8(a0, a1, a2, a3, b0, b1, b2, b3) \\\n"
     "    k_dot4_i8((a0), (b0), k_dot4_i8((a1), (b1), \\\n"
     "              k_dot4_i8((a2), (b2), k_dot4_i8((a3), (b3), 0))))\n"

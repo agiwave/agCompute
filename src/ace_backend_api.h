@@ -326,6 +326,12 @@ static inline void ace_device_prelude(const ace_kernel_device_env_t* env,
         "#ifndef ACE_VEC_WIDTH\n"
         "#define ACE_VEC_WIDTH 1\n"
         "#endif\n"
+        "#ifndef ACE_DYN_SHARED_BYTES\n"
+        "#define ACE_DYN_SHARED_BYTES 4096\n"
+        "#endif\n"
+        "#ifndef ACE_DYN_SHARED_ELEMS\n"
+        "#define ACE_DYN_SHARED_ELEMS 1024\n"
+        "#endif\n"
         "#ifndef ACE_ARCH_IS\n"
         "#define ACE_ARCH_IS(x) ((ACE_DEVICE_ARCH_TIER == (x)) ? 1 : 0)\n"
         "#endif\n"
@@ -440,6 +446,7 @@ typedef struct {
     ace_cpu_launch_fn_t cpu_launch;  /* CPU 入口（无则为 NULL） */
     /* JIT 编译配置（NULL=默认）。后端编译选项与缓存键必须包含此配置。 */
     const void* config;  /* 实际类型 ace_compile_config_t*，避免头文件循环依赖 */
+    size_t shared_mem;   /* 动态共享内存字节数（影响 ACE_SHARED_DYN 编译期定长与缓存键） */
 } ace_kernel_def_t;
 
 /* 内核缓存键计算：核心 id、dtype 与编译配置共同决定唯一编译产物。
@@ -462,6 +469,7 @@ static inline int ace_kernel_cache_key(const ace_kernel_def_t* def) {
         key ^= (unsigned)c->vector_width * 0x27d4eb2du;
         key ^= c->flags;
     }
+    key ^= (unsigned)def->shared_mem * 0x9e3779b1u;
     /* 保证正值（后端用 int 键，负 id 的 native kernel 不走 JIT 缓存） */
     return (int)(key & 0x7fffffffu);
 }
@@ -529,9 +537,9 @@ static inline ace_dtype_t ace_resolve_dtype2(ace_dtype_t dtype, const ace_launch
 static inline const char* ace_ocl_build_options(const ace_kernel_def_t* def,
                                                  char* buf, size_t cap) {
     buf[0] = '\0';
+    size_t used = 0;
     if (def->config) {
         const ace_compile_config_t* c = (const ace_compile_config_t*)def->config;
-        size_t used = 0;
         if (c->fast_math) {
             used += (size_t)snprintf(buf + used, cap - used, "-cl-fast-relaxed-math ");
         }
@@ -546,8 +554,14 @@ static inline const char* ace_ocl_build_options(const ace_kernel_def_t* def,
         if (c->vector_width > 0) {
             used += (size_t)snprintf(buf + used, cap - used, "-DACE_VEC_WIDTH=%d ", c->vector_width);
         }
-        (void)used;
     }
+    /* 动态共享内存定长独立于编译配置：即使内核未设置 config，也须把本次启动
+     * 的字节数注入，否则 ACE_SHARED_DYN 回落到前导默认 4096B 导致越界。 */
+    if (def->shared_mem > 0) {
+        used += (size_t)snprintf(buf + used, cap - used,
+                                 "-DACE_DYN_SHARED_BYTES=%zu ", def->shared_mem);
+    }
+    (void)used;
     return buf;
 }
 

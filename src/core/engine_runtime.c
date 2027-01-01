@@ -222,6 +222,7 @@ ace_error_t ace_kernel_invoke_async(ace_device_t dev, ace_kernel_t kernel,
     kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
     ace_launch_config_t cfg = ace_launch_1d(n, 256);
+    kernel_def.shared_mem = cfg.shared_mem;
     ace_profile_ctx_t pc;
     ace_profile_begin(dev, kernel, NULL, dtype, &cfg, stream, &pc);
     ace_error_t err;
@@ -299,6 +300,7 @@ ace_error_t ace_kernel_launch_async(ace_device_t dev, ace_kernel_t kernel,
 
     ace_launch_config_t default_cfg = ace_launch_1d(1, 1);
     ace_launch_config_t* cfg = config ? config : &default_cfg;
+    kernel_def.shared_mem = cfg->shared_mem;
     ace_profile_ctx_t pc;
     ace_profile_begin(dev, kernel, NULL, dtype, cfg, stream, &pc);
     ace_error_t err;

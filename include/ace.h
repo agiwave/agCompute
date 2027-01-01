@@ -638,6 +638,12 @@ typedef struct {
 #ifndef ACE_VEC_WIDTH
 #define ACE_VEC_WIDTH 1
 #endif
+#ifndef ACE_DYN_SHARED_BYTES
+#define ACE_DYN_SHARED_BYTES 4096
+#endif
+#ifndef ACE_DYN_SHARED_ELEMS
+#define ACE_DYN_SHARED_ELEMS 1024
+#endif
 
 /* 设备无关的向量访存宏（p 为 float* / const float* FP32 缓冲，base 为起始
  * 元素索引，n 为元素总数，vals 为宏声明的 float[ACE_VEC_WIDTH] 局部数组）：
@@ -1167,6 +1173,7 @@ extern "C" {
 
 #define ACE_SHARED(type, name, count) \
     type* name = static_cast<type*>(ace_cpu_shared_alloc(sizeof(type) * (size_t)(count)))
+#define ACE_SHARED_DYN(type, name, count) ACE_SHARED(type, name, count)
 
 /* OPT-M08：可移植异步全局->共享内存拷贝原语组（五端统一，设备差异内化）。
  *

@@ -63,6 +63,13 @@ static ace_error_t compile_spirv(const char* glsl_src, uint32_t** spirv_out,
                     def_buf, strlen(def_buf));
             }
         }
+        if (def && def->shared_mem > 0) {
+            char smem_buf[64];
+            snprintf(smem_buf, sizeof(smem_buf), "%zu", def->shared_mem / 4);
+            shaderc_compile_options_add_macro_definition(
+                options, "ACE_DYN_SHARED_ELEMS", strlen("ACE_DYN_SHARED_ELEMS"),
+                smem_buf, strlen(smem_buf));
+        }
     }
 
     shaderc_compilation_result_t result = shaderc_compile_into_spv(
@@ -138,8 +145,9 @@ static ace_error_t build_shader_module(vk_device_internal_t* d,
     size_t spirv_size = 0;
 #ifdef SHADERC_AVAILABLE
     /* OPT-C11：跨进程 SPIR-V 缓存。键含最终 GLSL（内含设备前奏/类型/工作组
-     * 大小）、编译配置宏、设备名/厂商/设备号/驱动版本与框架版本；命中直接
-     * 创建 Shader Module，省去 shaderc 编译。损坏/不兼容由重新编译兜底。 */
+     * 大小）、编译配置宏、动态共享字节数（决定 ACE_DYN_SHARED_ELEMS 宏值，
+     * 但源码文本里只有宏名）、设备名/厂商/设备号/驱动版本与框架版本；命中
+     * 直接创建 Shader Module，省去 shaderc 编译。损坏/不兼容由重新编译兜底。 */
     ace_cache_hash_t ckey;
     ace_cache_hash_init(&ckey);
     ace_cache_hash_update_str(&ckey, "vulkan.spv");
@@ -155,6 +163,7 @@ static ace_error_t build_shader_module(vk_device_internal_t* d,
         ace_cache_hash_update_u64(&ckey, (unsigned long long)cc->unroll);
         ace_cache_hash_update_u64(&ckey, (unsigned long long)cc->tile_size);
     }
+    ace_cache_hash_update_u64(&ckey, (unsigned long long)kernel_def->shared_mem);
     ace_cache_hash_update_str(&ckey, glsl_src);
 
     void* cached_spv = NULL;

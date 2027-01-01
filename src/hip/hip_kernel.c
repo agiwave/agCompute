@@ -75,6 +75,7 @@ static ace_error_t compile_and_cache_kernel(hip_device_t* d, ace_kernel_def_t* k
 
     const char* opts[24];
     int opt_count = 0;
+
     const ace_compile_config_t* hcc = (const ace_compile_config_t*)kernel_def->config;
     opts[opt_count++] = arch_opt;
     opts[opt_count++] = "--std=c++17";
@@ -84,7 +85,11 @@ static ace_error_t compile_and_cache_kernel(hip_device_t* d, ace_kernel_def_t* k
     opts[opt_count++] = "-D__HIP_PLATFORM_AMD__=1";
 
     /* 每核编译配置 */
-    char hip_unroll_opt[128], hip_tile_opt[128], hip_vec_opt[128];
+    char hip_unroll_opt[128], hip_tile_opt[128], hip_vec_opt[128], hip_shmem_opt[128];
+    if (kernel_def && kernel_def->shared_mem > 0) {
+        snprintf(hip_shmem_opt, sizeof(hip_shmem_opt), "-DACE_DYN_SHARED_BYTES=%zu", kernel_def->shared_mem);
+        opts[opt_count++] = hip_shmem_opt;
+    }
     if (kernel_def->config) {
         const ace_compile_config_t* cc = (const ace_compile_config_t*)kernel_def->config;
         if (cc->fast_math) opts[opt_count++] = "-ffast-math";

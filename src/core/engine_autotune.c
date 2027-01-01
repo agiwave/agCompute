@@ -1198,6 +1198,7 @@ static ace_autotune_session_t* at_session_create_impl(
     s->kdef.dtype2 = (int)dtype2;
     s->kdef.cpu_launch = tmpl->cpu_launch;
     s->kdef.config = NULL;
+    s->kdef.shared_mem = geom ? geom->shared_mem : 0;
 
     s->args = (void**)calloc((size_t)nargs, sizeof(void*));
     s->arg_sizes = (size_t*)calloc((size_t)nargs, sizeof(size_t));
@@ -1956,6 +1957,7 @@ static ace_error_t at_pick_launch_one(ace_device_t dev, ace_kernel_t kernel,
     def.cpu_launch = tmpl->cpu_launch;
     def.config = tmpl->has_config ? &tmpl->config : NULL;
     if (tuned_cfg) def.config = tuned_cfg;
+    def.shared_mem = cfg.shared_mem;
 
     void* processed[AT_MAX_INVOKE_ARGS];
     size_t arg_sizes[AT_MAX_INVOKE_ARGS];

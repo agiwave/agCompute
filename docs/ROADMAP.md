@@ -162,7 +162,7 @@ target hardware is available.
    - Device-side dynamic kernel launch is not portable across backends and is out of scope for now; public helper reuse is covered by `ACE_DEVICE_LIB`.
    - Vulkan multi-function source conformance tests (splitting is implemented; verify `ACE_DEVICE_LIB` parity).
 5. **Higher-performance kernel mechanisms**
-   - Dynamic shared memory, Tensor Core / WMMA primitives.
+   - Dynamic shared memory >48 KB opt-in + carveout are implemented behind the device-agnostic `ACE_SHARED_DYN` declaration (OPT-O01, `Dynamic_Smem_Test`); next: Tensor Core / WMMA primitives.
    - Disk/AOT caching and autotune to further close the gap between custom kernels and hand-tuned libraries.
 
 ## Multi-Device Inference Direction

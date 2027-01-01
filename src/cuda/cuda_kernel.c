@@ -106,13 +106,18 @@ static ace_error_t compile_and_cache_kernel(cuda_device_t* d, ace_kernel_def_t* 
 
     const char* opts[40];
     int opt_count = 4;
+
     opts[0] = arch_opt;
     opts[1] = "-default-device";
     opts[2] = "--std=c++11";
     opts[3] = include_opt;
 
     /* 每核编译配置：fast-math / 循环展开 / tile 特化宏 / 寄存器上限 */
-    char unroll_opt[128], tile_opt[128], vec_opt[128], rreg_opt[64];
+    char unroll_opt[128], tile_opt[128], vec_opt[128], rreg_opt[64], shmem_opt[128];
+    if (kernel_def && kernel_def->shared_mem > 0) {
+        snprintf(shmem_opt, sizeof(shmem_opt), "-DACE_DYN_SHARED_BYTES=%zu", kernel_def->shared_mem);
+        opts[opt_count++] = shmem_opt;
+    }
     if (kernel_def->config) {
         const ace_compile_config_t* cc = (const ace_compile_config_t*)kernel_def->config;
         if (cc->fast_math) opts[opt_count++] = "--use_fast_math";
