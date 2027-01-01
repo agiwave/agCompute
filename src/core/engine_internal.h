@@ -216,4 +216,18 @@ void ace_buffer_pool_flush_all(void);
 
 kernel_template_t* engine_get_template(ace_kernel_t kernel);
 
+/* 解析自动几何（block[0]==0 哨兵）并可选执行 O12 调优；内部供 launch 与
+ * ace_kernel_launch_pick 的受控实测共用，保证两条路径几何口径一致。 */
+#ifdef __cplusplus
+extern "C" {
+#endif
+ACE_API ace_error_t engine_kernel_resolve_config(
+    ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype, ace_dtype_t dtype2,
+    const ace_launch_config_t* requested, void** args, const size_t* sizes, int nargs,
+    int allow_autotune, ace_launch_config_t* out_cfg,
+    const ace_compile_config_t** out_compile_cfg);
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* ENGINE_INTERNAL_H */

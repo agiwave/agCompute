@@ -248,6 +248,23 @@ ace_error_t ace_kernel_invoke(
 ace_error_t ace_kernel_launch(
     ace_device_t dev, ace_kernel_t kernel, ace_dtype_t dtype,
     ace_launch_config_t* config, void** args, const size_t* sizes, int nargs);
+
+/* Equivalent candidates: same semantics, same argument signature. */
+typedef struct {
+    ace_kernel_t kernel;
+    ace_dtype_t dtype;
+    ace_launch_config_t config; /* block[0]==0 selects automatic geometry (recommended) */
+} ace_kernel_candidate_t;
+
+/* Auto-select and launch the fastest equivalent candidate for this device/shape.
+ * First call measures candidates on private buffer snapshots after a bit-exact
+ * gate; a winner must gain >=3% over candidate 0; later calls reuse the cached
+ * winner. Scalar values do not affect the cache key. ACE_AUTOTUNE=0 launches
+ * candidate 0 directly. The caller's buffers are only modified by the final
+ * single launch, and trials never invoke the profile callback. */
+ace_error_t ace_kernel_launch_pick(
+    ace_device_t dev, const ace_kernel_candidate_t* candidates,
+    int num_candidates, void** args, const size_t* sizes, int nargs);
 ```
 
 **Argument sizes (`sizes` array):**
@@ -806,8 +823,10 @@ ace_launch_config_t ace_launch_2d(size_t nx, size_t ny, size_t bx, size_t by);
 ace_launch_config_t ace_launch_3d(size_t nx, size_t ny, size_t nz,
                                    size_t bx, size_t by, size_t bz);
 
-/* Shorthand macros (device-agnostic) */
+/* Shorthand macros (device-agnostic; automatic work-group sizes) */
 #define ACE_1D(n) ace_launch_1d(n, 0)
+#define ACE_2D(nx, ny) ace_launch_auto_nd(nx, ny, 1)
+#define ACE_3D(nx, ny, nz) ace_launch_auto_nd(nx, ny, nz)
 #define ACE_1D_BLOCK(n, b) ace_launch_1d(n, b)
 
 /* Adaptive shared-memory planning (host side) */
@@ -828,9 +847,11 @@ ace_error_t ace_shared_plan_1d(ace_device_t dev, ace_kernel_t kernel,
 size** form: `grid[0]` temporarily carries the element count `n` and
 `ace_kernel_launch` resolves block/grid from the target device's generic
 properties (wave width, max threads per block/per CU, block-level kernel
-detection). Callers write the same launch code on every device;
-`ACE_1D_BLOCK(n, b)` (or explicit `ace_launch_1d(n, b)`) always pins the
-requested block size.
+detection). `ACE_2D(nx, ny)` / `ACE_3D(nx, ny, nz)` are also automatic: they
+preserve the 2D/3D grid shape and split the device-derived thread budget across
+x/y/z (falling back cleanly when an extent is smaller than the chosen block).
+Callers write the same launch code on every device; `ACE_1D_BLOCK(n, b)` (or
+explicit `ace_launch_1d/2d/3d`) always pins the requested block size.
 
 `ace_shared_plan_1d` returns `ACE_ERROR_INVALID` for `dev == NULL`, `plan == NULL`, or
 `bytes_per_item == 0`, and `ACE_ERROR_NOT_SUPPORTED` when `bytes_per_item` exceeds the

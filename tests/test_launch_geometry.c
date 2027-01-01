@@ -45,10 +45,30 @@ ACE_KERNEL(lg_scale,
     }
 )
 
+ACE_KERNEL(lg_2d_fill,
+    void lg_2d_fill(int nx, int ny, ACE_T* out) {
+        int x = GID_X;
+        int y = GID_Y;
+        if (x < nx && y < ny) out[y * nx + x] = k_from_float((float)(x + 100 * y));
+    }
+)
+
+ACE_KERNEL(lg_3d_fill,
+    void lg_3d_fill(int nx, int ny, int nz, ACE_T* out) {
+        int x = GID_X;
+        int y = GID_Y;
+        int z = GID_Z;
+        if (x < nx && y < ny && z < nz)
+            out[(z * ny + y) * nx + x] = k_from_float((float)(x + 10 * y + 1000 * z));
+    }
+)
+
 typedef struct {
     int valid;
     size_t grid;
     size_t block;
+    size_t grid1, grid2;
+    size_t block1, block2;
     int count;
 } lg_probe_t;
 
@@ -59,6 +79,10 @@ static void lg_on_profile(const ace_kernel_profile_record_t* r, void* ud) {
     g_probe.valid = 1;
     g_probe.grid = r->grid[0];
     g_probe.block = r->block[0];
+    g_probe.grid1 = r->grid[1];
+    g_probe.grid2 = r->grid[2];
+    g_probe.block1 = r->block[1];
+    g_probe.block2 = r->block[2];
     g_probe.count++;
 }
 
@@ -284,11 +308,87 @@ static int test_launch_auto_config(ace_device_t dev, void* user_data) {
     return ACE_TEST_PASS;
 }
 
+/* ACE_2D/ACE_3D 自动几何：保留 2D/3D grid 形状，block 按设备自适应，
+ * 结果逐元素正确且显式哨兵未被误当作 1D。 */
+static int test_auto_2d_3d(ace_device_t dev, void* user_data) {
+    (void)user_data;
+    ace_device_props_t p;
+    ACE_TEST_CHECK(ace_device_props(dev, &p) == ACE_OK);
+
+    /* 2D */
+    const int nx = 37, ny = 23;
+    ace_launch_config_t c2 = ACE_2D(nx, ny);
+    ACE_TEST_CHECK(c2.block[0] == 0 && c2.block[1] == 0 && c2.block[2] == 1);
+    ACE_TEST_CHECK(c2.grid[0] == (size_t)nx && c2.grid[1] == (size_t)ny && c2.grid[2] == 1);
+
+    size_t n2 = (size_t)nx * (size_t)ny;
+    ace_buffer_t b2 = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, n2 * sizeof(float), &b2) == ACE_OK);
+    float* h2 = (float*)calloc(n2, sizeof(float));
+    ACE_TEST_CHECK(h2 != NULL);
+    int a_nx = nx, a_ny = ny;
+    void* args2[] = {&a_nx, &a_ny, b2};
+    size_t sizes2[] = {sizeof(int), sizeof(int), ACE_ARG_BUFFER};
+    memset(&g_probe, 0, sizeof(g_probe));
+    ace_kernel_profile_set(lg_on_profile, ACE_PROFILE_HOST, NULL);
+    ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_lg_2d_fill(), ACE_DTYPE_FLOAT32,
+                                     &c2, args2, sizes2, 3) == ACE_OK);
+    ace_kernel_profile_set(NULL, 0, NULL);
+    ACE_TEST_CHECK(g_probe.valid && g_probe.count == 1);
+    ACE_TEST_CHECK(g_probe.block >= 1 && g_probe.block1 >= 1 && g_probe.block2 == 1);
+    ACE_TEST_CHECK(g_probe.grid * g_probe.block >= (size_t)nx);
+    ACE_TEST_CHECK(g_probe.grid1 * g_probe.block1 >= (size_t)ny);
+    ACE_TEST_CHECK(g_probe.block * g_probe.block1 <= (size_t)p.max_threads);
+    ACE_TEST_CHECK(ace_buffer_read(b2, h2, n2 * sizeof(float)) == ACE_OK);
+    for (int y = 0; y < ny; y++)
+        for (int x = 0; x < nx; x++)
+            ACE_TEST_NEAR(h2[(size_t)y * nx + x], (float)(x + 100 * y), 1e-4f);
+
+    /* 3D */
+    const int zx = 9, zy = 7, zz = 5;
+    ace_launch_config_t c3 = ACE_3D(zx, zy, zz);
+    ACE_TEST_CHECK(c3.block[0] == 0 && c3.block[1] == 0 && c3.block[2] == 0);
+    ACE_TEST_CHECK(c3.grid[0] == (size_t)zx && c3.grid[1] == (size_t)zy &&
+                   c3.grid[2] == (size_t)zz);
+    size_t n3 = (size_t)zx * (size_t)zy * (size_t)zz;
+    ace_buffer_t b3 = NULL;
+    ACE_TEST_CHECK(ace_buffer_alloc(dev, n3 * sizeof(float), &b3) == ACE_OK);
+    float* h3 = (float*)calloc(n3, sizeof(float));
+    ACE_TEST_CHECK(h3 != NULL);
+    int a_zx = zx, a_zy = zy, a_zz = zz;
+    void* args3[] = {&a_zx, &a_zy, &a_zz, b3};
+    size_t sizes3[] = {sizeof(int), sizeof(int), sizeof(int), ACE_ARG_BUFFER};
+    memset(&g_probe, 0, sizeof(g_probe));
+    ace_kernel_profile_set(lg_on_profile, ACE_PROFILE_HOST, NULL);
+    ACE_TEST_CHECK(ace_kernel_launch(dev, _ace_get_lg_3d_fill(), ACE_DTYPE_FLOAT32,
+                                     &c3, args3, sizes3, 4) == ACE_OK);
+    ace_kernel_profile_set(NULL, 0, NULL);
+    ACE_TEST_CHECK(g_probe.valid && g_probe.count == 1);
+    ACE_TEST_CHECK(g_probe.block >= 1 && g_probe.block1 >= 1 && g_probe.block2 >= 1);
+    ACE_TEST_CHECK(g_probe.grid * g_probe.block >= (size_t)zx);
+    ACE_TEST_CHECK(g_probe.grid1 * g_probe.block1 >= (size_t)zy);
+    ACE_TEST_CHECK(g_probe.grid2 * g_probe.block2 >= (size_t)zz);
+    ACE_TEST_CHECK(g_probe.block * g_probe.block1 * g_probe.block2 <= (size_t)p.max_threads);
+    ACE_TEST_CHECK(ace_buffer_read(b3, h3, n3 * sizeof(float)) == ACE_OK);
+    for (int z = 0; z < zz; z++)
+        for (int y = 0; y < zy; y++)
+            for (int x = 0; x < zx; x++)
+                ACE_TEST_NEAR(h3[((size_t)z * zy + y) * zx + x],
+                              (float)(x + 10 * y + 1000 * z), 1e-4f);
+
+    ace_buffer_free(b2);
+    ace_buffer_free(b3);
+    free(h2);
+    free(h3);
+    return ACE_TEST_PASS;
+}
+
 int main(void) {
     ace_test_case_t cases[] = {
         {"auto_launch_geometry", test_auto_geometry, NULL},
         {"launch_auto_config", test_launch_auto_config, NULL},
         {"concurrent_block_groups", test_concurrent_block_groups, NULL},
+        {"auto_2d_3d_geometry", test_auto_2d_3d, NULL},
     };
-    return ace_test_run_devices("Launch_Geometry_Test", cases, 3);
+    return ace_test_run_devices("Launch_Geometry_Test", cases, 4);
 }

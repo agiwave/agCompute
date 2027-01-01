@@ -15,9 +15,10 @@ internalizes dispatch. Every item is verified by `ctest` before commit.
   and layout helpers (OPT-M04/M05), async global→shared copy (OPT-M08), double-buffered pipeline
   (OPT-B02).
 - **Internal runtime mechanisms**: launch-geometry auto-tuning (OPT-O10 / partial OPT-B16),
-  hotspot-triggered internal launch/compile autotuner (OPT-O12, core landed 2027-01-01: opt-in block +
-  `unroll` search on private-buffer snapshots with bit-exact + ≥3% gain gates and version-guarded seed
-  tables),
+  hotspot-triggered internal launch/compile autotuner (OPT-O12, core landed 2027-01-01: default-on
+  `ACE_AUTOTUNE=0`-disableable block + `unroll` search on private-buffer snapshots with bit-exact +
+  ≥3% gain gates and version-guarded seed tables), 2D/3D auto launch geometry, and
+  `ace_kernel_launch_pick` equivalent-candidate auto-selection,
   internal device buffer pool (OPT-M09), Vulkan descriptor cache + stream batching (OPT-O11),
   lightweight adaptive CPU block barrier (OPT-B18), CPU 1D fast indexing, Vulkan stream-host
   callback (OPT-P05).

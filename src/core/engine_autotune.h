@@ -10,6 +10,9 @@
  *     ace_kernel_profile_set 回调，也不会修改调用方的输入输出缓冲；
  *   - 采纳条件为逐位一致且相对默认启发式 ≥3% 增益。
  *
+ *   - ace_kernel_launch_pick 复用同一套私有快照/逐位一致/≥3% 增益/剖析隔离口径，
+ *     对调用方声明的等价候选做自动择优，并以带版本和设备守卫的原子表持久化。
+ *
  * 校准工具（OPT-A04）与在线调优器共用测量会话与解表读写，保证二者口径一致。
  */
 #ifndef ENGINE_AUTOTUNE_H
@@ -113,6 +116,10 @@ ACE_API int ace_autotune_search_best(ace_device_t dev, ace_kernel_t kernel,
                                      int repeats, double min_gain_pct,
                                      ace_autotune_choice_t* best_out,
                                      double* best_gain_out);
+
+/* 内部诊断：ace_kernel_launch_pick 的缓存命中/未命中累计计数（非公共 API） */
+ACE_API void ace_autotune_pick_stats(unsigned long long* hits,
+                                     unsigned long long* misses);
 
 #ifdef __cplusplus
 }

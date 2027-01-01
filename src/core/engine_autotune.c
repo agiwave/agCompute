@@ -10,7 +10,7 @@
  *     候选并与默认启发式输出逐位比对；不达标（非逐位一致或增益 <3%）一律回退。
  *  3. 不污染剖析：试验直接调用后端 kernel_launch[_async]，绕开
  *     ace_profile_begin/end，公共 host_us 回调仍只看到最终一次真实启动。
- *  4. 热点触发 + opt-in：默认开启（ACE_AUTOTUNE=0 可关闭）；开启后冷核仅
+ *  4. 热点触发：默认开启（ACE_AUTOTUNE=0 可关闭）；开启后冷核仅
  *     一次缓存标志与计数，达到阈值才支付调优成本。
  *  5. 版本守卫：解表头含 ACE 版本/后端/架构/设备/校准属性守卫哈希，行含
  *     内核名+源码哈希；任一失配自动回退启发式（STATA 风格 guarded fallback）。
@@ -1083,9 +1083,21 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
 
 /* ============================================================================
  * ace_kernel_launch_pick: 等价候选自动择优（设备无关、后端统一）
+ *
+ * 关键保证：
+ *  - key 只包含设备守卫 + 候选集合 + 参数结构（标量字节数、缓冲大小），
+ *    不包含标量内容：alpha / 指针等每次变化的值不会导致重复调优；
+ *  - 试用候选在私有设备缓冲副本上进行，绝不触碰调用方缓冲；
+ *  - 试验直接调用后端 kernel_launch[_async]，绕开剖析回调；最终只通过
+ *    正常启动路径执行一次，因此 profile 回调次数始终等于真实调用次数；
+ *  - 逐位一致门禁 + ≥3% 增益门限，失败/无增益候选不会替换默认候选 0；
+ *  - 持久化表带版本与设备守卫头，原子替换写入；ACE_AUTOTUNE_PERSIST=0 时
+ *    既不读取也不写入磁盘（仍使用进程内缓存）。
  * ============================================================================ */
 
-#define AT_PICK_MAX 256
+#define AT_PICK_MAX 2048
+#define AT_PICK_MAX_CANDIDATES 64
+
 typedef struct {
     unsigned long long key;
     unsigned long long dev_guard;
@@ -1095,6 +1107,9 @@ typedef struct {
 
 static at_pick_entry_t g_pick[AT_PICK_MAX];
 static int g_pick_count = 0;
+static int g_pick_rr = 0;
+static unsigned long long g_pick_hits = 0;
+static unsigned long long g_pick_misses = 0;
 
 static unsigned long long at_pick_hash_config(unsigned long long h, const ace_launch_config_t* c) {
     for (int i = 0; i < 3; i++) fnv_u64(&h, (unsigned long long)(c ? c->grid[i] : 0));
@@ -1104,22 +1119,11 @@ static unsigned long long at_pick_hash_config(unsigned long long h, const ace_la
     return h;
 }
 
-static unsigned long long at_pick_make_key(ace_device_t dev,
+static unsigned long long at_pick_make_key(unsigned long long dev_guard,
                                            const ace_kernel_candidate_t* cands, int n,
                                            void** args, const size_t* sizes, int nargs) {
-    unsigned long long h = 1469598103934665603ull;
-    /* device/arch guard (stable across runs) */
-    ace_device_props_t p;
-    if (dev && ace_device_props(dev, &p) == ACE_OK) {
-        fnv_str(&h, p.name);
-        fnv_str(&h, p.arch);
-        fnv_u64(&h, (unsigned long long)p.type);
-        fnv_u64(&h, (unsigned long long)p.compute_units);
-        fnv_u64(&h, (unsigned long long)p.warp_size);
-        fnv_u64(&h, (unsigned long long)p.capabilities);
-    } else {
-        fnv_u64(&h, (unsigned long long)(uintptr_t)dev);
-    }
+    unsigned long long h = 14695981039346656037ull;
+    fnv_u64(&h, dev_guard);
     fnv_u64(&h, (unsigned long long)n);
     for (int i = 0; i < n; i++) {
         unsigned long long kh = ace_autotune_kernel_hash(cands[i].kernel);
@@ -1132,68 +1136,96 @@ static unsigned long long at_pick_make_key(ace_device_t dev,
     fnv_u64(&h, (unsigned long long)nargs);
     for (int i = 0; i < nargs; i++) {
         fnv_u64(&h, (unsigned long long)sizes[i]);
-        if (sizes[i] != ACE_ARG_BUFFER && args && args[i] && sizes[i] > 0 && sizes[i] <= 4096) {
-            fnv_update(&h, args[i], sizes[i]);
-        } else if (sizes[i] == ACE_ARG_BUFFER && args && args[i]) {
-            struct ace_buffer_* b = (struct ace_buffer_*)args[i];
+        if (sizes[i] == ACE_ARG_BUFFER) {
+            struct ace_buffer_* b = args ? (struct ace_buffer_*)args[i] : NULL;
             fnv_u64(&h, (unsigned long long)(b ? b->size : 0));
         }
+        /* 标量参数只记录类型大小，不记录数值：调用之间变化的 alpha / 指针
+         * 不会触发重复调优；形状变化由缓冲大小与参数签名体现。 */
     }
     return h;
 }
 
-static int at_pick_lookup(unsigned long long key) {
+static int at_pick_lookup(unsigned long long key, unsigned long long dg) {
     for (int i = 0; i < g_pick_count; i++) {
-        if (g_pick[i].valid && g_pick[i].key == key) return g_pick[i].winner;
+        if (g_pick[i].valid && g_pick[i].key == key && g_pick[i].dev_guard == dg)
+            return g_pick[i].winner;
     }
     return -1;
 }
 
-static void at_pick_store(unsigned long long key, unsigned long long dev_guard, int winner) {
+static void at_pick_store(unsigned long long key, unsigned long long dg, int winner) {
     for (int i = 0; i < g_pick_count; i++) {
-        if (g_pick[i].valid && g_pick[i].key == key) { g_pick[i].winner = winner; return; }
+        if (g_pick[i].valid && g_pick[i].key == key) {
+            g_pick[i].dev_guard = dg;
+            g_pick[i].winner = winner;
+            return;
+        }
     }
+    int idx;
     if (g_pick_count < AT_PICK_MAX) {
-        g_pick[g_pick_count].key = key;
-        g_pick[g_pick_count].dev_guard = dev_guard;
-        g_pick[g_pick_count].winner = winner;
-        g_pick[g_pick_count].valid = 1;
-        g_pick_count++;
+        idx = g_pick_count++;
+    } else {
+        idx = g_pick_rr;
+        g_pick_rr = (g_pick_rr + 1) % AT_PICK_MAX;
     }
+    g_pick[idx].key = key;
+    g_pick[idx].dev_guard = dg;
+    g_pick[idx].winner = winner;
+    g_pick[idx].valid = 1;
 }
 
-/* 持久化：简单文本表 <dir>/ace_pick_<guard>.tbl */
-static void at_pick_table_path(char* out, size_t cap, ace_device_t dev) {
+/* 持久化表：<dir>/<backend>_pick_<guard>.tbl
+ * 头部 "# ACE-PICK-TABLE v1" + "# guard=<guard>"，行 "<key> <winner>"。 */
+static void at_pick_table_path(char* out, size_t cap, ace_device_t dev,
+                               unsigned long long dg) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
     char dir[1024];
-    if (!at_default_dir(dir, sizeof(dir))) { out[0] = 0; return; }
+    if (!at_default_dir(dir, sizeof(dir))) return;
     const char* be = (dev && dev->backend && dev->backend->ops.backend_name)
                          ? dev->backend->ops.backend_name : "CPU";
-    unsigned long long h = at_device_guard_hash(dev);
-    snprintf(out, cap, "%s/%s_pick_%016llx.tbl", dir, be, (unsigned long long)h);
+    snprintf(out, cap, "%s/%s_pick_%016llx.tbl", dir, be, dg);
 }
 
-static void at_pick_load(ace_device_t dev) {
-    static unsigned long long loaded_guards[16];
+static void at_pick_load(ace_device_t dev, unsigned long long dg) {
+    static unsigned long long loaded_guards[64];
     static int loaded_n = 0;
-    unsigned long long dg = at_device_guard_hash(dev);
     for (int i = 0; i < loaded_n; i++) if (loaded_guards[i] == dg) return;
-    char path[1024]; at_pick_table_path(path, sizeof(path), dev);
-    if (!path[0]) { if (loaded_n < 16) loaded_guards[loaded_n++] = dg; return; }
+    if (loaded_n < 64) loaded_guards[loaded_n++] = dg;
+
+    char path[1280];
+    at_pick_table_path(path, sizeof(path), dev, dg);
+    if (!path[0]) return;
     FILE* f = fopen(path, "r");
-    if (!f) { if (loaded_n < 16) loaded_guards[loaded_n++] = dg; return; }
+    if (at_debug_enabled()) {
+        printf("[ACE pick] load %s %s\n", path, f ? "ok" : "missing");
+    }
+    if (!f) return;
+
+    int header_ok = 0;
+    int guard_ok = 0;
+    unsigned long long file_guard = 0;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
-        unsigned long long key = 0, fdg = 0;
-        int winner = 0;
-        if (sscanf(line, "%llx %llx %d", &key, &fdg, &winner) == 3) {
-            if (fdg != dg) continue;
-            /* dedupe */
-            int dup = 0;
-            for (int i = 0; i < g_pick_count; i++) if (g_pick[i].valid && g_pick[i].key == key) { dup = 1; break; }
-            if (dup) continue;
-            if (g_pick_count < AT_PICK_MAX) {
+        if (line[0] == '#') {
+            char magic[64] = {0};
+            if (sscanf(line, "# %63[^\n]", magic) == 1 &&
+                strncmp(magic, "ACE-PICK-TABLE v1", 17) == 0) {
+                header_ok = 1;
+            } else if (sscanf(line, "# guard=%llx", &file_guard) == 1) {
+                guard_ok = (file_guard == dg);
+            }
+            continue;
+        }
+        if (!header_ok || !guard_ok) continue;
+        unsigned long long key = 0;
+        int winner = -1;
+        if (sscanf(line, "%llx %d", &key, &winner) == 2 &&
+            winner >= 0 && winner < AT_PICK_MAX_CANDIDATES) {
+            if (at_pick_lookup(key, dg) < 0 && g_pick_count < AT_PICK_MAX) {
                 g_pick[g_pick_count].key = key;
-                g_pick[g_pick_count].dev_guard = fdg;
+                g_pick[g_pick_count].dev_guard = dg;
                 g_pick[g_pick_count].winner = winner;
                 g_pick[g_pick_count].valid = 1;
                 g_pick_count++;
@@ -1201,21 +1233,53 @@ static void at_pick_load(ace_device_t dev) {
         }
     }
     fclose(f);
-    if (loaded_n < 16) loaded_guards[loaded_n++] = dg;
 }
 
-static void at_pick_persist(ace_device_t dev, unsigned long long key,
-                            unsigned long long dev_guard, int winner) {
-    char path[1024]; at_pick_table_path(path, sizeof(path), dev);
+static void at_pick_persist(ace_device_t dev, unsigned long long dg) {
+    if (!at_persist_enabled()) return;
+    char dir[1024];
+    if (!at_default_dir(dir, sizeof(dir))) return;
+    (void)at_mkdir_p(dir);
+
+    char path[1280];
+    at_pick_table_path(path, sizeof(path), dev, dg);
     if (!path[0]) return;
-    char dir[1024]; if (!at_default_dir(dir, sizeof(dir))) return;
-    AT_MKDIR(dir);
-    FILE* f = fopen(path, "a");
+    char tmp[1400];
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%d", path, AT_PID());
+    FILE* f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "%llx %llx %d\n", (unsigned long long)key, (unsigned long long)dev_guard, winner);
-    fclose(f);
+    fprintf(f, "# ACE-PICK-TABLE v1\n");
+    fprintf(f, "# guard=%016llx\n", dg);
+    for (int i = 0; i < g_pick_count; i++) {
+        if (g_pick[i].valid && g_pick[i].dev_guard == dg) {
+            fprintf(f, "%016llx %d\n", g_pick[i].key, g_pick[i].winner);
+        }
+    }
+    int bad = ferror(f);
+    if (fclose(f) != 0) bad = 1;
+    if (bad) {
+        remove(tmp);
+        return;
+    }
+    if (AT_RENAME(tmp, path) != 0) remove(tmp);
 }
 
+void ace_autotune_pick_stats(unsigned long long* hits, unsigned long long* misses) {
+    AT_LOCK();
+    if (hits) *hits = g_pick_hits;
+    if (misses) *misses = g_pick_misses;
+    AT_UNLOCK();
+}
+
+static void at_pick_restore_inputs(ace_buffer_t* priv, unsigned char** orig,
+                                   const size_t* blen, int nargs) {
+    for (int i = 0; i < nargs; i++) {
+        if (priv[i] && orig[i] && blen[i])
+            (void)ace_buffer_write(priv[i], orig[i], blen[i]);
+    }
+}
+
+/* 解析候选自动几何并直接调用后端启动（不经过 public launch / 剖析回调）。 */
 static ace_error_t at_pick_launch_one(ace_device_t dev, ace_kernel_t kernel,
                                       ace_dtype_t dtype, ace_dtype_t dtype2,
                                       const ace_launch_config_t* cfg_in,
@@ -1224,6 +1288,16 @@ static ace_error_t at_pick_launch_one(ace_device_t dev, ace_kernel_t kernel,
     if (!dev || !dev->backend || !kernel || !cfg_in) return ACE_ERROR_INVALID;
     kernel_template_t* tmpl = engine_get_template(kernel);
     if (!tmpl) return ACE_ERROR_INVALID;
+    if (nargs < 0 || nargs > AT_MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
+    if (nargs > 0 && (!args || !sizes)) return ACE_ERROR_INVALID;
+
+    ace_launch_config_t cfg;
+    const ace_compile_config_t* tuned_cfg = NULL;
+    ace_error_t resolve_err = engine_kernel_resolve_config(
+        dev, kernel, dtype, dtype2, cfg_in, args, sizes, nargs, 0,
+        &cfg, &tuned_cfg);
+    if (resolve_err != ACE_OK) return resolve_err;
+
     ace_kernel_def_t def;
     memset(&def, 0, sizeof(def));
     def.id = (int)(intptr_t)kernel;
@@ -1233,27 +1307,11 @@ static ace_error_t at_pick_launch_one(ace_device_t dev, ace_kernel_t kernel,
     def.dtype2 = (int)dtype2;
     def.cpu_launch = tmpl->cpu_launch;
     def.config = tmpl->has_config ? &tmpl->config : NULL;
+    if (tuned_cfg) def.config = tuned_cfg;
 
-    ace_launch_config_t cfg = *cfg_in;
-    if (cfg.block[0] == 0) {
-        size_t auto_n = cfg.grid[0] ? cfg.grid[0] : 1;
-        if (cfg.grid[1] > 1) auto_n *= cfg.grid[1];
-        if (cfg.grid[2] > 1) auto_n *= cfg.grid[2];
-        ace_launch_config_t auto_cfg = ace_device_auto_launch_1d(dev, kernel, auto_n);
-        const ace_compile_config_t* tuned_cfg = NULL;
-        auto_cfg = ace_autotune_resolve(dev, kernel, dtype, dtype2, auto_n, &auto_cfg,
-                                         args, sizes, nargs, &tuned_cfg);
-        if (tuned_cfg) def.config = tuned_cfg;
-        auto_cfg.shared_mem = cfg.shared_mem;
-        auto_cfg.dtype2 = cfg.dtype2;
-        cfg = auto_cfg;
-    }
-
-    /* 构造后端参数（缓冲用 ptr，标量直传） */
     void* processed[AT_MAX_INVOKE_ARGS];
     size_t arg_sizes[AT_MAX_INVOKE_ARGS];
     size_t offs[AT_MAX_INVOKE_ARGS];
-    if (nargs > AT_MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
     int has_offs = 0;
     for (int i = 0; i < nargs; i++) {
         if (sizes[i] == ACE_ARG_BUFFER) {
@@ -1270,23 +1328,21 @@ static ace_error_t at_pick_launch_one(ace_device_t dev, ace_kernel_t kernel,
     }
 
     const ace_backend_ops_t* ops = &dev->backend->ops;
-    ace_error_t err;
     if (stream && ops->kernel_launch_async) {
-        err = ops->kernel_launch_async(dev->handle, &def, &cfg,
-                                       processed, arg_sizes, nargs,
-                                       stream->handle);
-    } else if (has_offs && ops->kernel_launch_ex) {
-        err = ops->kernel_launch_ex(dev->handle, &def, &cfg,
-                                    processed, arg_sizes, nargs, offs);
-    } else if (has_offs) {
-        err = ACE_ERROR_NOT_SUPPORTED;
-    } else if (ops->kernel_launch) {
-        err = ops->kernel_launch(dev->handle, &def, &cfg,
-                                 processed, arg_sizes, nargs);
-    } else {
-        err = ACE_ERROR_NOT_SUPPORTED;
+        return ops->kernel_launch_async(dev->handle, &def, &cfg,
+                                        processed, arg_sizes, nargs,
+                                        stream->handle);
     }
-    return err;
+    if (has_offs && ops->kernel_launch_ex) {
+        return ops->kernel_launch_ex(dev->handle, &def, &cfg,
+                                     processed, arg_sizes, nargs, offs);
+    }
+    if (has_offs) return ACE_ERROR_NOT_SUPPORTED;
+    if (ops->kernel_launch) {
+        return ops->kernel_launch(dev->handle, &def, &cfg,
+                                  processed, arg_sizes, nargs);
+    }
+    return ACE_ERROR_NOT_SUPPORTED;
 }
 
 static ace_error_t at_pick_sync(ace_device_t dev, ace_stream_t stream) {
@@ -1297,40 +1353,128 @@ static ace_error_t at_pick_sync(ace_device_t dev, ace_stream_t stream) {
     return ace_device_sync(dev);
 }
 
+#define AT_PICK_TIMING_REPEATS 4
+#define AT_PICK_TIMING_BATCHES 3
+
+static ace_error_t at_pick_measure(ace_device_t dev, const ace_kernel_candidate_t* c,
+                                   ace_dtype_t dtype2,
+                                   void** pargs, const size_t* psizes, int nargs,
+                                   ace_buffer_t* priv, unsigned char** orig,
+                                   const size_t* blen,
+                                   ace_stream_t stream, ace_event_t ev0, ace_event_t ev1,
+                                   double* us_out) {
+    *us_out = 0.0;
+    at_pick_restore_inputs(priv, orig, blen, nargs);
+    ace_error_t err = at_pick_launch_one(dev, c->kernel, c->dtype, dtype2,
+                                         &c->config, pargs, psizes, nargs, stream);
+    if (err == ACE_OK) err = at_pick_sync(dev, stream);
+    if (err != ACE_OK) return err;
+
+    /* 每批连续启动多次再同步，摊薄宿主侧提交/同步开销；多批取最小值抑制
+     * 调度与频率抖动。事件仅界定批次，不经过公共剖析路径。 */
+    double us_min = 0.0;
+    for (int batch = 0; batch < AT_PICK_TIMING_BATCHES; batch++) {
+        at_pick_restore_inputs(priv, orig, blen, nargs);
+        (void)at_pick_sync(dev, stream);
+        double t0 = ace_host_now_us();
+        int use_events = (ev0 && ev1);
+        if (use_events && ace_event_record(stream, ev0) != ACE_OK)
+            use_events = 0;
+        err = ACE_OK;
+        for (int r = 0; r < AT_PICK_TIMING_REPEATS; r++) {
+            err = at_pick_launch_one(dev, c->kernel, c->dtype, dtype2,
+                                     &c->config, pargs, psizes, nargs, stream);
+            if (err != ACE_OK) break;
+        }
+        if (err == ACE_OK) {
+            if (use_events) {
+                if (ace_event_record(stream, ev1) == ACE_OK)
+                    err = ace_event_sync(ev1);
+                else
+                    err = at_pick_sync(dev, stream);
+            } else {
+                err = at_pick_sync(dev, stream);
+            }
+        }
+        double dt = ace_host_now_us() - t0;
+        if (err != ACE_OK) {
+            (void)at_pick_sync(dev, stream);
+            return err;
+        }
+        dt /= (double)AT_PICK_TIMING_REPEATS;
+        if (batch == 0 || dt < us_min) us_min = dt;
+    }
+    *us_out = us_min;
+    return ACE_OK;
+}
+
+static void at_pick_cleanup(ace_buffer_t* priv, unsigned char** orig,
+                            unsigned char** base_out, int nargs,
+                            unsigned char* scratch,
+                            ace_event_t ev0, ace_event_t ev1,
+                            ace_stream_t stream) {
+    for (int i = 0; i < nargs; i++) {
+        if (priv[i]) ace_buffer_free(priv[i]);
+        free(orig[i]);
+        free(base_out[i]);
+    }
+    free(scratch);
+    if (ev0) ace_event_destroy(ev0);
+    if (ev1) ace_event_destroy(ev1);
+    if (stream) ace_stream_destroy(stream);
+}
+
 ace_error_t ace_kernel_launch_pick(ace_device_t dev,
                                    const ace_kernel_candidate_t* candidates,
                                    int num_candidates,
                                    void** args, const size_t* sizes, int nargs) {
-    if (!dev || !candidates || num_candidates <= 0) return ACE_ERROR_INVALID;
-    if (nargs < 0 || nargs > AT_MAX_INVOKE_ARGS) return ACE_ERROR_INVALID;
-    if (num_candidates == 1 || !args || !sizes) {
-        const ace_kernel_candidate_t* c = &candidates[0];
-        return ace_kernel_launch(dev, c->kernel, c->dtype,
-                                 (ace_launch_config_t*)&c->config, args, sizes, nargs);
+    if (!dev || !candidates || num_candidates <= 0 ||
+        num_candidates > AT_PICK_MAX_CANDIDATES)
+        return ACE_ERROR_INVALID;
+    if (nargs < 0 || nargs > AT_MAX_INVOKE_ARGS)
+        return ACE_ERROR_INVALID;
+    if (nargs > 0 && (!args || !sizes))
+        return ACE_ERROR_INVALID;
+
+    const ace_kernel_candidate_t* first = &candidates[0];
+    if (num_candidates == 1 || !at_enabled()) {
+        return ace_kernel_launch(dev, first->kernel, first->dtype,
+                                 (ace_launch_config_t*)&first->config,
+                                 args, sizes, nargs);
+    }
+    for (int i = 0; i < num_candidates; i++) {
+        if (!candidates[i].kernel) return ACE_ERROR_INVALID;
     }
 
-    unsigned long long key = at_pick_make_key(dev, candidates, num_candidates, args, sizes, nargs);
-    unsigned long long dguard = 0;
-    /* 稳定设备守卫 */
-    {
-        ace_device_props_t p;
-        unsigned long long h = 1469598103934665603ull;
-        if (dev && ace_device_props(dev, &p) == ACE_OK) { fnv_str(&h, p.name); fnv_str(&h, p.arch); fnv_u64(&h, p.capabilities); }
-        dguard = h;
+    unsigned long long dg = at_device_guard_hash(dev);
+    unsigned long long key = at_pick_make_key(dg, candidates, num_candidates,
+                                              args, sizes, nargs);
+    int persist = at_persist_enabled();
+    if (at_debug_enabled()) {
+        printf("[ACE pick] key=%016llx guard=%016llx persist=%d\n",
+               key, dg, persist);
     }
 
     AT_LOCK();
-    at_pick_load(dev);
-    int cached = at_pick_lookup(key);
-    AT_UNLOCK();
+    if (persist) at_pick_load(dev, dg);
+    int cached = at_pick_lookup(key, dg);
     if (cached >= 0 && cached < num_candidates) {
+        g_pick_hits++;
+    } else {
+        cached = -1;
+        g_pick_misses++;
+    }
+    AT_UNLOCK();
+
+    if (cached >= 0) {
         const ace_kernel_candidate_t* c = &candidates[cached];
         return ace_kernel_launch(dev, c->kernel, c->dtype,
-                                 (ace_launch_config_t*)&c->config, args, sizes, nargs);
+                                 (ace_launch_config_t*)&c->config,
+                                 args, sizes, nargs);
     }
 
     /* 建立私有缓冲快照（不触碰调用方缓冲） */
-    struct ace_buffer_* priv[AT_MAX_INVOKE_ARGS];
+    ace_buffer_t priv[AT_MAX_INVOKE_ARGS];
     unsigned char* orig[AT_MAX_INVOKE_ARGS];
     unsigned char* base_out[AT_MAX_INVOKE_ARGS];
     size_t blen[AT_MAX_INVOKE_ARGS];
@@ -1359,7 +1503,10 @@ ace_error_t ace_kernel_launch_pick(ace_device_t dev,
         if (!b) continue;
         blen[i] = b->size;
         if (blen[i] == 0) continue;
-        if (total + blen[i] > ACE_AUTOTUNE_MAX_SNAPSHOT) { setup_err = ACE_ERROR_MEM; break; }
+        if (blen[i] > ACE_AUTOTUNE_MAX_SNAPSHOT - total) {
+            setup_err = ACE_ERROR_MEM;
+            break;
+        }
         total += blen[i];
         orig[i] = (unsigned char*)malloc(blen[i]);
         base_out[i] = (unsigned char*)malloc(blen[i]);
@@ -1372,7 +1519,6 @@ ace_error_t ace_kernel_launch_pick(ace_device_t dev,
         if (setup_err != ACE_OK) break;
     }
 
-    /* 用私有缓冲替换参数 */
     void* pargs[AT_MAX_INVOKE_ARGS];
     size_t psizes[AT_MAX_INVOKE_ARGS];
     for (int i = 0; i < nargs; i++) {
@@ -1382,99 +1528,124 @@ ace_error_t ace_kernel_launch_pick(ace_device_t dev,
     }
 
     int winner = 0;
+    int selection_ok = 0;
     double best_us = 0.0;
-    int best_set = 0;
+    unsigned char* scratch = NULL;
+    size_t scratch_cap = 0;
 
     if (setup_err == ACE_OK) {
-        for (int ci = 0; ci < num_candidates; ci++) {
-            const ace_kernel_candidate_t* c = &candidates[ci];
-            ace_dtype_t dt2 = ace_resolve_dtype2(c->dtype, &c->config);
-            ace_error_t err = ACE_OK;
+        const ace_kernel_candidate_t* c0 = &candidates[0];
+        ace_dtype_t dt2_0 = ace_resolve_dtype2(c0->dtype, &c0->config);
+        double base_us = 0.0;
 
-            /* warmup (含 JIT) */
-            for (int i = 0; i < nargs; i++) if (priv[i] && orig[i] && blen[i]) ace_buffer_write(priv[i], orig[i], blen[i]);
-            err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2, &c->config, pargs, psizes, nargs, stream);
-            if (err == ACE_OK) err = at_pick_sync(dev, stream);
-            if (err != ACE_OK) continue;
-
-            /* 计时：min-of-batches */
-            double us_min = 0.0;
-            for (int batch = 0; batch < 3; batch++) {
-                for (int i = 0; i < nargs; i++) if (priv[i] && orig[i] && blen[i]) ace_buffer_write(priv[i], orig[i], blen[i]);
-                (void)at_pick_sync(dev, stream);
-                double t0 = ace_host_now_us();
-                if (ev0 && ev1) (void)ace_event_record(stream, ev0);
-                err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2, &c->config, pargs, psizes, nargs, stream);
-                if (ev0 && ev1) {
-                    if (err == ACE_OK) err = ace_event_record(stream, ev1);
-                    if (err == ACE_OK) err = ace_event_sync(ev1);
-                } else if (err == ACE_OK) {
-                    err = at_pick_sync(dev, stream);
-                }
-                double us = ace_host_now_us() - t0;
-                if (err != ACE_OK) break;
-                if (batch == 0 || us < us_min) us_min = us;
-            }
-            if (err != ACE_OK) continue;
-
-            /* 结果采样并做逐位一致校验（与候选0比较） */
-            for (int i = 0; i < nargs; i++) if (priv[i] && orig[i] && blen[i]) ace_buffer_write(priv[i], orig[i], blen[i]);
-            err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2, &c->config, pargs, psizes, nargs, stream);
-            if (err == ACE_OK) err = at_pick_sync(dev, stream);
-            if (err != ACE_OK) continue;
-
-            int bit_exact = 1;
-            if (ci == 0) {
-                for (int i = 0; i < nargs; i++) {
-                    if (priv[i] && base_out[i] && blen[i]) ace_buffer_read(priv[i], base_out[i], blen[i]);
-                }
-            } else {
-                for (int i = 0; i < nargs; i++) {
-                    if (!priv[i] || !base_out[i] || !blen[i]) continue;
-                    unsigned char* tmp = (unsigned char*)malloc(blen[i]);
-                    if (!tmp) { bit_exact = 0; break; }
-                    ace_buffer_read(priv[i], tmp, blen[i]);
-                    if (memcmp(tmp, base_out[i], blen[i]) != 0) bit_exact = 0;
-                    free(tmp);
+        /* 候选 0：先执行一次取得基线输出，再计时 */
+        at_pick_restore_inputs(priv, orig, blen, nargs);
+        setup_err = at_pick_launch_one(dev, c0->kernel, c0->dtype, dt2_0,
+                                       &c0->config, pargs, psizes, nargs, stream);
+        if (setup_err == ACE_OK) setup_err = at_pick_sync(dev, stream);
+        if (setup_err == ACE_OK) {
+            for (int i = 0; i < nargs; i++) {
+                if (priv[i] && base_out[i] && blen[i]) {
+                    setup_err = ace_buffer_read(priv[i], base_out[i], blen[i]);
+                    if (setup_err != ACE_OK) break;
                 }
             }
-            if (!bit_exact) {
-                if (at_debug_enabled()) printf("[ACE pick] candidate %d rejected: not bit-exact\n", ci);
-                continue;
-            }
-
-            if (!best_set || us_min < best_us) {
-                best_us = us_min;
-                winner = ci;
-                best_set = 1;
-            }
-            if (at_debug_enabled()) printf("[ACE pick] candidate %d %.2fus%s\n", ci, us_min, (ci==winner?" (best)":""));
+        }
+        if (setup_err == ACE_OK)
+            setup_err = at_pick_measure(dev, c0, dt2_0, pargs, psizes, nargs,
+                                        priv, orig, blen, stream, ev0, ev1,
+                                        &base_us);
+        if (setup_err == ACE_OK) {
+            winner = 0;
+            best_us = base_us;
+            selection_ok = 1;
+            if (at_debug_enabled())
+                printf("[ACE pick] candidate 0 %.2fus (baseline)\n", base_us);
         }
     }
 
-    /* 清理 */
-    for (int i = 0; i < nargs; i++) {
-        if (priv[i]) ace_buffer_free(priv[i]);
-        free(orig[i]);
-        free(base_out[i]);
-    }
-    if (ev0) ace_event_destroy(ev0);
-    if (ev1) ace_event_destroy(ev1);
-    if (stream) ace_stream_destroy(stream);
+    if (setup_err == ACE_OK) {
+        double threshold = 1.0 - (double)ACE_AUTOTUNE_MIN_GAIN_PCT / 100.0;
+        for (int ci = 1; ci < num_candidates; ci++) {
+            const ace_kernel_candidate_t* c = &candidates[ci];
+            ace_dtype_t dt2 = ace_resolve_dtype2(c->dtype, &c->config);
 
-    if (setup_err != ACE_OK && !best_set) {
-        /* 测量失败时回退首个候选（不缓存失败） */
-        const ace_kernel_candidate_t* c = &candidates[0];
-        return ace_kernel_launch(dev, c->kernel, c->dtype,
-                                 (ace_launch_config_t*)&c->config, args, sizes, nargs);
+            /* 先做逐位一致校验，避免为语义不等价候选浪费时间 */
+            at_pick_restore_inputs(priv, orig, blen, nargs);
+            ace_error_t err = at_pick_launch_one(dev, c->kernel, c->dtype, dt2,
+                                                 &c->config, pargs, psizes, nargs, stream);
+            if (err == ACE_OK) err = at_pick_sync(dev, stream);
+            if (err != ACE_OK) {
+                if (at_debug_enabled())
+                    printf("[ACE pick] candidate %d rejected: launch error %d\n", ci, (int)err);
+                continue;
+            }
+
+            int bit_exact = 1;
+            for (int i = 0; i < nargs; i++) {
+                if (!priv[i] || !base_out[i] || !blen[i]) continue;
+                if (blen[i] > scratch_cap) {
+                    unsigned char* ns = (unsigned char*)realloc(scratch, blen[i]);
+                    if (!ns) { bit_exact = 0; break; }
+                    scratch = ns;
+                    scratch_cap = blen[i];
+                }
+                if (ace_buffer_read(priv[i], scratch, blen[i]) != ACE_OK ||
+                    memcmp(scratch, base_out[i], blen[i]) != 0) {
+                    bit_exact = 0;
+                    break;
+                }
+            }
+            if (!bit_exact) {
+                if (at_debug_enabled()) {
+                    printf("[ACE pick] candidate %d rejected: not bit-exact\n", ci);
+                }
+                continue;
+            }
+
+            double us = 0.0;
+            err = at_pick_measure(dev, c, dt2, pargs, psizes, nargs,
+                                  priv, orig, blen, stream, ev0, ev1, &us);
+            if (err != ACE_OK) {
+                if (at_debug_enabled())
+                    printf("[ACE pick] candidate %d rejected: measure error %d\n", ci, (int)err);
+                continue;
+            }
+            int improved = (best_us > 0.0 && us < best_us * threshold);
+            if (improved) {
+                winner = ci;
+                best_us = us;
+            }
+            if (at_debug_enabled()) {
+                printf("[ACE pick] candidate %d %.2fus%s\n", ci, us,
+                       improved ? " (new best)" : "");
+            }
+        }
+    }
+
+    at_pick_cleanup(priv, orig, base_out, nargs, scratch, ev0, ev1, stream);
+
+    if (!selection_ok) {
+        /* 测量失败/内存不足：回退首个候选，且不写入失败缓存。 */
+        return ace_kernel_launch(dev, first->kernel, first->dtype,
+                                 (ace_launch_config_t*)&first->config,
+                                 args, sizes, nargs);
     }
 
     AT_LOCK();
-    at_pick_store(key, dguard, winner);
-    at_pick_persist(dev, key, dguard, winner);
+    at_pick_store(key, dg, winner);
+    if (persist) at_pick_persist(dev, dg);
     AT_UNLOCK();
+
+    if (at_debug_enabled() && winner != 0) {
+        const ace_kernel_candidate_t* w = &candidates[winner];
+        kernel_template_t* wt = engine_get_template(w->kernel);
+        printf("[ACE pick] chose candidate %d (%s, %.2fus)\n", winner,
+               wt && wt->name ? wt->name : "?", best_us);
+    }
 
     const ace_kernel_candidate_t* wc = &candidates[winner];
     return ace_kernel_launch(dev, wc->kernel, wc->dtype,
-                             (ace_launch_config_t*)&wc->config, args, sizes, nargs);
+                             (ace_launch_config_t*)&wc->config,
+                             args, sizes, nargs);
 }

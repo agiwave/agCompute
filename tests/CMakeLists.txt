@@ -51,6 +51,7 @@ set_source_files_properties(
     test_cpu_isa_tiers.c
     test_device_calibration.c
     test_compile_cache.c
+    test_kernel_pick.c
     PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "${ACE_CXX_SOURCE_OPTIONS}"
 )
 
@@ -278,6 +279,34 @@ add_test(NAME Calibration_Tool_Test
     COMMAND $<TARGET_FILE:ace_tune_configs> --device cpu:0 --kernel at_block_sum
             --shapes 4096,16384 --repeats 4
             --out ${CMAKE_BINARY_DIR}/test_calibration_cpu.tbl)
+
+# ace_kernel_launch_pick: 等价候选自动择优（语义/缓存/剖析隔离/持久化）
+add_executable(test_kernel_pick test_kernel_pick.c)
+if(WIN32)
+    target_link_libraries(test_kernel_pick PRIVATE ace_test ace_core)
+else()
+    target_link_libraries(test_kernel_pick PRIVATE ace_test ace_core m)
+endif()
+target_include_directories(test_kernel_pick PRIVATE
+    ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/core)
+add_test(NAME Pick_Online_Test COMMAND test_kernel_pick online)
+set_tests_properties(Pick_Online_Test PROPERTIES
+    ENVIRONMENT "ACE_AUTOTUNE=1;ACE_AUTOTUNE_HOT=4;ACE_AUTOTUNE_PERSIST=0"
+    LABELS "Core;Autotune")
+add_test(NAME Pick_Disabled_Test COMMAND test_kernel_pick disabled)
+set_tests_properties(Pick_Disabled_Test PROPERTIES
+    ENVIRONMENT "ACE_AUTOTUNE=0;ACE_AUTOTUNE_PERSIST=0"
+    LABELS "Core;Autotune")
+add_test(NAME Pick_Persist_Write_Test COMMAND test_kernel_pick persist_write)
+set_tests_properties(Pick_Persist_Write_Test PROPERTIES
+    ENVIRONMENT "ACE_AUTOTUNE=1;ACE_AUTOTUNE_PERSIST=1;ACE_AUTOTUNE_DIR=${CMAKE_BINARY_DIR}/test_pick_persist"
+    FIXTURES_SETUP PickPersist
+    LABELS "Core;Autotune")
+add_test(NAME Pick_Persist_Read_Test COMMAND test_kernel_pick persist_read)
+set_tests_properties(Pick_Persist_Read_Test PROPERTIES
+    ENVIRONMENT "ACE_AUTOTUNE=1;ACE_AUTOTUNE_PERSIST=1;ACE_AUTOTUNE_DIR=${CMAKE_BINARY_DIR}/test_pick_persist"
+    FIXTURES_REQUIRED PickPersist
+    LABELS "Core;Autotune")
 
 add_executable(bench_autotune bench_autotune.c)
 if(WIN32)

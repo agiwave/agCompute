@@ -78,6 +78,85 @@ kernel_template_t* engine_get_template(ace_kernel_t kernel) {
     return &g_templates[idx];
 }
 
+/* 解析自动几何哨兵（block[0]==0）并可选触发 O12 调优。
+ * 1D: block={0,1,1}；2D: block={0,0,1}；3D: block={0,0,0}。
+ * allow_autotune=0 时只做确定性的设备无关几何解析（供候选择优实测使用，
+ * 避免候选测量期间嵌套调优或污染选择结果）。 */
+ace_error_t engine_kernel_resolve_config(ace_device_t dev, ace_kernel_t kernel,
+                                         ace_dtype_t dtype, ace_dtype_t dtype2,
+                                         const ace_launch_config_t* requested,
+                                         void** args, const size_t* sizes, int nargs,
+                                         int allow_autotune,
+                                         ace_launch_config_t* out_cfg,
+                                         const ace_compile_config_t** out_compile_cfg) {
+    if (!out_cfg) return ACE_ERROR_INVALID;
+    if (out_compile_cfg) *out_compile_cfg = NULL;
+    if (!requested) {
+        *out_cfg = ace_launch_1d(1, 1);
+        return ACE_OK;
+    }
+    *out_cfg = *requested;
+    if (requested->block[0] != 0) return ACE_OK;
+
+    size_t gx = requested->grid[0] ? requested->grid[0] : 1;
+    size_t gy = requested->grid[1] ? requested->grid[1] : 1;
+    size_t gz = requested->grid[2] ? requested->grid[2] : 1;
+    size_t auto_n = gx;
+    if (gy > ((size_t)-1) / auto_n) auto_n = (size_t)-1;
+    else auto_n *= gy;
+    if (auto_n != (size_t)-1 && gz != 0 && auto_n > ((size_t)-1) / gz) auto_n = (size_t)-1;
+    else if (auto_n != (size_t)-1) auto_n *= gz;
+
+    ace_launch_config_t auto_base = ace_device_auto_launch_1d(dev, kernel, auto_n);
+    size_t total_block = auto_base.block[0] ? auto_base.block[0] : 256;
+
+    if (requested->block[1] == 0 && requested->block[2] == 0) {
+        /* 3D auto：在 gcd 限制内把总 block 线程分配到 (x,y,z)。 */
+        size_t bz = 1;
+        while (bz * 2 <= gz && bz * 2 <= 8 && (total_block / (bz * 2)) >= 16) bz *= 2;
+        size_t rem = total_block / bz;
+        if (rem < 1) rem = 1;
+        size_t by = 1;
+        while (by * 2 <= gy && by * 2 <= rem) by *= 2;
+        size_t bx = rem / by;
+        if (bx < 1) bx = 1;
+        if (bx > gx) bx = gx ? gx : 1;
+        *out_cfg = (ace_launch_config_t){
+            .grid = {(gx + bx - 1) / bx, (gy + by - 1) / by, (gz + bz - 1) / bz},
+            .block = {bx, by, bz},
+            .shared_mem = requested->shared_mem,
+            .dtype2 = requested->dtype2
+        };
+        return ACE_OK;
+    }
+    if (requested->block[1] == 0) {
+        /* 2D auto：避免把全部线程压到 x 或 y 单一维度。 */
+        size_t by = 1;
+        while (by * 2 <= gy && by * 2 <= 16 && (total_block / (by * 2)) >= 16) by *= 2;
+        size_t bx = total_block / by;
+        if (bx < 1) bx = 1;
+        if (bx > gx) bx = gx ? gx : 1;
+        *out_cfg = (ace_launch_config_t){
+            .grid = {(gx + bx - 1) / bx, (gy + by - 1) / by, gz},
+            .block = {bx, by, 1},
+            .shared_mem = requested->shared_mem,
+            .dtype2 = requested->dtype2
+        };
+        return ACE_OK;
+    }
+
+    /* 1D auto (linear)：按设备与内核形态启发式推导，可选进入 O12 在线调优。 */
+    ace_launch_config_t cfg = auto_base;
+    if (allow_autotune) {
+        cfg = ace_autotune_resolve(dev, kernel, dtype, dtype2, auto_n, &cfg,
+                                   args, sizes, nargs, out_compile_cfg);
+    }
+    cfg.shared_mem = requested->shared_mem;
+    cfg.dtype2 = requested->dtype2;
+    *out_cfg = cfg;
+    return ACE_OK;
+}
+
 ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
                                ace_dtype_t dtype, size_t n,
                                void** args, const size_t* sizes, int nargs) {
@@ -220,57 +299,17 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
 
     ace_launch_config_t default_cfg = ace_launch_1d(1, 1);
     ace_launch_config_t* launch_cfg = config ? config : &default_cfg;
-    /* block[0]==0 自动几何哨兵（ACE_1D(n) 产生）：grid[0] 携带元素总数 n，
-     * 按实际设备与内核形态解析为具体 block/grid；显式配置始终优先。 */
+    /* block[0]==0 自动几何哨兵（ACE_1D/2D/3D）：按实际设备与内核形态解析为
+     * 具体 block/grid；显式配置始终优先。 */
     ace_launch_config_t auto_cfg;
+    const ace_compile_config_t* tuned_cfg = NULL;
+    ace_error_t resolve_err = engine_kernel_resolve_config(
+        actual_dev, kernel, dtype, ace_resolve_dtype2(dtype, launch_cfg),
+        launch_cfg, args, sizes, nargs, 1, &auto_cfg, &tuned_cfg);
+    if (resolve_err != ACE_OK) return resolve_err;
     if (launch_cfg->block[0] == 0) {
-        /* auto geometry sentinel:
-         * - block={0,1,1}: 1D auto, grid carries total/extents (linear GID)
-         * - block={0,0,1}: 2D auto, grid carries (nx,ny,1)
-         * - block={0,0,0}: 3D auto, grid carries (nx,ny,nz) */
-        size_t gx = launch_cfg->grid[0] ? launch_cfg->grid[0] : 1;
-        size_t gy = launch_cfg->grid[1] ? launch_cfg->grid[1] : 1;
-        size_t gz = launch_cfg->grid[2] ? launch_cfg->grid[2] : 1;
-        size_t auto_n = gx * gy * gz;
-        ace_launch_config_t auto_base = ace_device_auto_launch_1d(actual_dev, kernel, auto_n);
-        size_t total_block = auto_base.block[0] ? auto_base.block[0] : 256;
-        const ace_compile_config_t* tuned_cfg = NULL;
-        if (launch_cfg->block[1] == 0 && launch_cfg->block[2] == 0) {
-            /* 3D auto */
-            size_t bz = 1;
-            while (bz * 2 <= gz && bz * 2 <= 8 && (bz * 2) * 64 <= total_block) bz *= 2;
-            size_t rem = total_block / bz;
-            size_t by = 1;
-            while (by * 2 <= gy && by * 2 <= rem) by *= 2;
-            size_t bx = rem / by; if (bx < 1) bx = 1;
-            if (bx > gx) bx = gx ? gx : 1;
-            auto_cfg = (ace_launch_config_t){ .grid = {(gx+bx-1)/bx,(gy+by-1)/by,(gz+bz-1)/bz}, .block = {bx,by,bz}, .shared_mem = launch_cfg->shared_mem, .dtype2 = launch_cfg->dtype2 };
-        } else if (launch_cfg->block[1] == 0) {
-            /* 2D auto */
-            size_t by = 1;
-            while (by * 2 <= gy && by * 2 <= 16 && (total_block / (by * 2)) >= 16) by *= 2;
-            size_t bx = total_block / by; if (bx < 1) bx = 1;
-            if (bx > gx) bx = gx ? gx : 1;
-            auto_cfg = (ace_launch_config_t){ .grid = {(gx+bx-1)/bx,(gy+by-1)/by,gz}, .block = {bx,by,1}, .shared_mem = launch_cfg->shared_mem, .dtype2 = launch_cfg->dtype2 };
-        } else {
-            /* 1D auto (linear) */
-            auto_cfg = auto_base;
-            auto_cfg = ace_autotune_resolve(actual_dev, kernel, dtype,
-                                            ace_resolve_dtype2(dtype, launch_cfg),
-                                            auto_n, &auto_cfg,
-                                            args, sizes, nargs, &tuned_cfg);
-            if (tuned_cfg) kernel_def.config = tuned_cfg;
-            auto_cfg.shared_mem = launch_cfg->shared_mem;
-            auto_cfg.dtype2 = launch_cfg->dtype2;
-            launch_cfg = &auto_cfg;
-            goto _auto_done;
-        }
-        /* for 2D/3D auto: still allow autotune to tune 1D-equivalent block count by trying resolved 1D? skip for now, keep resolved shape */
-        (void)tuned_cfg;
-        (void)auto_n;
-        (void)dtype;
+        if (tuned_cfg) kernel_def.config = tuned_cfg;
         launch_cfg = &auto_cfg;
-    _auto_done:;
     }
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, launch_cfg, NULL, &pc);
