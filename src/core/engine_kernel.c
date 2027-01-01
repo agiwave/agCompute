@@ -3,6 +3,7 @@
  * @brief Kernel management API
  */
 #include "engine_internal.h"
+#include "engine_autotune.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -130,6 +131,12 @@ ace_error_t ace_kernel_invoke(ace_device_t dev, ace_kernel_t kernel,
     kernel_def.config = tmpl->has_config ? &tmpl->config : NULL;
 
     ace_launch_config_t cfg = ace_device_auto_launch_1d(actual_dev, kernel, n);
+    /* OPT-O12：自动几何路径上的内部启动配置调优（显式配置/编译配置始终优先，
+     * 默认关闭；开启后热点触发，调优试验不经过剖析回调）。 */
+    const ace_compile_config_t* tuned_cfg = NULL;
+    cfg = ace_autotune_resolve(actual_dev, kernel, dtype, dtype, n, &cfg,
+                               args, sizes, nargs, &tuned_cfg);
+    if (tuned_cfg) kernel_def.config = tuned_cfg;
     ace_profile_ctx_t pc;
     ace_profile_begin(actual_dev, kernel, NULL, dtype, &cfg, NULL, &pc);
     /* 有视图参数（offset>0）时必须走 kernel_launch_ex：后端把偏移加到
@@ -217,8 +224,15 @@ ace_error_t ace_kernel_launch(ace_device_t dev, ace_kernel_t kernel,
      * 按实际设备与内核形态解析为具体 block/grid；显式配置始终优先。 */
     ace_launch_config_t auto_cfg;
     if (launch_cfg->block[0] == 0) {
-        auto_cfg = ace_device_auto_launch_1d(actual_dev, kernel,
-                                             launch_cfg->grid[0] ? launch_cfg->grid[0] : 1);
+        size_t auto_n = launch_cfg->grid[0] ? launch_cfg->grid[0] : 1;
+        auto_cfg = ace_device_auto_launch_1d(actual_dev, kernel, auto_n);
+        /* OPT-O12：同上，仅自动几何入口参与内部调优 */
+        const ace_compile_config_t* tuned_cfg = NULL;
+        auto_cfg = ace_autotune_resolve(actual_dev, kernel, dtype,
+                                        ace_resolve_dtype2(dtype, launch_cfg),
+                                        auto_n, &auto_cfg,
+                                        args, sizes, nargs, &tuned_cfg);
+        if (tuned_cfg) kernel_def.config = tuned_cfg;
         auto_cfg.shared_mem = launch_cfg->shared_mem;
         auto_cfg.dtype2 = launch_cfg->dtype2;
         launch_cfg = &auto_cfg;

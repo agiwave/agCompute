@@ -15,6 +15,7 @@ add_library(ace_core SHARED
     engine_device_lib.c
     engine_shared.c
     engine_cache.c
+    engine_autotune.c
 )
 
 target_include_directories(ace_core

@@ -21,12 +21,6 @@
  * Opaque core wrappers
  * ============================================================================ */
 
-struct ace_stream_ {
-    ace_device_t dev;
-    void* handle;   /* backend-native stream */
-    int owned;      /* 0 = wrapped native stream, do not destroy */
-};
-
 struct ace_event_ {
     ace_device_t dev;
     void* handle;

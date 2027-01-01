@@ -46,6 +46,11 @@ typedef struct backend_entry_s backend_entry_t;
 struct ace_device_ {
     backend_entry_t* backend;
     void* handle;
+    /* 静态硬件属性缓存（ace_device_props 每次重复调用后端十几次驱动属性查询，
+     * 单次可达数百微秒；total_memory/max_threads 等均为不变量，动态可用显存走
+     * ace_device_memory_info 不经过此处） */
+    int props_cached;
+    ace_device_props_t props_cache;
 };
 
 struct ace_buffer_ {
@@ -66,6 +71,13 @@ struct backend_entry_s {
     ace_backend_ops_t ops;
     DYNLIB handle;
     int inited;
+};
+
+/* 核心层流包装（定义在此供核心内各模块共享，不进入公共头文件） */
+struct ace_stream_ {
+    ace_device_t dev;
+    void* handle;   /* backend-native stream */
+    int owned;      /* 0 = wrapped native stream, do not destroy */
 };
 
 /* Kernel template */
@@ -180,8 +192,14 @@ backend_entry_t* engine_find_backend(ace_device_type_t type);
 /* 设备无关的默认 1D 启动几何策略（OPT-O02/B16）：
  * 由核心层依据通用设备元信息与内核的块级屏障需求自动推导 block，
  * 调用者与内核源码均不感知设备差异；显式 ace_launch_config_t 始终优先。 */
-int ace_kernel_needs_block(ace_kernel_t kernel);
-ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t kernel, size_t n);
+#ifdef __cplusplus
+extern "C" {
+#endif
+ACE_API int ace_kernel_needs_block(ace_kernel_t kernel);
+ACE_API ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t kernel, size_t n);
+#ifdef __cplusplus
+}
+#endif
 
 /* ============================================================================
  * Memory management (engine_memory.c)

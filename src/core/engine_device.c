@@ -92,7 +92,28 @@ void ace_device_release(ace_device_t dev) {
 ace_error_t ace_device_props(ace_device_t dev, ace_device_props_t* props) {
     if (!dev || !props) return ACE_ERROR_INVALID;
     if (!dev->backend || !dev->backend->ops.device_props) return ACE_ERROR_BACKEND;
-    return dev->backend->ops.device_props(dev->handle, props);
+
+    engine_lock();
+    if (dev->props_cached) {
+        *props = dev->props_cache;
+        engine_unlock();
+        return ACE_OK;
+    }
+    engine_unlock();
+
+    ace_device_props_t tmp;
+    ace_error_t err = dev->backend->ops.device_props(dev->handle, &tmp);
+
+    engine_lock();
+    if (err == ACE_OK) {
+        if (!dev->props_cached) {
+            dev->props_cache = tmp;
+            dev->props_cached = 1;
+        }
+        *props = dev->props_cache;
+    }
+    engine_unlock();
+    return err;
 }
 
 ace_error_t ace_device_memory_info(ace_device_t dev, size_t* free_bytes,
@@ -131,7 +152,7 @@ size_t ace_device_suggest_grid(ace_device_t dev, size_t block_threads) {
 /* 内核是否含块级屏障/共享内存（与 CPU 后端同一判据，按内核模板缓存）。
  * 块级内核的 BSIZE 决定软件 SIMT 的 OpenMP team 规模，因此需要专门的
  * 启动几何策略；普通 1D 内核保持默认 256，不改变任何既有语义。 */
-int ace_kernel_needs_block(ace_kernel_t kernel) {
+ACE_API int ace_kernel_needs_block(ace_kernel_t kernel) {
     kernel_template_t* tmpl = engine_get_template(kernel);
     if (!tmpl) return 0;
     if (tmpl->needs_block < 0) {
@@ -159,7 +180,7 @@ int ace_kernel_needs_block(ace_kernel_t kernel) {
  *    GTX 960M OpenCL 上 block=32 比 256 快约 2.1x）；
  *  - 最终夹在设备 max_threads 之内；调用者仍可通过 ace_launch_config_t
  *    显式指定任意 block（显式配置始终优先）。 */
-ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t kernel, size_t n) {
+ACE_API ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t kernel, size_t n) {
     size_t block = 256;
     ace_device_props_t p;
     int has_props = dev && (ace_device_props(dev, &p) == ACE_OK);
