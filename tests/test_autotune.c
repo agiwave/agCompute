@@ -17,6 +17,7 @@
 #include "ace_runtime.h"
 #include "engine_internal.h"
 #include "engine_autotune.h"
+#include "engine_calibration.h"
 #include "ace_test.h"
 
 ACE_KERNEL(at_acc_scale,
@@ -847,6 +848,16 @@ static int case_vector_candidates(ace_device_t dev, void* ud) {
         ACE_TEST_CHECK_MSG(saw_vec, "vector knob declared but no candidate generated");
     if (p.type == ACE_DEVICE_CPU || !(knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH))
         ACE_TEST_CHECK_MSG(!saw_vec, "vector candidate generated without knob");
+    /* OPT-A09：校准偏好宽度须排在向量候选首位（不改变门禁） */
+    ace_device_calibration_t cal;
+    if (saw_vec && ace_device_calibration_get(dev, &cal) &&
+        (cal.preferred_vector_width == 2 || cal.preferred_vector_width == 4)) {
+        int first_vw = 0;
+        for (int i = 0; i < nc; i++) if (cc[i].config.vector_width) { first_vw = cc[i].config.vector_width; break; }
+        ACE_TEST_CHECK_MSG(first_vw == cal.preferred_vector_width,
+                           "calibrated vector preference not prioritized: got %d want %d",
+                           first_vw, cal.preferred_vector_width);
+    }
 
     ace_autotune_choice_t sc[64];
     int ns = ace_autotune_search_candidates(dev, k, 4096, sc, 64);

@@ -667,6 +667,19 @@ static int at_shared_block_cap(ace_kernel_t kernel) {
     return cap;
 }
 
+/* OPT-A09：校准实测偏好向量宽度优先探索（仅调整顺序，不改变逐位一致 +
+ * ≥3% 增益门禁）。校准不可用时保持默认 {2,4}。 */
+static void at_vector_values(ace_device_t dev, int vvals[2]) {
+    vvals[0] = 2;
+    vvals[1] = 4;
+    ace_device_calibration_t cal;
+    if (dev && ace_device_calibration_get(dev, &cal) &&
+        (cal.preferred_vector_width == 2 || cal.preferred_vector_width == 4)) {
+        vvals[0] = cal.preferred_vector_width;
+        vvals[1] = cal.preferred_vector_width == 2 ? 4 : 2;
+    }
+}
+
 /* 设备画像推导的目标驻留工作组数候选（每个 CU 同时驻留的块数）。
  * slots = 每 CU 可驻留线程 / 当前块线程；只取保守的 2 与接近满占用的上限，
  * 交由逐位一致 + ≥3% 增益门禁筛选，避免凭空臆造硬件事实。 */
@@ -721,7 +734,8 @@ static int at_fixed_compile_candidates(ace_device_t dev, ace_kernel_t kernel,
     if ((knobs & ACE_COMPILE_KNOB_VECTOR_WIDTH) && (tunables & ACE_AUTOTUNE_KNOB_VECTOR)) {
         /* OPT-C12：内核引用 ACE_VEC_WIDTH / ACE_VEC_LOAD / ACE_VEC_STORE，
          * 探索每线程 2/4 分量向量访存；默认 1 为基线，逐位一致门禁兜底。 */
-        const int vvals[2] = { 2, 4 };
+        int vvals[2];
+        at_vector_values(dev, vvals);
         for (int vi = 0; vi < 2 && count < max_out; vi++) {
             c.config = ace_compile_default();
             c.config.vector_width = vvals[vi];
@@ -950,13 +964,8 @@ int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t
             (tunables & ACE_AUTOTUNE_KNOB_VECTOR) && count < max_out) {
             /* OPT-C12：向量宽度维度绑定启发式基线块，逐位一致 + ≥3% 增益门禁。
              * OPT-A09：校准实测偏好宽度优先探索（仅调整顺序，不改变门禁）。 */
-            int vvals[2] = { 2, 4 };
-            ace_device_calibration_t cal;
-            if (ace_device_calibration_get(dev, &cal) &&
-                (cal.preferred_vector_width == 2 || cal.preferred_vector_width == 4)) {
-                vvals[0] = cal.preferred_vector_width;
-                vvals[1] = cal.preferred_vector_width == 2 ? 4 : 2;
-            }
+            int vvals[2];
+            at_vector_values(dev, vvals);
             for (int vi = 0; vi < 2 && count < max_out; vi++) {
                 c.config = ace_compile_default();
                 c.config.vector_width = vvals[vi];
@@ -1529,7 +1538,7 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
         : NULL;
     if (sess) {
         ace_autotune_choice_t candidates[64];
-        int ncand = ace_autotune_search_candidates(dev, kernel, n, candidates, 48);
+        int ncand = ace_autotune_search_candidates(dev, kernel, n, candidates, 64);
         int ok = ace_autotune_search_best(dev, kernel, sess, &baseline,
                                           candidates, ncand, at_repeats(),
                                           ACE_AUTOTUNE_MIN_GAIN_PCT, &best, &best_gain);
