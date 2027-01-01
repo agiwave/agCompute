@@ -62,11 +62,15 @@ typedef struct {
     cl_command_queue queue;
     char name[256];
     char vendor[128];
-    char arch[16];            /* 规范架构标识（"opencl"/"cpu"，OPT-C04 分层输入） */
+    char arch[16];            /* 规范架构标识（sm_* / gfx* / "opencl" / "cpu"） */
     size_t total_mem;
     int compute_units;
     int max_threads;
     size_t max_shared_memory;
+    size_t max_shared_memory_per_cu; /* 每 CU 共享内存（AMD 扩展可查询，否则同上） */
+    int max_threads_per_cu;  /* 每 CU 可驻留线程上限；0=OpenCL 无此查询 */
+    int compute_major;       /* 计算能力/架构主版本（NVIDIA 扩展可查询） */
+    int compute_minor;
     int clock_rate_khz;      /* 计算单元最高时钟（kHz）；0=未知 */
     int subgroup_size;       /* 校准得到的子组宽度；无子组能力/自检失败时 1 */
     int subgroup_ok;         /* OPT-A09: 1=native subgroup 经自检可用（或显式强制） */

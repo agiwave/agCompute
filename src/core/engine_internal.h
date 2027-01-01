@@ -189,6 +189,26 @@ backend_entry_t* engine_find_backend(ace_device_type_t type);
  * Device management (engine_device.c)
  * ============================================================================ */
 
+/* 内部设备画像（A09/O12）：把通用设备属性、架构分层、能力位与拓扑归一化
+ * 为启动/编译策略可直接使用的量，仅存在于核心层，不进入公共 API 或内核源码。
+ * 所有字段要么来自真实探测值，要么由通用属性推导；未知量保持 0 并由调用方
+ * 保守处理，不臆造硬件事实。 */
+typedef struct ace_device_profile_s {
+    int valid;
+    ace_device_props_t props;
+    unsigned int arch_tier;      /* ace_arch_tier_for 结果（ACE_ARCH_TIER_*） */
+    unsigned int capabilities;   /* ACE_DEVICE_CAP_* 位掩码 */
+    size_t wave;                 /* 有效 wave/subgroup 宽度（1 = 无跨线程 shuffle） */
+    int has_wave;                /* wave > 1 */
+    size_t thread_limit;         /* 安全单块线程上限（max_threads 与 tpc 的较小正值） */
+    size_t threads_per_cu;       /* 每 CU 可驻留线程；0 = 未知 */
+    size_t resident_waves;       /* tpc / wave；未知为 0 */
+    size_t shared_per_block;     /* 每工作组共享内存默认上限（字节） */
+    size_t shared_per_cu;        /* 每 CU 共享内存总量（字节） */
+    size_t shared_budget;        /* 按共享内存策略可用预算（字节） */
+    int is_cpu;                  /* 1 = CPU 软件 SIMT 后端 */
+} ace_device_profile_t;
+
 /* 设备无关的默认 1D 启动几何策略（OPT-O02/B16）：
  * 由核心层依据通用设备元信息与内核的块级屏障需求自动推导 block，
  * 调用者与内核源码均不感知设备差异；显式 ace_launch_config_t 始终优先。 */
@@ -197,6 +217,7 @@ extern "C" {
 #endif
 ACE_API int ace_kernel_needs_block(ace_kernel_t kernel);
 ACE_API ace_launch_config_t ace_device_auto_launch_1d(ace_device_t dev, ace_kernel_t kernel, size_t n);
+ACE_API int ace_device_profile_get(ace_device_t dev, ace_device_profile_t* out);
 #ifdef __cplusplus
 }
 #endif

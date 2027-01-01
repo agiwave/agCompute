@@ -61,6 +61,10 @@ ACE_API size_t ace_autotune_shape_bucket(size_t n);
 ACE_API int ace_autotune_supports_compile_cfg(ace_device_t dev);
 ACE_API int ace_autotune_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
                                     ace_autotune_choice_t* out, int max_out);
+/* 完整在线搜索空间：设备画像驱动的块候选 + 后端实际消费的编译字段变体。
+ * 仅在支持编译配置的后端生成非默认 config；返回值写入数量。 */
+ACE_API int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
+                                           ace_autotune_choice_t* out, int max_out);
 
 /* 核心层自动几何入口。返回最终启动配置；若选中带编译配置的条目，
  * *out_config 指向内部表项（只读，生命周期至 ace_cleanup），否则为 NULL。

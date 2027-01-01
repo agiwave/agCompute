@@ -110,17 +110,42 @@ ace_error_t engine_kernel_resolve_config(ace_device_t dev, ace_kernel_t kernel,
     ace_launch_config_t auto_base = ace_device_auto_launch_1d(dev, kernel, auto_n);
     size_t total_block = auto_base.block[0] ? auto_base.block[0] : 256;
 
+    /* 2D/3D 自动几何与 1D 共用同一内部设备画像：线程目标受设备单块上限
+     * 约束，有硬件 wave 的设备把 x 维对齐到 wave 整数倍，并按网格形状
+     * 收敛各维上限；显式 shared_mem / dtype2 原样保留。 */
+    ace_device_profile_t prof;
+    int has_prof = dev && ace_device_profile_get(dev, &prof);
+    if (has_prof) {
+        if (prof.thread_limit > 0 && total_block > prof.thread_limit)
+            total_block = prof.thread_limit;
+        if (prof.has_wave && total_block >= prof.wave) {
+            total_block = (total_block / prof.wave) * prof.wave;
+            if (total_block == 0) total_block = prof.wave;
+        }
+    }
+    int wave_align = has_prof && prof.has_wave && prof.wave > 1 && total_block >= prof.wave;
+    size_t wave = wave_align ? prof.wave : 1;
+
     if (requested->block[1] == 0 && requested->block[2] == 0) {
-        /* 3D auto：在 gcd 限制内把总 block 线程分配到 (x,y,z)。 */
+        /* 3D auto：在网格维度上限内把总 block 线程分配到 (x,y,z)。 */
         size_t bz = 1;
         while (bz * 2 <= gz && bz * 2 <= 8 && (total_block / (bz * 2)) >= 16) bz *= 2;
         size_t rem = total_block / bz;
         if (rem < 1) rem = 1;
-        size_t by = 1;
-        while (by * 2 <= gy && by * 2 <= rem) by *= 2;
-        size_t bx = rem / by;
+        size_t by = 1, bx = 1;
+        if (wave_align && gx >= wave && rem >= wave) {
+            size_t max_by = rem / wave;
+            while (by * 2 <= gy && by * 2 <= max_by) by *= 2;
+            bx = rem / by;
+            if (bx > gx) bx = gx;
+            if (bx >= wave) bx = (bx / wave) * wave;
+        } else {
+            while (by * 2 <= gy && by * 2 <= rem) by *= 2;
+            bx = rem / by;
+            if (bx > gx) bx = gx ? gx : 1;
+        }
         if (bx < 1) bx = 1;
-        if (bx > gx) bx = gx ? gx : 1;
+        if (by < 1) by = 1;
         *out_cfg = (ace_launch_config_t){
             .grid = {(gx + bx - 1) / bx, (gy + by - 1) / by, (gz + bz - 1) / bz},
             .block = {bx, by, bz},
@@ -130,12 +155,22 @@ ace_error_t engine_kernel_resolve_config(ace_device_t dev, ace_kernel_t kernel,
         return ACE_OK;
     }
     if (requested->block[1] == 0) {
-        /* 2D auto：避免把全部线程压到 x 或 y 单一维度。 */
-        size_t by = 1;
-        while (by * 2 <= gy && by * 2 <= 16 && (total_block / (by * 2)) >= 16) by *= 2;
-        size_t bx = total_block / by;
+        /* 2D auto：避免把全部线程压到 x 或 y 单一维度；wave 设备优先
+         * 以 wave 为单位铺满 x 维，再将剩余线程按 y 网格上限分配。 */
+        size_t by = 1, bx = 1;
+        if (wave_align && gx >= wave) {
+            size_t max_by = total_block / wave;
+            while (by * 2 <= gy && by * 2 <= max_by) by *= 2;
+            bx = total_block / by;
+            if (bx > gx) bx = gx;
+            if (bx >= wave) bx = (bx / wave) * wave;
+        } else {
+            while (by * 2 <= gy && by * 2 <= 16 && (total_block / (by * 2)) >= 16) by *= 2;
+            bx = total_block / by;
+            if (bx > gx) bx = gx ? gx : 1;
+        }
         if (bx < 1) bx = 1;
-        if (bx > gx) bx = gx ? gx : 1;
+        if (by < 1) by = 1;
         *out_cfg = (ace_launch_config_t){
             .grid = {(gx + bx - 1) / bx, (gy + by - 1) / by, gz},
             .block = {bx, by, 1},

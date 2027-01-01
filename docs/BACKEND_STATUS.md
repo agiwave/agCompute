@@ -177,9 +177,16 @@ Each backend contains:
   - FLOAT16 detected via the `cl_khr_fp16` extension
   - BFLOAT16 stored as `ushort` plus conversion functions
   - Automatically adds the `__global` qualifier to pointer arguments
-  - Full device properties: `vendor`/`arch="opencl"`/`warp_size`/`clock_rate_khz`/`l2_cache_size`/`integrated`;
-    subgroup width prefers `CL_DEVICE_SUB_GROUP_SIZES_INTEL`; the default fallback path has `warp_size=1`,
-    and when native subgroups pass the first-use correctness self-probe (OPT-A09) the detected width matches `ACE_DEVICE_WARP_SIZE` (`ACE_OCL_SUBGROUPS=0/1` overrides for debugging)
+  - Full device properties: `vendor`/`arch`/`warp_size`/`clock_rate_khz`/`l2_cache_size`/`integrated`;
+    vendor extensions are queried when present (NVIDIA `cl_nv_device_attribute_query`: compute
+    capability → `arch="sm_<MM>"`, `compute_major/minor`, warp width; AMD
+    `cl_amd_device_attribute_query`: GFXIP family → `arch="gfx<major><minor>"`, wavefront width,
+    per-CU local memory), otherwise `arch` falls back to `"opencl"`/`"cpu"` and unavailable fields
+    stay `0` (unknown; standard OpenCL has no per-CU resident-thread query, so
+    `max_threads_per_cu` remains 0 and the JIT prelude degrades to `max_threads`); subgroup width
+    prefers `CL_DEVICE_SUB_GROUP_SIZES_INTEL` / the probed vendor width; the default fallback path
+    has `warp_size=1`, and when native subgroups pass the first-use correctness self-probe (OPT-A09)
+    the detected width matches `ACE_DEVICE_WARP_SIZE` (`ACE_OCL_SUBGROUPS=0/1` overrides for debugging)
   - Stream extensions: `wait_event` / `query` / `is_capturing` / `launch_host_func`;
     events support `query` (command recording enqueues a lightweight marker; queue profiling stays off).
     `launch_host_func` uses a marker + `clSetEventCallback` trigger with ordered serial dispatch;

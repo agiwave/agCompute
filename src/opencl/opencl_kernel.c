@@ -55,15 +55,19 @@ ace_error_t ocl_prepare_kernel(ocl_device_t* d, ace_kernel_def_t* kernel_def,
             unsigned caps = 0;
             if (d->dtype_table.exts.has_fp16) caps |= ACE_DEVICE_CAP_NATIVE_F16;
             if (d->dtype_table.exts.has_dot_product) caps |= ACE_DEVICE_CAP_DP4A;
-            env.arch_tier = (unsigned)ace_arch_tier_for(d->arch, 0, 0);
+            env.arch_tier = (unsigned)ace_arch_tier_for(d->arch, d->compute_major,
+                                                        d->compute_minor);
             env.caps = caps;
             env.warp_size = (unsigned)ocl_effective_warp_size(d);
             env.compute_units = (unsigned)(d->compute_units > 0 ? d->compute_units : 1);
             env.max_threads = (unsigned)(d->max_threads > 0 ? d->max_threads : 256);
-            env.max_threads_per_cu = 0; /* OpenCL 无标准查询：前奏退回 max_threads */
+            env.max_threads_per_cu = (unsigned)(d->max_threads_per_cu > 0
+                                                    ? d->max_threads_per_cu : 0);
             env.max_shared_memory = (unsigned long long)(d->max_shared_memory
                                                              ? d->max_shared_memory : 32768);
-            env.max_shared_memory_per_cu = env.max_shared_memory;
+            env.max_shared_memory_per_cu = (unsigned long long)(
+                d->max_shared_memory_per_cu > 0 ? d->max_shared_memory_per_cu
+                                                : env.max_shared_memory);
             env.max_shared_memory_optin = env.max_shared_memory;
             char prelude[4096];
             ace_device_prelude(&env, prelude, sizeof(prelude));

@@ -339,6 +339,11 @@ static int test_auto_2d_3d(ace_device_t dev, void* user_data) {
     ACE_TEST_CHECK(g_probe.grid * g_probe.block >= (size_t)nx);
     ACE_TEST_CHECK(g_probe.grid1 * g_probe.block1 >= (size_t)ny);
     ACE_TEST_CHECK(g_probe.block * g_probe.block1 <= (size_t)p.max_threads);
+    /* 有硬件 wave 且 x 维覆盖一个 wave 时，自动 2D 几何应把 x 对齐到 wave */
+    if (p.warp_size > 1 && (size_t)nx >= p.warp_size)
+        ACE_TEST_CHECK_MSG((g_probe.block % p.warp_size) == 0,
+                           "2D auto block x=%zu not aligned to wave=%zu",
+                           g_probe.block, p.warp_size);
     ACE_TEST_CHECK(ace_buffer_read(b2, h2, n2 * sizeof(float)) == ACE_OK);
     for (int y = 0; y < ny; y++)
         for (int x = 0; x < nx; x++)

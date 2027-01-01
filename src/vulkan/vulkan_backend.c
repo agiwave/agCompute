@@ -33,6 +33,8 @@ static void vk_ops_init(void) {
     vk_ops.backend_name = "Vulkan";
     vk_ops.runtime_caps = ACE_RUNTIME_CAP_NATIVE_MODULE |
                           ACE_RUNTIME_CAP_NATIVE_HANDLE;
+    vk_ops.compile_knobs = ACE_COMPILE_KNOB_TILE | ACE_COMPILE_KNOB_UNROLL |
+                           ACE_COMPILE_KNOB_FAST_MATH;
     vk_register_ext_ops(&vk_ops);
 }
 

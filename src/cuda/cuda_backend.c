@@ -74,6 +74,10 @@ static void cuda_ops_init(void) {
                             ACE_RUNTIME_CAP_DEVICE_VALUE_WAIT |
                             ACE_RUNTIME_CAP_P2P |
                             ACE_RUNTIME_CAP_GRAPH_CAPTURE;
+    cuda_ops.compile_knobs = ACE_COMPILE_KNOB_TILE | ACE_COMPILE_KNOB_UNROLL |
+                             ACE_COMPILE_KNOB_FAST_MATH |
+                             ACE_COMPILE_KNOB_MAX_THREADS |
+                             ACE_COMPILE_KNOB_MAX_REGS;
     cuda_register_ext_ops(&cuda_ops);
 }
 

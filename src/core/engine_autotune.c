@@ -138,10 +138,11 @@ void ace_autotune_guard_string(ace_device_t dev, char* out, size_t cap) {
     }
     const char* be = dev->backend->ops.backend_name ? dev->backend->ops.backend_name : "CPU";
     snprintf(out, cap,
-             "v=%s|be=%s|arch=%s|dev=%s|cu=%d|warp=%zu|maxth=%zu|caps=%llu|lib=%d",
+             "v=%s|be=%s|arch=%s|dev=%s|cu=%d|warp=%zu|maxth=%zu|tpc=%d|smem=%zu|caps=%llu|lib=%d",
              ACE_VERSION, be, p.arch[0] ? p.arch : "?", p.name[0] ? p.name : "?",
-             p.compute_units, p.warp_size, p.max_threads,
-             (unsigned long long)p.capabilities, ace_device_lib_version());
+             p.compute_units, p.warp_size, p.max_threads, p.max_threads_per_cu,
+             p.max_shared_memory, (unsigned long long)p.capabilities,
+             ace_device_lib_version());
 }
 
 static unsigned long long at_device_guard_hash(ace_device_t dev) {
@@ -514,11 +515,25 @@ int ace_autotune_supports_compile_cfg(ace_device_t dev) {
     return be && strcmp(be, "CPU") != 0;
 }
 
+static void at_push_block(size_t* pool, int* npool, int max,
+                          size_t b, const ace_device_profile_t* prof) {
+    if (!pool || !npool || b == 0 || *npool >= max) return;
+    if (prof && prof->valid) {
+        if (prof->thread_limit > 0 && b > prof->thread_limit) return;
+        if (prof->has_wave && (b % prof->wave) != 0) return;
+    }
+    for (int i = 0; i < *npool; i++)
+        if (pool[i] == b) return;
+    pool[(*npool)++] = b;
+}
+
+static int at_choice_equal(const ace_autotune_choice_t* a, const ace_autotune_choice_t* b);
+
 int ace_autotune_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
                             ace_autotune_choice_t* out, int max_out) {
     if (!out || max_out <= 0) return 0;
-    ace_device_props_t p;
-    int ok = dev && (ace_device_props(dev, &p) == ACE_OK);
+    ace_device_profile_t prof;
+    int ok = dev && ace_device_profile_get(dev, &prof);
     size_t pool[16];
     int npool = 0;
     int needs_block = ok && ace_kernel_needs_block(kernel);
@@ -526,37 +541,126 @@ int ace_autotune_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
     /* 默认启发式（OPT-O10/B19）始终作为基线首项 */
     pool[npool++] = ace_device_auto_launch_1d(dev, kernel, n).block[0];
 
-    size_t list[16];
-    int nl = 0;
-    if (ok && p.type == ACE_DEVICE_CPU && needs_block) {
-        const size_t vals[] = {4, 8, 16, 32, 64};
-        for (size_t i = 0; i < sizeof(vals)/sizeof(vals[0]); i++) list[nl++] = vals[i];
-    } else if (ok && p.type == ACE_DEVICE_CPU) {
-        const size_t vals[] = {64, 128, 256, 512};
-        for (size_t i = 0; i < sizeof(vals)/sizeof(vals[0]); i++) list[nl++] = vals[i];
-    } else if (ok && p.warp_size > 1) {
-        const size_t vals[] = {32, 64, 128, 256, 512};
-        for (size_t i = 0; i < sizeof(vals)/sizeof(vals[0]); i++) list[nl++] = vals[i];
+    if (ok) {
+        if (prof.is_cpu) {
+            if (needs_block) {
+                /* CPU 软件 SIMT 块级：团队规模受块内屏障成本约束，候选
+                 * 上限与 1D 启发式一致（[4,64]，并受设备线程上限约束）。 */
+                size_t cap = prof.thread_limit < 64 ? prof.thread_limit : 64;
+                for (size_t b = 4; b <= cap && b <= 256; b <<= 1)
+                    at_push_block(pool, &npool, 16, b, &prof);
+            } else {
+                size_t lim = prof.thread_limit < 256 ? prof.thread_limit : 256;
+                for (size_t b = 16; b <= lim; b <<= 1)
+                    at_push_block(pool, &npool, 16, b, &prof);
+            }
+        } else if (prof.has_wave) {
+            /* 硬件 wave 设备：候选按 wave 整数倍递增，上限取单块线程
+             * 上限与该设备可并发的 wave 数（未知时仍受线程上限约束）。 */
+            size_t lim = prof.thread_limit;
+            size_t max_waves = lim / prof.wave;
+            if (max_waves == 0) max_waves = 1;
+            for (size_t k = 1; k <= 32 && k <= max_waves; k <<= 1)
+                at_push_block(pool, &npool, 16, prof.wave * k, &prof);
+            size_t top = max_waves * prof.wave;
+            if (top > 0) at_push_block(pool, &npool, 16, top, &prof);
+        } else {
+            /* 无 wave 上报的设备：不假定硬件宽度，使用保守的 2 的幂序列 */
+            size_t lim = prof.thread_limit;
+            const size_t vals[] = {16, 32, 64, 128, 256};
+            for (size_t i = 0; i < sizeof(vals)/sizeof(vals[0]); i++)
+                if (vals[i] <= lim) at_push_block(pool, &npool, 16, vals[i], &prof);
+        }
     } else {
         const size_t vals[] = {16, 32, 64, 128, 256};
-        for (size_t i = 0; i < sizeof(vals)/sizeof(vals[0]); i++) list[nl++] = vals[i];
-    }
-
-    for (int i = 0; i < nl; i++) {
-        size_t b = list[i];
-        if (b == 0) continue;
-        if (ok && p.max_threads > 0 && b > p.max_threads) continue;
-        if (ok && p.max_threads_per_cu > 0 && b > (size_t)p.max_threads_per_cu) continue;
-        if (ok && p.warp_size > 1 && (b % p.warp_size) != 0) continue;
-        int dup = 0;
-        for (int j = 0; j < npool; j++) if (pool[j] == b) { dup = 1; break; }
-        if (!dup && npool < 16) pool[npool++] = b;
+        for (size_t i = 0; i < sizeof(vals)/sizeof(vals[0]); i++)
+            at_push_block(pool, &npool, 16, vals[i], NULL);
     }
 
     int count = npool < max_out ? npool : max_out;
     for (int i = 0; i < count; i++) {
         out[i].block = pool[i];
         out[i].config = ace_compile_default();
+    }
+    return count;
+}
+
+/* 把候选加入搜索空间（按 block+config 去重，保持插入顺序/预算）。 */
+static void at_push_choice(ace_autotune_choice_t* out, int* count, int max,
+                           const ace_autotune_choice_t* c) {
+    if (!out || !count || !c || *count >= max) return;
+    for (int i = 0; i < *count; i++)
+        if (at_choice_equal(&out[i], c)) return;
+    out[(*count)++] = *c;
+}
+
+/* 完整搜索空间：块候选来自设备画像，编译配置候选只包含后端 ops 中如实
+ * 声明会消费的字段，并从设备画像（wave/线程上限/驻留 wave 数/架构分层）
+ * 推导取值。所有非默认配置仍需逐位一致与 ≥3% 增益门禁才会被采纳。 */
+int ace_autotune_search_candidates(ace_device_t dev, ace_kernel_t kernel, size_t n,
+                                   ace_autotune_choice_t* out, int max_out) {
+    if (!out || max_out <= 0) return 0;
+    ace_autotune_choice_t blocks[16];
+    int nb = ace_autotune_candidates(dev, kernel, n, blocks, 16);
+    int count = 0;
+    for (int i = 0; i < nb && count < max_out; i++) at_push_choice(out, &count, max_out, &blocks[i]);
+
+    unsigned int knobs = (dev && dev->backend) ? dev->backend->ops.compile_knobs : 0u;
+    ace_device_profile_t prof;
+    if (!knobs || !dev || !ace_device_profile_get(dev, &prof)) return count;
+    if (prof.is_cpu || !ace_autotune_supports_compile_cfg(dev)) return count;
+
+    /* 编译配置变体优先绑定启发式基线块，其次绑定首个替代块；每个变体
+     * 只改动后端实际消费的单个字段（坐标搜索，避免组合爆炸）。 */
+    int nbase = nb < 2 ? nb : 2;
+    for (int bi = 0; bi < nbase && count < max_out; bi++) {
+        size_t b = blocks[bi].block;
+        ace_autotune_choice_t c = { b, ace_compile_default() };
+
+        if (knobs & ACE_COMPILE_KNOB_UNROLL) {
+            int uvals[3] = {2, 4, 8};
+            int nu = 1;
+            if (prof.arch_tier >= ACE_ARCH_TIER_MODERN) nu = 2;
+            if (prof.arch_tier >= ACE_ARCH_TIER_ADVANCED) nu = 3;
+            for (int u = 0; u < nu && count < max_out; u++) {
+                c.config = ace_compile_default();
+                c.config.unroll = uvals[u];
+                at_push_choice(out, &count, max_out, &c);
+            }
+        }
+        if ((knobs & ACE_COMPILE_KNOB_TILE) && count < max_out) {
+            /* tile 与硬件 wave 宽度对齐；无 wave 上报设备采用通用 32。 */
+            c.config = ace_compile_default();
+            c.config.tile_size = prof.has_wave ? (int)prof.wave : 32;
+            at_push_choice(out, &count, max_out, &c);
+        }
+        if ((knobs & ACE_COMPILE_KNOB_FAST_MATH) && count < max_out) {
+            c.config = ace_compile_default();
+            c.config.fast_math = 1;
+            at_push_choice(out, &count, max_out, &c);
+        }
+        if ((knobs & ACE_COMPILE_KNOB_MAX_THREADS) && count < max_out) {
+            /* 以设备单块安全线程上限作为 launch bounds 候选（需覆盖当前块）。 */
+            if (prof.thread_limit >= b && prof.thread_limit <= 65536) {
+                c.config = ace_compile_default();
+                c.config.max_threads = (int)prof.thread_limit;
+                at_push_choice(out, &count, max_out, &c);
+            }
+        }
+        if ((knobs & ACE_COMPILE_KNOB_MAX_REGS) && count < max_out) {
+            /* 驻留 wave 越多（线程并发越高），越需要收紧单线程寄存器预算；
+             * 取值只作为试验候选，最终由实测门禁决定是否采纳。 */
+            c.config = ace_compile_default();
+            if (prof.resident_waves >= 32) c.config.max_regs = 64;
+            else if (prof.resident_waves >= 16) c.config.max_regs = 96;
+            else c.config.max_regs = 128;
+            at_push_choice(out, &count, max_out, &c);
+        }
+        if ((knobs & ACE_COMPILE_KNOB_OPT_LEVEL) && count < max_out) {
+            c.config = ace_compile_default();
+            c.config.opt_level = prof.arch_tier >= ACE_ARCH_TIER_MODERN ? 3 : 2;
+            at_push_choice(out, &count, max_out, &c);
+        }
     }
     return count;
 }
@@ -1023,17 +1127,7 @@ ace_launch_config_t ace_autotune_resolve(ace_device_t dev, ace_kernel_t kernel,
         : NULL;
     if (sess) {
         ace_autotune_choice_t candidates[32];
-        int ncand = ace_autotune_candidates(dev, kernel, n, candidates, 16);
-        /* 附加少量编译配置（unroll）变体，块尺寸取默认与首个替代块 */
-        int nbase = ncand;
-        size_t uvals[2] = {2, 4};
-        for (int b = 0; ace_autotune_supports_compile_cfg(dev) && b < 2 && b < nbase; b++) {
-            for (int u = 0; u < 2 && ncand < 32; u++) {
-                candidates[ncand] = candidates[b];
-                candidates[ncand].config.unroll = (int)uvals[u];
-                ncand++;
-            }
-        }
+        int ncand = ace_autotune_search_candidates(dev, kernel, n, candidates, 32);
         int ok = ace_autotune_search_best(dev, kernel, sess, &baseline,
                                           candidates, ncand, at_repeats(),
                                           ACE_AUTOTUNE_MIN_GAIN_PCT, &best, &best_gain);

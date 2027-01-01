@@ -640,6 +640,16 @@ typedef struct ace_native_ops_s {
  * 后端操作函数表
  * ============================================================================ */
 
+/* 后端实际消费的 ace_compile_config_t 字段位（内部调优搜索空间裁剪用）。
+ * 后端在 ops 中如实上报；核心据此只生成会被编译进产物的候选，避免
+ * 对后端忽略的字段做无效编译/测量。 */
+#define ACE_COMPILE_KNOB_TILE        (1u << 0)
+#define ACE_COMPILE_KNOB_UNROLL      (1u << 1)
+#define ACE_COMPILE_KNOB_FAST_MATH   (1u << 2)
+#define ACE_COMPILE_KNOB_MAX_THREADS (1u << 3)
+#define ACE_COMPILE_KNOB_MAX_REGS    (1u << 4)
+#define ACE_COMPILE_KNOB_OPT_LEVEL   (1u << 5)
+
 typedef struct {
     ace_error_t (*init)(ace_backend_info_t* info);
     void (*shutdown)(ace_backend_info_t* info);
@@ -705,6 +715,8 @@ typedef struct {
      * 不根据函数指针非空猜测（某些后端挂载 stub 但恒返回 NOT_SUPPORTED）。
      * 可移植能力由核心层自适应保证，不在此字段中体现。 */
     uint64_t runtime_caps;
+    /* 实际消费的 ace_compile_config_t 字段（ACE_COMPILE_KNOB_*） */
+    unsigned int compile_knobs;
 } ace_backend_ops_t;
 
 /* ============================================================================

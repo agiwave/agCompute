@@ -16,6 +16,27 @@
 #ifndef CL_DEVICE_MAX_NUM_SUB_GROUPS
 #define CL_DEVICE_MAX_NUM_SUB_GROUPS 0x1055
 #endif
+#ifndef CL_DEVICE_COMPUTE_CAPABILITY_MAJOR_NV
+#define CL_DEVICE_COMPUTE_CAPABILITY_MAJOR_NV 0x4000
+#endif
+#ifndef CL_DEVICE_COMPUTE_CAPABILITY_MINOR_NV
+#define CL_DEVICE_COMPUTE_CAPABILITY_MINOR_NV 0x4001
+#endif
+#ifndef CL_DEVICE_WARP_SIZE_NV
+#define CL_DEVICE_WARP_SIZE_NV 0x4003
+#endif
+#ifndef CL_DEVICE_WAVEFRONT_WIDTH_AMD
+#define CL_DEVICE_WAVEFRONT_WIDTH_AMD 0x4043
+#endif
+#ifndef CL_DEVICE_LOCAL_MEM_SIZE_PER_COMPUTE_UNIT_AMD
+#define CL_DEVICE_LOCAL_MEM_SIZE_PER_COMPUTE_UNIT_AMD 0x4047
+#endif
+#ifndef CL_DEVICE_GFXIP_MAJOR_AMD
+#define CL_DEVICE_GFXIP_MAJOR_AMD 0x404A
+#endif
+#ifndef CL_DEVICE_GFXIP_MINOR_AMD
+#define CL_DEVICE_GFXIP_MINOR_AMD 0x404B
+#endif
 
 cl_platform_id g_opencl_platform;
 
@@ -224,15 +245,62 @@ ace_error_t ocl_device_get(int idx, void** dev) {
     clGetDeviceInfo(d->device, CL_DEVICE_NAME, sizeof(d->name), d->name, NULL);
     clGetDeviceInfo(d->device, CL_DEVICE_VENDOR, sizeof(d->vendor), d->vendor, NULL);
 
-    /* 规范架构标识（OPT-C04）：OpenCL 标准 API 不暴露微架构型号，
-     * 按设备类型给出框架通用标识：CPU 设备 -> "cpu"，GPU 设备 -> "opencl" */
+    /* 厂商属性扩展（可选，仅驱动实际支持时采用查询值）：
+     *  - NVIDIA cl_nv_device_attribute_query：计算能力 -> sm_<MM>，wave 宽度；
+     *  - AMD cl_amd_device_attribute_query：GFXIP 主/次版本、wavefront 宽度、
+     *    每 CU 本地内存（用于多工作组共享内存预算）。
+     * 未支持的标准 OpenCL 不暴露微架构/每 CU 线程上限，保持 0=未知，
+     * 由核心层按保守回退处理，不臆造硬件事实。 */
+    unsigned int vendor_wave = 0;
+    cl_device_type dev_type = 0;
+    clGetDeviceInfo(d->device, CL_DEVICE_TYPE, sizeof(dev_type), &dev_type, NULL);
+    int is_cpu_dev = (dev_type & CL_DEVICE_TYPE_CPU) ? 1 : 0;
+    d->max_shared_memory_per_cu = 0;
+    d->max_threads_per_cu = 0;
     {
-        cl_device_type dt = 0;
-        if (clGetDeviceInfo(d->device, CL_DEVICE_TYPE, sizeof(dt), &dt, NULL) == CL_SUCCESS &&
-            (dt & CL_DEVICE_TYPE_CPU))
-            strcpy(d->arch, "cpu");
-        else
-            strcpy(d->arch, "opencl");
+        cl_uint cc_major = 0, cc_minor = 0;
+        if (clGetDeviceInfo(d->device, CL_DEVICE_COMPUTE_CAPABILITY_MAJOR_NV,
+                            sizeof(cc_major), &cc_major, NULL) == CL_SUCCESS &&
+            clGetDeviceInfo(d->device, CL_DEVICE_COMPUTE_CAPABILITY_MINOR_NV,
+                            sizeof(cc_minor), &cc_minor, NULL) == CL_SUCCESS) {
+            d->compute_major = (int)cc_major;
+            d->compute_minor = (int)cc_minor;
+            snprintf(d->arch, sizeof(d->arch), "sm_%d%d",
+                     d->compute_major, d->compute_minor);
+        }
+        cl_uint nv_warp = 0;
+        if (clGetDeviceInfo(d->device, CL_DEVICE_WARP_SIZE_NV,
+                            sizeof(nv_warp), &nv_warp, NULL) == CL_SUCCESS && nv_warp > 0) {
+            vendor_wave = nv_warp;
+        }
+        cl_ulong local_cu = 0;
+        if (clGetDeviceInfo(d->device, CL_DEVICE_LOCAL_MEM_SIZE_PER_COMPUTE_UNIT_AMD,
+                            sizeof(local_cu), &local_cu, NULL) == CL_SUCCESS && local_cu > 0) {
+            d->max_shared_memory_per_cu = (size_t)local_cu;
+        }
+        cl_uint amd_wave = 0;
+        if (clGetDeviceInfo(d->device, CL_DEVICE_WAVEFRONT_WIDTH_AMD,
+                            sizeof(amd_wave), &amd_wave, NULL) == CL_SUCCESS && amd_wave > 0) {
+            if (vendor_wave == 0) vendor_wave = amd_wave;
+        }
+        cl_uint gfx_major = 0, gfx_minor = 0;
+        if (clGetDeviceInfo(d->device, CL_DEVICE_GFXIP_MAJOR_AMD,
+                            sizeof(gfx_major), &gfx_major, NULL) == CL_SUCCESS &&
+            clGetDeviceInfo(d->device, CL_DEVICE_GFXIP_MINOR_AMD,
+                            sizeof(gfx_minor), &gfx_minor, NULL) == CL_SUCCESS &&
+            gfx_major > 0) {
+            /* 扩展只给主/次版本（无 stepping）：按 gfx<major><minor> 记录
+             * 设备族标识，分层映射对其保持保守归类。 */
+            if (gfx_minor < 10)
+                snprintf(d->arch, sizeof(d->arch), "gfx%d%u", (int)gfx_major, (unsigned)gfx_minor);
+            else
+                snprintf(d->arch, sizeof(d->arch), "gfx%d_%u", (int)gfx_major, (unsigned)gfx_minor);
+        }
+        if (!d->arch[0]) {
+            /* 规范架构标识（OPT-C04）：无厂商扩展时按设备类型给出通用标识 */
+            if (is_cpu_dev) strcpy(d->arch, "cpu");
+            else strcpy(d->arch, "opencl");
+        }
     }
 
     cl_ulong mem;
@@ -296,8 +364,10 @@ ace_error_t ocl_device_get(int idx, void** dev) {
     ocl_dtype_table_init(&d->dtype_table, &exts);
 
     /* 子组宽度：优先查询厂商扩展给出的可选宽度集合（取最大值），
-     * 无扩展查询但声明支持子组时按常见 32 处理；不支持子组时为 1。 */
-    d->subgroup_size = exts.has_subgroups ? 32 : 1;
+     * 无扩展查询但声明支持子组时按厂商 wave 宽度/常见 32 处理；
+     * 不支持子组时为 1。 */
+    d->subgroup_size = exts.has_subgroups
+                           ? (vendor_wave > 0 ? (int)vendor_wave : 32) : 1;
     if (exts.has_subgroups) {
         size_t sizes[16];
         size_t ret = 0;
@@ -361,7 +431,12 @@ ace_error_t ocl_device_props(void* dev, void* props) {
     p->compute_units = d->compute_units;
     p->max_shared_memory = d->max_shared_memory;
     p->max_shared_memory_optin = d->max_shared_memory;
-    p->max_shared_memory_per_cu = d->max_shared_memory;
+    p->max_shared_memory_per_cu = d->max_shared_memory_per_cu > 0
+                                      ? d->max_shared_memory_per_cu
+                                      : d->max_shared_memory;
+    p->max_threads_per_cu = d->max_threads_per_cu;
+    p->compute_major = d->compute_major;
+    p->compute_minor = d->compute_minor;
     p->warp_size = (size_t)ocl_effective_warp_size(d);
     p->clock_rate_khz = d->clock_rate_khz;
     /* 能力位掩码（OPT-T04）：由设备扩展探测得出，未探测=0 */

@@ -144,6 +144,56 @@ static int case_candidates(ace_device_t dev, void* ud) {
         ACE_TEST_CHECK(c[i].block > 0);
         if (p.max_threads > 0) ACE_TEST_CHECK(c[i].block <= p.max_threads);
     }
+
+    /* 内部设备画像与公共设备属性同源，且归一化字段自洽 */
+    ace_device_profile_t prof;
+    ACE_TEST_CHECK(ace_device_profile_get(dev, &prof) == 1);
+    ACE_TEST_CHECK(prof.valid == 1);
+    ACE_TEST_CHECK(prof.props.compute_units == p.compute_units);
+    ACE_TEST_CHECK(prof.props.max_threads == p.max_threads);
+    ACE_TEST_CHECK(prof.arch_tier ==
+                   (unsigned)ace_arch_tier_for(p.arch, p.compute_major, p.compute_minor));
+    ACE_TEST_CHECK(prof.wave == (p.warp_size > 1 ? p.warp_size : (size_t)1));
+    ACE_TEST_CHECK(prof.has_wave == (prof.wave > 1 ? 1 : 0));
+    if (p.max_threads > 0) ACE_TEST_CHECK(prof.thread_limit <= p.max_threads);
+    if (p.max_shared_memory > 0) ACE_TEST_CHECK(prof.shared_budget > 0);
+    if (prof.has_wave && prof.threads_per_cu > 0)
+        ACE_TEST_CHECK(prof.resident_waves == prof.threads_per_cu / prof.wave);
+
+    /* 完整搜索空间：块候选受设备上限与 wave 对齐约束；编译变体只写后端
+     * 实际消费的字段。CPU 不消费 ace_compile_config_t，不得产生非默认配置。 */
+    ace_autotune_choice_t sc[32];
+    int nsc = ace_autotune_search_candidates(dev, k, 8192, sc, 32);
+    ACE_TEST_CHECK(nsc >= nc && nsc <= 32);
+    ACE_TEST_CHECK(sc[0].block == c[0].block);
+    unsigned int knobs = dev->backend ? dev->backend->ops.compile_knobs : 0u;
+    int nondefault = 0;
+    for (int i = 0; i < nsc; i++) {
+        ACE_TEST_CHECK(sc[i].block > 0);
+        if (p.max_threads > 0) ACE_TEST_CHECK(sc[i].block <= p.max_threads);
+        if (prof.has_wave)
+            ACE_TEST_CHECK_MSG((sc[i].block % prof.wave) == 0,
+                               "candidate block %zu not aligned to wave %zu",
+                               sc[i].block, prof.wave);
+        const ace_compile_config_t* cc = &sc[i].config;
+        if (cc->tile_size) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_TILE) != 0);
+        if (cc->unroll) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_UNROLL) != 0);
+        if (cc->fast_math) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_FAST_MATH) != 0);
+        if (cc->max_threads) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MAX_THREADS) != 0);
+        if (cc->max_regs) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_MAX_REGS) != 0);
+        if (cc->opt_level) ACE_TEST_CHECK((knobs & ACE_COMPILE_KNOB_OPT_LEVEL) != 0);
+        if (cc->max_threads > 0)
+            ACE_TEST_CHECK((size_t)cc->max_threads >= sc[i].block);
+        if (cc->tile_size || cc->unroll || cc->fast_math || cc->max_threads ||
+            cc->max_regs || cc->opt_level)
+            nondefault++;
+    }
+    if (p.type == ACE_DEVICE_CPU || knobs == 0)
+        ACE_TEST_CHECK(nondefault == 0);
+    else
+        ACE_TEST_CHECK_MSG(nondefault > 0,
+                           "backend compile_knobs=0x%x produced no compile candidates",
+                           knobs);
     return ACE_TEST_PASS;
 }
 
